@@ -36,7 +36,11 @@ struct UiParamEvent
     UiEventKind kind;
     clap_id paramId;
     double value;
+    uint32_t generation = 0; // DesktopPlugin::editGeneration when the panel made it
 };
+
+// The most parameters the shell tracks with per-parameter bits (Slink has 34).
+constexpr size_t kMaxTrackedParams = 64;
 
 // Single producer (main thread) / single consumer (process or flush, never both at once) queue.
 template <size_t Capacity>
@@ -147,6 +151,30 @@ struct DesktopPlugin
 
     SpscQueue<2048> uiToAudio;
 
+    // A loaded state or preset replaces every value: the panel's edits queued before it are dropped, not applied
+    // over it. Bumped on the main thread after each load.
+    std::atomic<uint32_t> editGeneration { 0 };
+
+    // Edits the queue had no room for (the host processing nothing for a while): each parameter's latest value and
+    // its gesture edges, delivered in order after the queue. A gesture end is never lost.
+    std::atomic<bool> uiSpilled { false };
+    std::atomic<uint64_t> spillBegin { 0 }, spillValue { 0 }, spillEnd { 0 };
+    std::atomic<uint32_t> spillGeneration { 0 };
+    std::atomic<double> spillValues[kMaxTrackedParams];
+
+    // Audio thread. Values the plug-in reported while a panel gesture was open on another parameter (CLAP: they
+    // go out bracketed once that gesture ends).
+    uint64_t deferredReports = 0;
+    double deferredValue[kMaxTrackedParams] {};
+
+    // Audio thread, VST3. A panel edit goes to the host as a user edit, and the host hands each one back to the
+    // processor some blocks later. Until the last one comes back (or a second passes), the host's older values
+    // for that parameter are not applied over the newer one the plug-in already has.
+    uint64_t echoPending = 0;
+    double echoValue[kMaxTrackedParams] {};
+    uint64_t echoUntilMs[kMaxTrackedParams] {};
+    bool isStaleEcho (clap_id id, double value, uint64_t now);
+
     // What the panel shows while the user drags: the value it sent, until the plug-in has caught up. Main thread.
     std::vector<double> uiValue;
     std::vector<uint64_t> uiHoldUntil;
@@ -173,9 +201,12 @@ struct DesktopPlugin
     void clearCcForParam (clap_id id);
     void clearAllCc();
     void markAllDirty();
+    void invalidateQueuedEdits(); // main thread, after a state or preset load
+    void notifyMappingChanged();  // any thread: the MIDI Learn map changed, the project should be saved
 
 private:
     void enqueue (UiEventKind kind, clap_id id, double value);
+    void spill (const UiParamEvent& event);
 };
 
 // Platform GUI (gui_macos.mm / gui_win32.cpp).

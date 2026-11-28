@@ -20,3 +20,14 @@ The SP-16 panel uses the MIT-licensed [sixteen.screen extension header published
 | Host chrome | The preview compositor uses the top 22 rows of the supplied Melodee Edit reference. The integration captures show Melodee's own Edit and Stage chrome. These files are preview fixtures. [Soft-key strip](tools/ui_preview/edit-keys.png) |
 
 The score, articulation marks, filter plots, pickup indicators, controls and layout are drawn specifically for this instrument. The plug-in embeds native bitmaps compiled from C++ headers. The font binaries and exploration PNGs stay in the source tree. [Asset generator](tools/ui_preview/assets.py)
+
+# The desktop VST3
+
+The desktop VST3 holds the same instrument and editor as the desktop CLAP. Two MIT-licensed libraries, compiled from source, present it to VST3 hosts.
+
+| Component | Origin and use |
+|---|---|
+| clap-wrapper 0.18.0 | Copyright 2022 defiantnerd. MIT license. Translates between the VST3 host and the CLAP instrument. Slink compiles two of its files from patched copies, and [the build file](mac-clap/cmake/SlinkVST3.cmake) lists each change. Its bundled fmt library is MIT-licensed with an exception for compiled code. Its PreSonus gain-reduction header is in the public domain. [Source](https://github.com/free-audio/clap-wrapper) · [Licence](licenses/MIT-clap-wrapper.txt) |
+| VST 3 SDK 3.8.0 | Copyright 2025 Steinberg Media Technologies GmbH. MIT license. The VST3 interfaces and the SDK base classes the wrapper builds on. [Source](https://github.com/steinbergmedia/vst3sdk) · [Licence](licenses/MIT-vst3-sdk.txt) |
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.

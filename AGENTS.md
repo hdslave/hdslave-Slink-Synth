@@ -1,6 +1,6 @@
 # Notes for coding agents
 
-**hdslave Slink** is a 303-style bass synth played by a port of the TB-3PO random acid sequencer: a CLAP instrument for hdslaveOS on MPC Sample, freesp16 on SP-16, macOS and Windows. The MPC and SP-16 targets share the root engine. The desktop build lives in `mac-clap/`. Its CLAP id is `com.hdslave.tb-mpc-3-p-0`, and it builds to `build/Slink.clap`.
+**hdslave Slink** is a 303-style bass synth played by a port of the TB-3PO random acid sequencer: a CLAP instrument for hdslaveOS on MPC Sample, freesp16 on SP-16, macOS and Windows, and a VST3 instrument for macOS and Windows. The MPC and SP-16 targets share the root engine. The desktop build lives in `mac-clap/`. Its CLAP id is `com.hdslave.tb-mpc-3-p-0`, and it builds to `build/Slink.clap`.
 
 ## Read the workspace guide first
 
@@ -40,6 +40,12 @@ Read `../AGENTS.md`, then `../Workflow/plugins.md` and `../Workflow/host-facts.m
 - **Read the README** before you change the sound. It lists the sources, the inferred values and the deliberate deviations. Keep it current: version, costs, and "not yet run on the MPC" until it has been.
 
 ## This plug-in
+
+- **The desktop VST3.** `mac-clap/` builds it with `-DSLINK_BUILD_VST3=ON` (`mac-clap/build-vst3-macos.sh` builds, signs and checks it). It links the desktop CLAP's instrument and editor into clap-wrapper 0.18.0 and the VST 3 SDK 3.8.0, pinned in `mac-clap/cmake/SlinkVST3.cmake`.
+  - Fixed for saved projects: the class id `F5FB73B2A7C154008D946DD1F0FFE249` (derived from the CLAP id), the parameter ids (the CLAP's), and the program numbers, which follow the factory presets' order in `presets.h`. Add factory presets at the end only.
+  - The state is the CLAP's, byte for byte, so a project moves between the formats.
+  - Several adapter files are compiled from patched copies. Each patch states what it fixes and fails the configure if its text is missing: review every one when clap-wrapper is updated.
+  - `mac-clap/tests/vst3_test.cpp` holds the VST3 to the CLAP sample for sample at six block sizes and drives both editors. It must pass on both architectures. The shell's VST3-only behaviour is under `kVst3` in `desktop/desktop_wrapper.cpp`.
 
 - **The applet reference.** `tests/reference.cpp` ticks the original applet's `Controller()` (`tests/applet.h`, copied from `tools/oc-source/`) against the plug-in's engine. Rerun it after any change to `src/tb3po.h` or `src/engine.h`: it must report 0 failed.
 - **Firmware quirks kept on purpose.** Upward slides don't move, the quantizer's extra octave drop, octave bits drift, and the first step after a reset is index 1. Don't "fix" them without asking. The README lists them, and the deliberate deviations too.

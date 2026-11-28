@@ -232,21 +232,30 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
             if (n->key >= 0 && n->key < 128)
             {
                 if (n->velocity > 0.0)
-                    p.engine.note (n->key, (float) n->velocity);
+                    p.engine.note (n->key, (float) n->velocity, n->note_id);
                 else
-                    p.engine.noteOff (n->key);
+                    p.engine.noteOff (n->key, n->note_id);
             }
             break;
         }
         case CLAP_EVENT_NOTE_OFF:
+        {
+            // Matched by key, and by note id when the host gives one (key -1: that id's note, or with no id every key).
+            const auto* n = reinterpret_cast<const clap_event_note*> (e);
+            if (n->key >= 0 && n->key < 128)
+                p.engine.noteOff (n->key, n->note_id);
+            else if (n->key == -1 && n->note_id >= 0)
+                p.engine.noteOff (-1, n->note_id);
+            else if (n->key == -1)
+                for (int k = 0; k < 128; ++k)
+                    p.engine.noteOff (k);
+            break;
+        }
         case CLAP_EVENT_NOTE_CHOKE:
         {
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
-            if (n->key >= 0 && n->key < 128)
-                p.engine.noteOff (n->key);
-            else if (n->key == -1) // a choke of every key
-                for (int k = 0; k < 128; ++k)
-                    p.engine.noteOff (k);
+            if (n->key >= -1 && n->key < 128)
+                p.engine.choke (n->key, n->note_id);
             break;
         }
         case CLAP_EVENT_MIDI:
@@ -320,6 +329,12 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 if (p.hostScreen != nullptr)
                     p.hostScreen->redraw (p.host, 0);
             }
+            // Notes and controllers too: a VST3 host can hand them over in a call with no audio, and a note's off
+            // that waited for nothing would leave it sounding. The engine takes them as at the next block's start.
+            else if (e->space_id == CLAP_CORE_EVENT_SPACE_ID
+                     && (e->type == CLAP_EVENT_MIDI || e->type == CLAP_EVENT_NOTE_ON || e->type == CLAP_EVENT_NOTE_OFF
+                         || e->type == CLAP_EVENT_NOTE_CHOKE))
+                handle (p, e, out, 0);
             continue;
         }
         // Not active, the engine is not running: only values are kept (buttons do nothing).

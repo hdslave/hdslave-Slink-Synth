@@ -6,20 +6,20 @@
   <tr>
     <th width="26%">MPC Sample</th>
     <th width="26%">SP-16 · freesp16</th>
-    <th width="48%">macOS and Windows · CLAP</th>
+    <th width="48%">macOS and Windows · CLAP and VST3</th>
   </tr>
   <tr>
     <td align="center"><a href="docs/slink-screen.gif"><img src="docs/slink-screen.gif" alt="Slink cycling through Pattern, Voice, Tone, Sequencer, and Clock in hdslaveOS Stage"></a></td>
     <td align="center"><a href="https://github.com/hdslave/hdslave-Slink-Synth/blob/main/docs/screen.md#thorn-crown-on-freesp16"><img src="https://raw.githubusercontent.com/hdslave/hdslave-Slink-Synth/main/docs/slink-sp16-thorn.png" alt="Thorn Crown playing a sixteen-step pattern on freesp16"></a></td>
-    <td align="center"><a href="mac-clap/README.md"><img src="mac-clap/assets/thorn-crown-desktop.png" alt="Slink 0.9.11 on macOS with the chrome smiley, 16-step sequencer and six control groups"></a></td>
+    <td align="center"><a href="mac-clap/README.md"><img src="mac-clap/assets/thorn-crown-desktop.png" alt="Slink on macOS with the chrome smiley, 16-step sequencer and six control groups"></a></td>
   </tr>
 </table>
 
 [See all six freesp16 pages](https://github.com/hdslave/hdslave-Slink-Synth/blob/main/docs/screen.md#thorn-crown-on-freesp16) · [Watch the freesp16 panel in motion](https://github.com/hdslave/hdslave-Slink-Synth/blob/main/docs/slink-sp16.gif) · [See all five silver MPC pages](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
 
-[Download Slink 0.9.11 for freesp16, macOS or Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.11) · [MPC Sample download](https://github.com/hdslave/hdslave-Slink-Synth#downloads)
+[Download Slink 0.9.12 for macOS or Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.12), CLAP and VST3 · [freesp16 0.9.11](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.11) · [MPC Sample download](https://github.com/hdslave/hdslave-Slink-Synth#downloads)
 
-Slink 0.9.11 for desktop brings the freesp16 Thorn Crown panel to a single-screen editor. A heart and moving step contact mark the transport. A curved metal rim frames the chrome whips beside the key and scale. All six control banks are open below. The pitch ribbon and Gate, Accent and Slide rows share one 16- or 32-step score. [Watch and hear Slink 0.9.11](mac-clap/assets/slink-desktop-playback.mp4?raw=1) · [Desktop build and controls](mac-clap/)
+Slink 0.9.12 for desktop adds a VST3 beside the CLAP: the same synth and editor, sample for sample, with projects that open in either format. Its MIDI handling is tightened too. The freesp16 Thorn Crown panel is a single-screen editor. A heart and moving step contact mark the transport. A curved metal rim frames the chrome whips beside the key and scale. All six control banks are open below. The pitch ribbon and Gate, Accent and Slide rows share one 16- or 32-step score. [Watch and hear Slink 0.9.11](mac-clap/assets/slink-desktop-playback.mp4?raw=1) · [Desktop build and controls](mac-clap/)
 
 Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.6.3).
 
@@ -144,6 +144,8 @@ comes when the host tells, at most a block late). A tempo change inside a block 
 from where the clocks counted: followed as it is, no clock played twice.
 
 ## MIDI notes and pads
+
+This section describes the MPC Sample build. The SP-16 build keeps a window of step pads from note 60. On macOS and Windows (CLAP and VST3), every key transposes the pattern in Mode: Sequence, and there are no step pads ([desktop MIDI](mac-clap/README.md#midi)).
 
 On a plug-in track at hdslaveOS's defaults (octave 2, key C, Chromatic), pads A01 – A16 send notes 36 – 51, pad 1 at
 the bottom left.

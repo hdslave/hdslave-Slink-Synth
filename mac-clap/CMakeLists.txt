@@ -77,42 +77,68 @@ elseif(WIN32)
     configure_file("${DESKTOP_DIR}/thorn_bank.rc.in" "${BANK_SRC}" @ONLY)
     file(SIZE "${THORN_BANK}" THORN_BANK_SIZE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${THORN_BANK}")
-    list(APPEND SHELL_SRCS "${DESKTOP_DIR}/gui_win32.cpp" "${DESKTOP_DIR}/thorn_resource.cpp"
-        "${DESKTOP_DIR}/win32/clap.def")
+    list(APPEND SHELL_SRCS "${DESKTOP_DIR}/gui_win32.cpp" "${DESKTOP_DIR}/thorn_resource.cpp")
 endif()
 set_source_files_properties("${BANK_SRC}" PROPERTIES OBJECT_DEPENDS "${SMILEY_BANK};${HEADER_BANK};${TYPE_BANK};${THORN_BANK};${THORN_WORDMARK};${FOOTER_BANK}")
 list(APPEND SHELL_SRCS "${BANK_SRC}")
 
-add_library(${TARGET_NAME} MODULE
-    $<TARGET_OBJECTS:${SLUG}_inner>
-    ${SHELL_SRCS}
-)
-target_compile_definitions(${TARGET_NAME} PRIVATE SLINK_SMILEY_BYTES=${SMILEY_BYTES} SLINK_HEADER_BYTES=${HEADER_BYTES} SLINK_TYPE_BYTES=${TYPE_BYTES} SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE})
-target_include_directories(${TARGET_NAME} PRIVATE
-    "${CLAP_INCLUDE_DIR}"
-    "${DESKTOP_DIR}"
-)
+# The bundle, the CLAP descriptor and the VST3 class advertise the same desktop version.
+set(VERSION_HEADER "${CMAKE_SOURCE_DIR}/src/params.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_HEADER}")
+file(STRINGS "${VERSION_HEADER}" VERSION_LINE REGEX "^#define TBMPC_VERSION")
+string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" DESKTOP_VERSION "${VERSION_LINE}")
+
+# One instrument and editor in a plug-in module. Hosts may load the CLAP and the VST3 in one process, so each
+# format registers its own native view class.
+function(add_slink_editor target suffix)
+    add_library(${target} MODULE
+        $<TARGET_OBJECTS:${SLUG}_inner>
+        ${SHELL_SRCS}
+    )
+    target_compile_definitions(${target} PRIVATE SLINK_SMILEY_BYTES=${SMILEY_BYTES} SLINK_HEADER_BYTES=${HEADER_BYTES} SLINK_TYPE_BYTES=${TYPE_BYTES} SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE})
+    target_include_directories(${target} PRIVATE
+        "${CLAP_INCLUDE_DIR}"
+        "${DESKTOP_DIR}"
+    )
+    if(APPLE)
+        target_compile_definitions(${target} PRIVATE
+            HDSLAVE_OBJC_VIEW_CLASS=HdslavePanelView_${SLUG}${suffix}
+        )
+        target_compile_options(${target} PRIVATE -O3 -fvisibility=hidden)
+        target_link_libraries(${target} PRIVATE
+            "-framework Cocoa"
+            "-framework CoreGraphics"
+            "-framework QuartzCore"
+        )
+    elseif(WIN32)
+        target_compile_definitions(${target} PRIVATE
+            HDSLAVE_WIN32_CLASS_NAME=L"HdslaveDesktopClapView_${SLUG}${suffix}"
+            SLINK_THORN_BANK_SIZE=${THORN_BANK_SIZE}
+            UNICODE
+            _UNICODE
+        )
+        if(MSVC)
+            target_include_directories(${target} PRIVATE "${DESKTOP_DIR}/win32/compat")
+            target_compile_options(${target} PRIVATE /O2 /EHsc /W3 /wd4244 /wd4996)
+        else()
+            target_compile_options(${target} PRIVATE -O3)
+        endif()
+        target_link_libraries(${target} PRIVATE user32 gdi32)
+    endif()
+    if(MINGW)
+        # Match the dependency-free CLAP distribution of the MSVC build.
+        target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+endfunction()
+
+add_slink_editor(${TARGET_NAME} "")
 
 if(APPLE)
-    # The bundle and the CLAP descriptor advertise the same desktop version.
-    set(VERSION_HEADER "${CMAKE_SOURCE_DIR}/src/params.h")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_HEADER}")
-    file(STRINGS "${VERSION_HEADER}" VERSION_LINE REGEX "^#define TBMPC_VERSION")
-    string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" DESKTOP_VERSION "${VERSION_LINE}")
     set(BUNDLE_NAME "${TARGET_NAME}")
     set(BUNDLE_SLUG "${SLUG}")
     set(PLIST_OUT "${CMAKE_BINARY_DIR}/plists/${TARGET_NAME}-Info.plist")
     configure_file("${DESKTOP_DIR}/macos/Info.plist.in" "${PLIST_OUT}" @ONLY)
 
-    target_compile_definitions(${TARGET_NAME} PRIVATE
-        HDSLAVE_OBJC_VIEW_CLASS=HdslavePanelView_${SLUG}
-    )
-    target_compile_options(${TARGET_NAME} PRIVATE -O3 -fvisibility=hidden)
-    target_link_libraries(${TARGET_NAME} PRIVATE
-        "-framework Cocoa"
-        "-framework CoreGraphics"
-        "-framework QuartzCore"
-    )
     set_target_properties(${TARGET_NAME} PROPERTIES
         BUNDLE TRUE
         BUNDLE_EXTENSION "clap"
@@ -122,19 +148,7 @@ if(APPLE)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/clap"
     )
 elseif(WIN32)
-    target_compile_definitions(${TARGET_NAME} PRIVATE
-        HDSLAVE_WIN32_CLASS_NAME=L"HdslaveDesktopClapView_${SLUG}"
-        SLINK_THORN_BANK_SIZE=${THORN_BANK_SIZE}
-        UNICODE
-        _UNICODE
-    )
-    if(MSVC)
-        target_include_directories(${TARGET_NAME} PRIVATE "${DESKTOP_DIR}/win32/compat")
-        target_compile_options(${TARGET_NAME} PRIVATE /O2 /EHsc /W3 /wd4244 /wd4996)
-    else()
-        target_compile_options(${TARGET_NAME} PRIVATE -O3)
-    endif()
-    target_link_libraries(${TARGET_NAME} PRIVATE user32 gdi32)
+    target_sources(${TARGET_NAME} PRIVATE "${DESKTOP_DIR}/win32/clap.def")
     set_target_properties(${TARGET_NAME} PROPERTIES
         PREFIX ""
         SUFFIX ".clap"
@@ -142,6 +156,11 @@ elseif(WIN32)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/clap"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/clap"
     )
+endif()
+
+option(SLINK_BUILD_VST3 "Build the self-contained VST3 instrument" OFF)
+if(SLINK_BUILD_VST3)
+    include(cmake/SlinkVST3.cmake)
 endif()
 
 add_executable(host_test "${CMAKE_SOURCE_DIR}/tests/host_test.cpp")
@@ -155,7 +174,5 @@ if(APPLE)
 endif()
 
 if(MINGW)
-    # Match the dependency-free CLAP distribution of the MSVC build.
-    target_link_options(${TARGET_NAME} PRIVATE -static -static-libgcc -static-libstdc++)
     target_link_options(host_test PRIVATE -static -static-libgcc -static-libstdc++)
 endif()

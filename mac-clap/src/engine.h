@@ -134,7 +134,7 @@ public:
 
     // A MIDI note. TB-3PO: it transposes the pattern from the next step, and holds (as a CV keyboard's last note
     // does). Notes: it plays.
-    void note (int key, float velocity)
+    void note (int key, float velocity, int32_t id = -1)
     {
         if (! notesMode)
         {
@@ -147,9 +147,11 @@ public:
         release (key);
         const bool legato = held > 0;
         if (held == maxHeld)
-            std::copy (heldKeys + 1, heldKeys + maxHeld, heldKeys), std::copy (heldAccent + 1, heldAccent + maxHeld, heldAccent), --held;
+            std::copy (heldKeys + 1, heldKeys + maxHeld, heldKeys), std::copy (heldAccent + 1, heldAccent + maxHeld, heldAccent),
+                std::copy (heldIds + 1, heldIds + maxHeld, heldIds), --held;
         heldKeys[held] = (int8_t) key;
         heldAccent[held] = velocity >= accentVelocity - 1.0e-6f;
+        heldIds[held] = id;
         ++held;
         const int32_t cv = (key - noteAtZeroVolts) * 128;
         if (legato)
@@ -162,24 +164,68 @@ public:
         voice.gate (true, heldAccent[held - 1]);
     }
 
-    // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), all notes off (CC 120, 123).
+    // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), reset all controllers
+    // (CC 121: bend and the wheel centred), All Sound Off (CC 120: panic in sequencer mode, below; in Notes
+    // mode CC 120 and All Notes Off (CC 123) release the held notes). As the MPC engine.
     void midi (int status, int data1, int data2)
     {
         if (status == 0xe0)
             voice.bendTo ((float) (((data2 << 7) | data1) - 8192) * (bendSemitones / 8192.0f));
         else if (status == 0xb0 && data1 == 1)
             voice.modWheelTo ((float) data2 / 127.0f);
+        else if (status == 0xb0 && data1 == 121)
+            voice.bendTo (0.0f), voice.modWheelTo (0.0f);
         else if (status == 0xb0 && (data1 == 120 || data1 == 123) && notesMode && held > 0)
         {
             held = 0;
             voice.gate (false, false);
         }
+        else if (status == 0xb0 && data1 == 120 && ! notesMode)
+            panic(); // All Sound Off only: All Notes Off leaves the sequencer's step to its own gate
     }
 
-    void noteOff (int key)
+    // A choke (key -1: every key). Notes: as the key's note off. TB-3PO: a choke of every key shuts the sequencer's
+    // gate (one key's choke does nothing: keys only transpose the pattern).
+    void choke (int key, int32_t id = -1)
+    {
+        if (notesMode)
+        {
+            if (key >= 0 || id >= 0)
+                noteOff (key, id);
+            else
+                for (int k = 0; k < 128; ++k)
+                    noteOff (k);
+            return;
+        }
+        if (key < 0 && id < 0)
+            panic();
+    }
+
+    // All Sound Off in sequencer mode: the gate the sequencer holds (a slid step can hold it past its timer) and a
+    // step the panel auditions shut now. The sequence goes on: the next clock plays its step as it would.
+    void panic()
+    {
+        seq.stop();
+        gateOffPending = false;
+        auditionStep = -1;
+        auditionHasVoice = auditionOffPending = false;
+        voice.gate (false, false);
+    }
+
+    // A key let go. With a note id (hosts other than hdslaveOS send them), only the note that id names: when a key
+    // was played again under a new id, the first note's off leaves the second sounding. Key -1 with an id: that note,
+    // whatever its key.
+    void noteOff (int key, int32_t id = -1)
     {
         if (! notesMode || held == 0)
             return;
+        int at = -1;
+        for (int i = held - 1; i >= 0 && at < 0; --i)
+            if ((key < 0 || heldKeys[i] == key) && (id < 0 || heldIds[i] < 0 || heldIds[i] == id))
+                at = i;
+        if (at < 0)
+            return;
+        key = heldKeys[at];
         const bool wasTop = heldKeys[held - 1] == key;
         release (key);
         if (held == 0)
@@ -356,17 +402,20 @@ private:
         return resetEvery() > 0 && lineOf (clockBeat (k)) != lineOf (clockBeat (k - 1));
     }
 
-    void relocate (double beats, double window, bool started)
+    void relocate (double beats, double, bool started)
     {
         const int64_t b = clockAtOrBefore (beats);
         const double late = (beats - clockBeat (b)) / perFrame; // frames since the host's clock b
         // A jump whose clock b came on the very frame a clock played here: a loop gone round inside a block (the host
         // tells only at the next one, so the clocks ran on past the loop's end; its end is its start). That clock was
         // b: it is not played again (the pattern would step twice); a bar reset that b would have made, it makes now.
-        // Otherwise, just past a clock (less than a block: a Play landing a hair late, a wrap seen early enough):
-        // that clock comes at once; further in, the next is the first.
+        // Otherwise, just past a clock (a Play landing a hair late, a wrap seen early enough): that clock comes at
+        // once; further in, the next is the first. "Just past" is a fixed window, not the host's block (as the MPC
+        // engine): at 4096-frame blocks a Play well into a step used to replay it, at 1-frame blocks a hair-late Play
+        // skipped it, so the same Play sounded different at different buffer sizes.
+        constexpr double playWindow = 128.0;
         const bool played = ! started && std::fabs ((double) ((int64_t) frameCount - clockedAt) - late) <= 2.0;
-        lastClock = played ? b : b - (late < window ? 1 : 0);
+        lastClock = played ? b : b - (late < playWindow ? 1 : 0);
         position = beats;
         regridWanted = false;
         if (played && resetClock (b) && ! clockedReset)
@@ -495,7 +544,7 @@ private:
         int n = 0;
         for (int i = 0; i < held; ++i)
             if (heldKeys[i] != key)
-                heldKeys[n] = heldKeys[i], heldAccent[n] = heldAccent[i], ++n;
+                heldKeys[n] = heldKeys[i], heldAccent[n] = heldAccent[i], heldIds[n] = heldIds[i], ++n;
         held = n;
     }
 
@@ -526,6 +575,7 @@ private:
     static constexpr int maxHeld = 16;
     int8_t heldKeys[maxHeld] {};
     bool heldAccent[maxHeld] {};
+    int32_t heldIds[maxHeld] {}; // the host's note id, -1 for none
     int held = 0;
     // Seed Back: the seeds whose patterns played, oldest first.
     static constexpr int historySize = 16;

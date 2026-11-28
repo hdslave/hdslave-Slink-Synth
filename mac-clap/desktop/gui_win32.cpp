@@ -249,19 +249,35 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     return DefWindowProcW (hwnd, msg, wParam, lParam);
 }
 
+// The window class belongs to this module, not the host's, and lives only while an editor does: a host that unloads
+// the plug-in and loads it again (or another copy of it) never finds a class whose window procedure has gone.
+HINSTANCE moduleInstance()
+{
+    HMODULE module = nullptr;
+    GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCWSTR> (&wndProc), &module);
+    return module;
+}
+
+int liveEditors = 0; // main thread
+
 void ensureWindowClassRegistered()
 {
-    static bool registered = false;
-    if (registered) return;
+    if (liveEditors++ > 0) return;
     WNDCLASSEXW wc {};
     wc.cbSize = sizeof (wc);
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = wndProc;
-    wc.hInstance = GetModuleHandleW (nullptr);
+    wc.hInstance = moduleInstance();
     wc.hCursor = LoadCursorW (nullptr, IDC_ARROW);
     wc.lpszClassName = HDSLAVE_WIN32_CLASS_NAME;
     RegisterClassExW (&wc);
-    registered = true;
+}
+
+void releaseWindowClass()
+{
+    if (liveEditors > 0 && --liveEditors == 0)
+        UnregisterClassW (HDSLAVE_WIN32_CLASS_NAME, moduleInstance());
 }
 } // namespace
 
@@ -272,9 +288,9 @@ const char* platformGuiApiName()
 
 PlatformGui* createPlatformGui (DesktopPlugin* plugin)
 {
-    ensureWindowClassRegistered();
     auto* g = new (std::nothrow) PlatformGui();
     if (!g) return nullptr;
+    ensureWindowClassRegistered();
     g->plugin = plugin;
     return g;
 }
@@ -289,6 +305,7 @@ void destroyPlatformGui (PlatformGui* gui)
         gui->hwnd = nullptr;
     }
     delete gui;
+    releaseWindowClass();
 }
 
 bool platformGuiSetParent (PlatformGui* gui, const clap_window_t* window)
@@ -302,7 +319,7 @@ bool platformGuiSetParent (PlatformGui* gui, const clap_window_t* window)
             0, HDSLAVE_WIN32_CLASS_NAME, L"",
             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
             0, 0, int (gui->plugin->guiWidth), int (gui->plugin->guiHeight),
-            parent, nullptr, GetModuleHandleW (nullptr), nullptr);
+            parent, nullptr, moduleInstance(), nullptr);
         if (!gui->hwnd) return false;
         SetWindowLongPtrW (gui->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR> (gui));
         SetTimer (gui->hwnd, kTimerId, 16, nullptr); // ~60fps
