@@ -1,17 +1,17 @@
 # hdslave Slink Synthesizer
 
-**A 303-style acid bass synthesizer driven by a tick-accurate port of Ornament & Crime's TB-3PO generative sequencer, for the Akai MPC Sample, freesp16 on SP-16, macOS and Windows.**
+**A 303-style acid bass synthesizer driven by a tick-accurate port of Ornament & Crime's TB-3PO generative sequencer, for the Akai MPC Sample, freesp16 on SP-16, and macOS and Windows as CLAP and VST3.**
 
 <table>
   <tr>
     <th width="26%">MPC Sample</th>
     <th width="26%">SP-16 · freesp16</th>
-    <th width="48%">macOS and Windows · CLAP</th>
+    <th width="48%">macOS and Windows · CLAP and VST3</th>
   </tr>
   <tr>
     <td align="center"><a href="docs/slink-screen.webp"><img src="docs/slink-screen.webp" alt="Slink cycling through Pattern, Voice, Tone, Sequencer, and Clock in hdslaveOS Stage"></a></td>
     <td align="center"><a href="docs/slink-sp16.webp"><img src="docs/slink-sp16-thorn.webp" alt="Thorn Crown playing a sixteen-step pattern on freesp16"></a></td>
-    <td align="center"><a href="docs/slink-desktop-0.9.11.webp"><img src="docs/desktop-loop.webp" alt="Slink 0.9.11 on macOS with the chrome smiley, 16-step sequencer and six control groups"></a></td>
+    <td align="center"><a href="docs/slink-desktop-0.9.11.webp"><img src="docs/desktop-loop.webp" alt="Slink on macOS with the chrome smiley, 16-step sequencer and six control groups"></a></td>
   </tr>
 </table>
 
@@ -27,12 +27,14 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 | --- | --- |
 | MPC Sample with hdslaveOS or Melodee | [Slink 0.9.0 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.0/Slink-0.9.0-MPC-Sample.zip) |
 | SP-16 with freesp16 | [Slink 0.9.11 for freesp16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.11/Slink-0.9.11-freesp16.zip) |
-| macOS, Apple Silicon and Intel | [Slink 0.9.11 for macOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.11/Slink-0.9.11-macOS-universal.zip) |
-| Windows x64 | [Slink 0.9.11 for Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.11/Slink-0.9.11-Windows-x64.zip) |
+| macOS, Apple Silicon and Intel | [Slink 0.9.12 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.12/Slink-0.9.12-macOS-universal.zip) |
+| Windows x64 | [Slink 0.9.12 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.12/Slink-0.9.12-Windows-x64.zip) |
 
-[0.9.11 release notes and checksums](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.11) · [Build the freesp16 panel](#freesp16-on-sp-16)
+[0.9.12 desktop release notes and checksums](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.12) · [0.9.11 freesp16 release notes](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.11) · [Build the freesp16 panel](#freesp16-on-sp-16)
 
-The desktop gallery shows Slink **0.9.11** playing Acid Line. The desktop transport has a heart and a step indicator. The framed whip animation lines up with the scale readout below the score. All 34 controls fit in the same window. [Full-resolution desktop still](docs/slink-desktop-0.9.11.png) · [Watch 20 seconds with audio](https://github.com/hdslave/hdslave-Slink-Synth/blob/desktop-v0.9.11/mac-clap/assets/slink-desktop-playback.mp4?raw=1) · [Desktop 0.9.11 source and controls](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.11/mac-clap)
+Slink **0.9.12** for desktop adds a VST3 beside the CLAP. Both formats hold the same synth and editor and sound the same, sample for sample, at every buffer size. A project saved with either opens in the other. 0.9.12 also tightens MIDI in both formats: note-offs match note ids, Reset All Controllers centres the bend and wheel, and MIDI Learn leaves CC 120–127 alone. It has not yet been tried in a DAW, and the Windows build has not been run on Windows.
+
+The desktop gallery shows Slink playing Acid Line. The panel is unchanged from 0.9.11. The desktop transport has a heart and a step indicator. The framed whip animation lines up with the scale readout below the score. All 34 controls fit in the same window. [Full-resolution desktop still](docs/slink-desktop-0.9.11.png) · [Watch 20 seconds with audio](https://github.com/hdslave/hdslave-Slink-Synth/blob/desktop-v0.9.12/mac-clap/assets/slink-desktop-playback.mp4?raw=1) · [Desktop 0.9.12 source, controls, VST3 and MIDI](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.12/mac-clap)
 
 Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.0).
 
@@ -174,6 +176,8 @@ is not), and so is one on past two clocks (Swing 75 at 1/64): the clock the song
 once, not twice on one frame.
 
 ## MIDI notes and pads
+
+This section describes the MPC Sample build. The SP-16 build keeps a window of step pads from note 60. On macOS and Windows (CLAP and VST3), every key transposes the pattern in Mode: Sequence, and there are no step pads ([desktop MIDI](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.12/mac-clap#midi)).
 
 The plug-in carries Melodee's drum map (`"pad_layout":"drums"`, sixteen voices **Step 1** – **Step 16** on notes
 36 – 51). With it, hdslaveOS plays a plug-in track on Slink as **Drums**: pads A01 – A16 send notes 36 – 51 whatever
@@ -368,6 +372,8 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 
 Slink was previously named TB-MPC-3-P-0. The CLAP and preset-provider IDs, preset keys and state format carry across the rename.
 
+On macOS and Windows, install the CLAP, the VST3 or both from the [desktop ZIPs](#downloads). Each archive's `INSTALL.txt` names the folders.
+
 Copy `build/Slink.clap` to the MPC's card as `Melodee/Plugins/hdslave/hdslave TB-MPC-3-P-0.clap`. The MPC and freesp16 archives keep their previous device filenames because projects can store the file path. Both hosts list a newly selected instrument as **hdslave Slink**. Replace an existing copy in place. Older projects may retain their saved track label.
 
 ## Build
@@ -379,6 +385,8 @@ colima start melodee            # the Docker VM with Melodee's build images
 tools/bench.sh                  # instruction counts (needs Melodee's melodee-profiler image)
 make scales                     # remakes src/scales.h from tools/oc-source/ (any machine with Python 3)
 ```
+
+The desktop CLAP and VST3 build from `mac-clap/` on the desktop release line, tag [desktop-v0.9.12](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.12/mac-clap#build-vst3-macos). This branch's `mac-clap/` is an older desktop copy.
 
 `build.sh` runs `make` in Melodee's arm64 build image (Debian bookworm, g++ 12): the plug-in links libstdc++ and libgcc
 statically and needs only the MPC's libc and libm.

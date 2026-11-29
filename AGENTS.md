@@ -1,6 +1,6 @@
 # Notes for coding agents
 
-**hdslave Slink** is a 303-style bass synth played by a port of the TB-3PO random acid sequencer: a CLAP instrument for hdslaveOS on MPC Sample, freesp16 on SP-16, macOS and Windows. The MPC and SP-16 targets share the root engine. The desktop build lives in `mac-clap/`. Its CLAP id is `com.hdslave.tb-mpc-3-p-0`, and it builds to `build/Slink.clap`.
+**hdslave Slink** is a 303-style bass synth played by a port of the TB-3PO random acid sequencer: a CLAP instrument for hdslaveOS on MPC Sample, freesp16 on SP-16, macOS and Windows. The MPC and SP-16 targets share the root engine. The desktop build lives in `mac-clap/`. The current desktop release (0.9.12, CLAP and VST3) is on branch `feat/slink-vst3`, tag `desktop-v0.9.12`: its `AGENTS.md` has the VST3 rules. `main`'s `mac-clap/` is an older desktop copy. Its CLAP id is `com.hdslave.tb-mpc-3-p-0`, and it builds to `build/Slink.clap`.
 
 ## Read the workspace guide first
 
