@@ -459,7 +459,7 @@ struct SafeOutputEvents
         if (ok && kVst3 && size_t (idx) < kMaxTrackedParams)
         {
             dp->echoValue[idx] = value;
-            dp->echoUntilMs[idx] = nowMs() + 1000;
+            dp->echoUntilMs[idx] = dp->echoSweepMs = nowMs() + 1000;
             dp->echoPending |= uint64_t (1) << idx;
         }
 
@@ -626,6 +626,8 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
             out.pushReported (h->time, mappedId, v);
     }
 
+    // Every wait has run out, with no value for its parameter since: the filter stops running.
+    if (kVst3 && dp.echoPending != 0 && nowMs() > dp.echoSweepMs) dp.echoPending = 0;
     merged.finish (kVst3 && dp.echoPending != 0 ? &dp : nullptr);
 }
 

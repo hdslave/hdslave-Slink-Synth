@@ -191,15 +191,34 @@ slink_patch(processor [=[  if (!state)
     "the VST3 idle attachment")
 
 # 11. Parameter flushes the host never processes. A host may leave processing on but stop calling process (a
-#     suspended track): the flush the editor asked for then waits for no block. Each idle tick that finds no block
-#     since the last one flushes on the main thread instead. And a zero-sample process call while not processing,
-#     the SDK's way of handing over parameter changes then, is a flush rather than refused.
-slink_patch(processor [=[    _requestedFlush = false;
+#     suspended track): the flush the editor asked for then waits for no block. When no block has come for 100 ms,
+#     the idle tick flushes on the main thread instead. While blocks come it takes no lock: each block drains the
+#     editor's edits itself, and a flush between them would hold the audio thread up. And a zero-sample process
+#     call while not processing, the SDK's way of handing over parameter changes then, is a flush rather than
+#     refused.
+slink_patch(processor [=[  if (_requestedFlush)
+  {
+    // Lock against ::process with a spin lock
+    ClapWrapper::detail::shared::SpinLockGuard everLock(_processOrFlushLock);
+    // Lock against setProcess with a mutex
+    std::lock_guard lock(_processingLock);
+
+    _requestedFlush = false;
     if (!_processing || !_processEverCalled)
     {]=]
-    [=[    if (!_processing || !_processEverCalled.exchange(false))
-    {
-      _requestedFlush = false;]=]
+    [=[  if (_requestedFlush && (!_processing || !_processEverCalled || blocksStopped()))
+  {
+    // Lock against ::process with a spin lock
+    ClapWrapper::detail::shared::SpinLockGuard everLock(_processOrFlushLock);
+    // Lock against setProcess with a mutex
+    std::lock_guard lock(_processingLock);
+
+    _requestedFlush = false;
+    if (!_processing || !_processEverCalled || blocksStopped())
+    {]=]
+    "the VST3 idle flush")
+slink_patch(processor "  _processEverCalled = true;\n"
+    "  _processEverCalled = true;\n  _lastProcessMs.store(os::getTickInMS());\n  _requestedFlush = false;  // this block drains the editor's edits\n"
     "the VST3 idle flush")
 slink_patch(processor [=[  if (!_active || !_processing)
   {
@@ -227,27 +246,86 @@ slink_patch(processor [=[  if (!_active || !_processing)
   ClapWrapper::detail::shared::SpinLockGuard spinLock(_processOrFlushLock);
 
   auto thisFn = _plugin->AlwaysAudioThread();
-
-  // The window after a state load in which the host's preset selector is adopted, counted in processed audio.
-  for (auto armed = _presetLoadRequest.load(); armed <= kAdoptNextPresetValue;)
-  {
-    const int64_t next = std::min<int64_t>(kNoPresetRequest, armed + std::max<int64_t>(1, data.numSamples / 128));
-    if (_presetLoadRequest.compare_exchange_weak(armed, next)) break;
-  }
 ]=]
     "the VST3 process entry")
 
 # 12. After a state load the host's next preset selector value is where its selector stands, not a preset to load
 #     (the adapter's guard against reloading a preset over a restored project). The guard now lasts the first two
-#     seconds of audio after the load (750 blocks of 128 samples): a host that sends the selector only when the user
-#     picks no longer loses the first pick after a project opens.
+#     seconds of audio the host processes after the load, at any block size and sample rate (the host may set the
+#     rate after the load): a host that sends the selector only when the user picks no longer loses the first pick
+#     after a project opens.
 slink_patch(processor "    _presetLoadRequest.store(kAdoptNextPresetValue);"
-    "    _presetLoadRequest.store(kAdoptNextPresetValue - 750);" "the VST3 preset adoption")
+    "    _adoptNanosLeft.store(2000000000);\n    _presetLoadRequest.store(kAdoptNextPresetValue);"
+    "the VST3 preset adoption")
+slink_patch(processor "  _plugin->setSampleRate(newSetup.sampleRate);"
+    "  _plugin->setSampleRate(newSetup.sampleRate);\n  _adoptRate.store(newSetup.sampleRate);" "the VST3 preset adoption")
 slink_patch(processor [=[    if (current == kAdoptNextPresetValue)
     {]=]
-    [=[    if (current <= kAdoptNextPresetValue)
+    [=[    if (current == kAdoptNextPresetValue && _adoptNanosLeft.load() > 0)
     {]=]
     "the VST3 preset adoption")
+# The window is counted after each block, so the block that uses it up still adopts and a block of any length
+# adopts when the window was open at its start. It is left armed when it closes: the next value, finding it closed,
+# is an ordinary pick and replaces it.
+slink_patch(processor [=[  this->_processAdapter->process(data);
+  return kResultOk;
+}]=]
+    [=[  this->_processAdapter->process(data);
+  if (data.numSamples > 0 && _presetLoadRequest.load() == kAdoptNextPresetValue)
+    _adoptNanosLeft.fetch_sub(static_cast<int64_t>(data.numSamples * 1.0e9 / _adoptRate.load()));
+  return kResultOk;
+}]=]
+    "the VST3 preset adoption")
+
+# 18. A preset picked on the plug-in's own panel moves the host's selector, and the host takes some blocks to follow.
+#     A host that sends the selector in every block meanwhile still sends the programs it showed before, the panel's
+#     earlier picks among them: none is a new pick, and none is loaded over the panel's. Values other than the one
+#     moved to are passed over until the host sends that one, or for a second. A host value that is the preset in
+#     effect withdraws an older request still waiting to load.
+slink_patch(processor [=[  auto *param = presetSelector();
+  if (!param) return;
+
+  _presetIndexInEffect.store(static_cast<int64_t>(index), std::memory_order_relaxed);]=]
+    [=[  auto *param = presetSelector();
+  if (!param) return;
+
+  _presetIndexInEffect.store(static_cast<int64_t>(index), std::memory_order_relaxed);
+  // Not for the preset the host itself asked for: the host's selector is already there.
+  if (_hostPick.exchange(-1) != static_cast<int64_t>(index))
+  {
+    _selectorSettleUntil.store(os::getTickInMS() + 1000);
+    _selectorMovedTo.store(static_cast<int64_t>(index));
+  }]=]
+    "the VST3 preset selector")
+slink_patch(processor [=[  const auto requested = static_cast<int64_t>(presetIndex);
+  auto current = _presetLoadRequest.load();]=]
+    [=[  const auto requested = static_cast<int64_t>(presetIndex);
+  if (auto moved = _selectorMovedTo.load(); moved >= 0)
+  {
+    if (requested != moved && os::getTickInMS() < _selectorSettleUntil.load()) return;
+    _selectorMovedTo.compare_exchange_strong(moved, -1);
+  }
+  auto current = _presetLoadRequest.load();]=]
+    "the VST3 preset selector")
+slink_patch(processor [=[        if (_presetIndex->presetAt(index, entry))
+        {
+          _plugin->loadPresetFromLocation(]=]
+    [=[        if (_presetIndex->presetAt(index, entry))
+        {
+          _hostPick.store(static_cast<int64_t>(index));
+          _plugin->loadPresetFromLocation(]=]
+    "the VST3 preset selector")
+slink_patch(processor [=[    if (requested == _presetIndexInEffect.load(std::memory_order_relaxed))
+    {
+      return;
+    }]=]
+    [=[    if (requested == _presetIndexInEffect.load(std::memory_order_relaxed))
+    {
+      // The host's latest value is the preset in effect: an older request it sent is withdrawn.
+      if (current >= 0 && !_presetLoadRequest.compare_exchange_weak(current, kNoPresetRequest)) continue;
+      return;
+    }]=]
+    "the VST3 preset selector")
 
 # 13. A second createView while the first view lives returns that view with a reference for the caller, as COM
 #     requires; the adapter handed it over without one, so the host's two releases freed it under the first.
@@ -309,6 +387,30 @@ slink_patch(presets [=[                       return std::tie(a.locationKind, a.
                               std::tie(b.locationKind, b.location);]=]
     "the preset numbering")
 
+# The members those patches use. Both files that see the class's layout (the processor, and the entry that constructs
+# it) are compiled from copies beside this header, so they include it rather than the original.
+set(class_src "${adapter_src}/wrapasvst3.h")
+file(READ "${class_src}" class)
+slink_patch(class "  std::atomic<int64_t> _presetIndexInEffect{-1};"
+    [=[  std::atomic<int64_t> _presetIndexInEffect{-1};
+
+  // Slink: when the host's last block came, and whether blocks have stopped coming; the audio after a state load
+  // in which the selector is adopted (in nanoseconds of audio) and the rate it is counted at; the preset the host
+  // asked for last; the selector index the plug-in's own pick moved to, and until when other values are not a pick.
+  std::atomic<uint64_t> _lastProcessMs{0};
+  bool blocksStopped() const { return os::getTickInMS() >= _lastProcessMs.load() + 100; }
+  std::atomic<int64_t> _adoptNanosLeft{0};
+  std::atomic<double> _adoptRate{48000.0};
+  std::atomic<int64_t> _hostPick{-1};
+  std::atomic<int64_t> _selectorMovedTo{-1};
+  std::atomic<uint64_t> _selectorSettleUntil{0};]=]
+    "the VST3 wrapper's members")
+set(entry_src "${adapter_src}/wrapasvst3_entry.cpp")
+file(READ "${entry_src}" entry)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wrapasvst3.h" CONTENT "${class}" @ONLY)
+set(adapted_entry "${CMAKE_CURRENT_BINARY_DIR}/slink_vst3_entry.cpp")
+file(CONFIGURE OUTPUT "${adapted_entry}" CONTENT "${entry}" @ONLY)
+
 # Keep quoted includes relative to the original translation unit. Adding its directory to the compiler's search
 # path would shadow the Windows <process.h>.
 string(REPLACE "#include \"" "#include \"detail/vst3/" events "${events}")
@@ -325,9 +427,9 @@ file(CONFIGURE OUTPUT "${adapted_processor}" CONTENT "#include <algorithm>\n${pr
 file(CONFIGURE OUTPUT "${adapted_parameter}" CONTENT "${parameter}" @ONLY)
 file(CONFIGURE OUTPUT "${adapted_presets}" CONTENT "${presets}" @ONLY)
 get_target_property(adapter_sources ${adapter_target} SOURCES)
-list(REMOVE_ITEM adapter_sources "${events_src}" "${view_src}" "${processor_src}" "${parameter_src}")
+list(REMOVE_ITEM adapter_sources "${events_src}" "${view_src}" "${processor_src}" "${parameter_src}" "${entry_src}")
 set_property(TARGET ${adapter_target} PROPERTY SOURCES ${adapter_sources} "${adapted_events}" "${adapted_view}"
-    "${adapted_processor}" "${adapted_parameter}")
+    "${adapted_processor}" "${adapted_parameter}" "${adapted_entry}")
 target_include_directories(${adapter_target} PRIVATE "${adapter_src}")
 get_target_property(shared_sources clap-wrapper-shared-detail SOURCES)
 list(FIND shared_sources "${presets_src}" presets_at)

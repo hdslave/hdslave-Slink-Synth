@@ -10,8 +10,8 @@
 //
 //   vst3_test <Slink.clap> <Slink.vst3> [sections]
 //
-// `sections`, a comma-separated list such as 2,8e, runs only those checks (1 2 2b 3 4 5 6 7 8a 8c 8d 8e 8f 8g 8h 9
-// and the MIDI checks 10a - 10i).
+// `sections`, a comma-separated list such as 2,8e, runs only those checks (1 2 2b 3 4 4b 5 6 7 8a 8c 8d 8e 8f 8g 8h
+// 8i 8j 8k 9 and the MIDI checks 10a - 10i).
 //
 // On macOS both arguments are bundles. On Windows the first is Slink.clap and the second the DLL inside
 // Slink.vst3/Contents/x86_64-win (the editor checks are macOS only).
@@ -818,11 +818,11 @@ struct VstSynth
         }
         if (activate) start();
     }
-    void start()
+    void start (double sampleRate = rate)
     {
         SpeakerArrangement stereo = SpeakerArr::kStereo;
         CHECK (processor->setBusArrangements (nullptr, 0, &stereo, 1) == kResultOk);
-        ProcessSetup setup { kRealtime, kSample32, maxBlock, rate };
+        ProcessSetup setup { kRealtime, kSample32, maxBlock, sampleRate };
         CHECK (processor->setupProcessing (setup) == kResultOk);
         CHECK (component->activateBus (kAudio, kOutput, 0, true) == kResultOk);
         CHECK (component->activateBus (kEvent, kInput, 0, true) == kResultOk);
@@ -1431,6 +1431,52 @@ int main (int argc, char** argv)
                      expected.size());
     }
 
+    // 4b. The adopt window is two seconds of audio at any block size and sample rate: a host processing 32-sample
+    //     blocks that first sends the project's selector a second after the load has it adopted, and one that sends
+    //     it after more than two seconds has it loaded. So does a host that loads the project before it sets up
+    //     processing at 96 kHz and sends the selector 1.5 s of audio later.
+    if (section ("4b"))
+    {
+        std::vector<uint8_t> acidState;
+        {
+            ClapSynth clap;
+            CHECK (clap.presets->from_location (clap.plugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "acid-line"));
+            acidState = saveClap (clap);
+        }
+        auto project = initState;
+        setValue (project, tbmpc::ParamId::cutoff, 0.123f);
+        for (const double seconds : { 1.0, 2.1 })
+        {
+            VstSynth vst;
+            auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
+            const auto list = programList (units);
+            loadVst (vst, project);
+            for (int b = 0; b < int (seconds * rate / 32); ++b) processVst (vst, 32, {}, {}, nullptr);
+            processVst (vst, 32, { { ParamID (list.id), 0, 1.0 / (list.programCount - 1) } }, {}, nullptr);
+            if (seconds < 2.0)
+            {
+                for (int b = 0; b < 10; ++b) pumpMainThread (0.02), processVst (vst, 32, {}, {}, nullptr);
+                CHECK (saveVst (vst) == project);
+            }
+            else
+                CHECK (becomes (vst, acidState));
+            units->release();
+        }
+        {
+            VstSynth vst (false);
+            auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
+            const auto list = programList (units);
+            loadVst (vst, project);
+            vst.start (96000.0);
+            for (int b = 0; b < int (1.5 * 96000.0 / 32); ++b) processVst (vst, 32, {}, {}, nullptr);
+            processVst (vst, 32, { { ParamID (list.id), 0, 1.0 / (list.programCount - 1) } }, {}, nullptr);
+            for (int b = 0; b < 10; ++b) pumpMainThread (0.02), processVst (vst, 32, {}, {}, nullptr);
+            CHECK (saveVst (vst) == project);
+            units->release();
+        }
+        std::printf ("ok  the selector after a state load is adopted for two seconds of audio at 32-sample blocks and 96 kHz, then loads\n");
+    }
+
     // 5. Zero-sample calls. Processing, the controllers in one (the bend, All Notes Off) reach the instrument as in
     //    the CLAP, which hears them at the next block's start. Not processing, a parameter value is taken.
     if (section ("5"))
@@ -1606,7 +1652,7 @@ int main (int argc, char** argv)
             auto project = initState;
             setCc (project, 74, cutoff);
             loadVst (vst, project);
-            for (int b = 0; b < 200; ++b) processVst (vst, 256, {}, {}, nullptr); // past the selector's adopt window
+            for (int b = 0; b < 400; ++b) processVst (vst, 256, {}, {}, nullptr); // past the selector's adopt window
             std::vector<std::vector<VstPoint>> late (4);
             const auto r = layout().slots[cutoff];
             const float x = r.x + r.w / 2.0f, y = r.y + r.h / 2.0f;
@@ -1675,7 +1721,8 @@ int main (int argc, char** argv)
     if (section ("8g"))
     {
         // g. A preset picked on the panel (Next from a fresh instance: Default, then Acid Line) moves the host's
-        //    program list, and the host's pick of Default loads it.
+        //    program list. The host hands that value back, as a VST3 host does with an edit, and its user's pick of
+        //    Default then loads it.
         VstSynth vst;
         auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
         const auto list = programList (units);
@@ -1688,11 +1735,143 @@ int main (int argc, char** argv)
             for (const auto& [id, value] : vst.handler.edits)
                 if (id == ParamID (list.id)) selector = value;
             CHECK (std::fabs (selector - 1.0 / (list.programCount - 1)) < 1.0e-9 && saveVst (vst) != initState);
+            processVst (vst, 256, { { ParamID (list.id), 0, selector } }, {}, nullptr);
             processVst (vst, 256, { { ParamID (list.id), 0, 0.0 } }, {}, nullptr);
             CHECK (becomes (vst, initState));
         });
         units->release();
         std::printf ("ok  the panel's preset moves the host's program list, and the host's pick loads its own\n");
+    }
+    if (section ("8i"))
+    {
+        // i. A host that sends the selector in every block (Default), and a preset picked on the panel (Acid Line):
+        //    the block or two before the host follows still carry Default, which is no pick and loads nothing over
+        //    the panel's. Once the host follows, its user's pick of Default loads, and so does another program.
+        std::vector<uint8_t> acidState, rootState;
+        {
+            ClapSynth clap;
+            CHECK (clap.presets->from_location (clap.plugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "acid-line"));
+            acidState = saveClap (clap);
+            CHECK (clap.presets->from_location (clap.plugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "root-pulse"));
+            rootState = saveClap (clap);
+        }
+        VstSynth vst;
+        auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
+        const auto list = programList (units);
+        const auto program = [&] (int i) { return VstPoint { ParamID (list.id), 0, double (i) / (list.programCount - 1) }; };
+        for (int b = 0; b < 4; ++b) processVst (vst, 256, { program (0) }, {}, nullptr), pumpMainThread (0.02);
+        withPanel (vst, [&] {
+            // The host's Default is the panel's current preset, so Next is Acid Line.
+            clickRect (vstMouse, layout().tools[size_t (hdslave_desktop::Item::PresetNext)]);
+            CHECK (becomes (vst, acidState));
+            for (int b = 0; b < 3; ++b) processVst (vst, 256, { program (0) }, {}, nullptr), pumpMainThread (0.05);
+            CHECK (saveVst (vst) == acidState);
+            for (int b = 0; b < 3; ++b) processVst (vst, 256, { program (1) }, {}, nullptr), pumpMainThread (0.05);
+            CHECK (saveVst (vst) == acidState);
+            processVst (vst, 256, { program (0) }, {}, nullptr);
+            CHECK (becomes (vst, initState));
+            clickRect (vstMouse, layout().tools[size_t (hdslave_desktop::Item::PresetNext)]);
+            CHECK (becomes (vst, acidState));
+            processVst (vst, 256, { program (1) }, {}, nullptr);
+            processVst (vst, 256, { program (2) }, {}, nullptr);
+            CHECK (becomes (vst, rootState));
+        });
+        units->release();
+        std::printf ("ok  the host's selector before it follows a panel pick loads nothing over it; its next pick loads\n");
+    }
+    if (section ("8k"))
+    {
+        // k. A host that sends the selector in every block, four blocks behind its own program list, and two presets
+        //    picked on the panel three blocks apart (Acid Line, then Root Pulse): the host's lagging values, its own
+        //    Default and then Acid Line, load nothing, and Root Pulse stays. A host that never follows a pick has its
+        //    own program loaded again after a second.
+        std::vector<uint8_t> acidState, rootState;
+        {
+            ClapSynth clap;
+            CHECK (clap.presets->from_location (clap.plugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "acid-line"));
+            acidState = saveClap (clap);
+            CHECK (clap.presets->from_location (clap.plugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "root-pulse"));
+            rootState = saveClap (clap);
+        }
+        const auto next = layout().tools[size_t (hdslave_desktop::Item::PresetNext)];
+        {
+            VstSynth vst;
+            auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
+            const auto list = programList (units);
+            double shown = 0.0;
+            std::vector<double> history;
+            auto hostBlock = [&] {
+                for (const auto& [id, value] : vst.handler.edits)
+                    if (id == ParamID (list.id)) shown = value;
+                vst.handler.edits.clear();
+                history.push_back (shown);
+                processVst (vst, 256, { { ParamID (list.id), 0, history[history.size() > 4 ? history.size() - 5 : 0] } }, {}, nullptr);
+                pumpMainThread (0.004);
+            };
+            for (int b = 0; b < 16; ++b) hostBlock();
+            withPanel (vst, [&] {
+                clickRect (vstMouse, next);
+                pumpMainThread (0.03);
+                for (int b = 0; b < 3; ++b) hostBlock();
+                clickRect (vstMouse, next);
+                pumpMainThread (0.03);
+                CHECK (saveVst (vst) == rootState);
+                int loads = 0;
+                for (int b = 0; b < 200; ++b)
+                {
+                    hostBlock();
+                    loads += saveVst (vst) != rootState;
+                }
+                if (loads) std::fprintf (stderr, "8k: %d blocks did not hold the panel's pick\n", loads);
+                CHECK (loads == 0);
+            });
+            units->release();
+        }
+        {
+            VstSynth vst;
+            auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
+            const auto list = programList (units);
+            for (int b = 0; b < 4; ++b) processVst (vst, 256, { { ParamID (list.id), 0, 0.0 } }, {}, nullptr), pumpMainThread (0.02);
+            withPanel (vst, [&] {
+                clickRect (vstMouse, next);
+                CHECK (becomes (vst, acidState));
+                const auto from = std::chrono::steady_clock::now();
+                bool held = true;
+                for (double t = 0.0; t < 1.5; t = std::chrono::duration<double> (std::chrono::steady_clock::now() - from).count())
+                {
+                    processVst (vst, 256, { { ParamID (list.id), 0, 0.0 } }, {}, nullptr);
+                    pumpMainThread (0.01);
+                    if (t < 0.8) held &= saveVst (vst) == acidState;
+                }
+                CHECK (held && saveVst (vst) == initState);
+            });
+            units->release();
+        }
+        std::printf ("ok  two panel picks under a host that follows late hold; a host that never follows loads its own after a second\n");
+    }
+    if (section ("8j"))
+    {
+        // j. While the host calls process, the editor's edits go out with the next block, never through a flush on
+        //    the main thread between blocks, which would hold the audio thread up.
+        VstSynth vst;
+        for (int k = 0; k < 4; ++k) processVst (vst, 256, {}, {}, nullptr);
+        withPanel (vst, [&] {
+            processVst (vst, 256, {}, {}, nullptr);
+            const auto lastBlock = std::chrono::steady_clock::now();
+            vst.handler.edits.clear();
+            const int beginsBefore = vst.handler.begins;
+            dragSlot (vstMouse, int (cutoff), 60, 6);
+            pumpMainThread (0.05); // five idle ticks
+            const double since = std::chrono::duration<double> (std::chrono::steady_clock::now() - lastBlock).count();
+            if (since < 0.09)
+                CHECK (vst.handler.begins == beginsBefore && vst.handler.edits.empty());
+            else
+                std::fprintf (stderr, "8j: the drag took %.0f ms; not checked\n", since * 1000.0);
+            // The host goes on processing; the edits reach it from the blocks.
+            for (int b = 0; b < 100 && vst.handler.edits.empty(); ++b) processVst (vst, 256, {}, {}, nullptr), pumpMainThread (0.01);
+            CHECK (vst.handler.begins > beginsBefore && !vst.handler.edits.empty() && valueIn (saveVst (vst), cutoff) > 0.6f);
+        });
+        std::printf ("ok  panel edits go out with the next block while the host processes\n");
     }
     if (section ("8h"))
     {

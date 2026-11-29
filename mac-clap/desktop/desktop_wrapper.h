@@ -173,6 +173,7 @@ struct DesktopPlugin
     uint64_t echoPending = 0;
     double echoValue[kMaxTrackedParams] {};
     uint64_t echoUntilMs[kMaxTrackedParams] {};
+    uint64_t echoSweepMs = 0; // when the last wait runs out
     bool isStaleEcho (clap_id id, double value, uint64_t now);
 
     // What the panel shows while the user drags: the value it sent, until the plug-in has caught up. Main thread.
