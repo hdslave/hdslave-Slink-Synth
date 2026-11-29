@@ -114,9 +114,10 @@ struct DesktopPlugin
     std::atomic<uint64_t> lastProcessMs { 0 };
     std::atomic<bool> callbackPending {false};
     std::atomic<uint32_t> pendingRescanFlags { 0 };
+    std::atomic<bool> pendingTextRefresh { false };
     std::atomic<bool> pendingStateDirty { false };
     bool inInternalPresetLoad = false;
-    clap_id openGestureParamId = CLAP_INVALID_ID;
+    uint64_t openGestures = 0; // one bit per parameter index; an XY drag holds two
 
     const clap_plugin_t* inner = nullptr;
     const clap_plugin_params_t* innerParams = nullptr;
@@ -231,7 +232,7 @@ typedef struct hdslave_desktop_debug_api
     void (*ui_close) (const clap_plugin_t* plugin);
     // Renders the whole panel at logical w x h and device scale; returns the physical pixels (owned by the panel).
     const uint32_t* (*ui_render) (const clap_plugin_t* plugin, int w, int h, int scale, int* physW, int* physH);
-    // kind: 0 down, 1 move/drag, 2 up, 3 wheel. mods: bit0 shift, bit1 alt/cmd (fine / reset).
+    // kind: 0 down, 1 move/drag, 2 up, 3 wheel, 4 cancel (lost capture). mods: bit0 shift, bit1 alt/cmd (fine / reset).
     void (*ui_mouse) (const clap_plugin_t* plugin, int kind, float x, float y, int button, uint32_t mods, float delta, int clicks);
     int (*preset_count) (const clap_plugin_t* plugin);
     bool (*preset_load) (const clap_plugin_t* plugin, int index);

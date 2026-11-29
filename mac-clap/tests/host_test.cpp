@@ -89,7 +89,7 @@ struct StrictHostCtx
     int stateDirtyCalls = 0;
     int callbackRequests = 0;
     int transportRequests = 0;
-    clap_id openGesture = CLAP_INVALID_ID;
+    std::set<clap_id> openGestures;
     uint32_t lastOutTime = 0;
     int bareParamValues = 0;
     int outParamValues = 0;
@@ -199,15 +199,15 @@ bool CLAP_ABI strictOutPush (const clap_output_events_t* list, const clap_event_
     if (h->space_id == CLAP_CORE_EVENT_SPACE_ID)
     {
         if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN)
-            ctx->openGesture = reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id;
+            ctx->openGestures.insert (reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id);
         else if (h->type == CLAP_EVENT_PARAM_GESTURE_END)
-            ctx->openGesture = CLAP_INVALID_ID;
+            ctx->openGestures.erase (reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id);
         else if (h->type == CLAP_EVENT_PARAM_VALUE)
         {
             ++ctx->outParamValues;
             const auto* pv = reinterpret_cast<const clap_event_param_value_t*> (h);
             ctx->edited.insert (pv->param_id);
-            if (ctx->openGesture != pv->param_id)
+            if (!ctx->openGestures.count (pv->param_id))
             {
                 ++ctx->bareParamValues;
                 std::fprintf (stderr, "FAIL: bare CLAP_EVENT_PARAM_VALUE without gesture (id=%u)!\n", pv->param_id);
@@ -880,6 +880,59 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     press(desk.tools[size_t(Item::Motion)]);
     std::this_thread::sleep_for(std::chrono::milliseconds(140));
     if (!check(storm()!=frozenStorm,"the storm resumes after a global motion hold")) return false;
+
+    // A cutoff-text refresh must not drop a drag, and losing capture must end it.
+    const auto volume = desk.slots[id::volume];
+    const int vx = volume.x + volume.w / 2, vy = volume.y + volume.h / 2;
+    const auto beforeDrag = area(volume);
+    {
+        clap_event_param_value_t event {};
+        event.header = {sizeof(event), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        event.param_id = find("Resonance").id;
+        event.note_id = event.port_index = event.channel = event.key = -1;
+        event.value = 0.91;
+        clap_input_events_t events {&event.header, [](const clap_input_events_t*) -> uint32_t { return 1; },
+            [](const clap_input_events_t* e, uint32_t) { return static_cast<const clap_event_header_t*>(e->ctx); }};
+        const auto* saved = block.in_events;
+        block.in_events = &events;
+        ctx.lastOutTime = 0;
+        block.steady_time += block.frames_count;
+        plug->process(plug, &block);
+        block.in_events = saved;
+    }
+    mouse(0, vx, vy);
+    mouse(1, vx, vy - 140);
+    auto dragged = area(volume);
+    if (dragged == beforeDrag)
+    {
+        mouse(1, vx, vy + 140);
+        dragged = area(volume);
+    }
+    if (!check(dragged != beforeDrag, "the volume drag moves its readout")) return false;
+    if (plug->on_main_thread) plug->on_main_thread(plug);
+    if (!check(area(volume) == dragged, "a cutoff-text refresh leaves a drag where it is")) return false;
+    process();
+    const double draggedValue = value("Volume");
+    mouse(4, vx, vy);
+    mouse(1, vx, vy - 220);
+    process();
+    if (!check(value("Volume") == draggedValue, "losing mouse capture ends the drag")) return false;
+    mouse(2, vx, vy);
+
+    // Changing Resonance from the panel still refreshes Cutoff's Hz readout after audio processes it.
+    const auto cutoffRect = desk.slots[id::cutoff];
+    const auto resRect = desk.slots[id::resonance];
+    const int rx = resRect.x + resRect.w / 2, ry = resRect.y + resRect.h / 2;
+    process();
+    if (plug->on_main_thread) plug->on_main_thread(plug);
+    const auto cutoffBeforeRes = area(cutoffRect);
+    mouse(0, rx, ry);
+    mouse(1, rx, ry + 200);
+    mouse(2, rx, ry + 200);
+    area(cutoffRect); // renders panel before audio drains the resonance edit
+    process();
+    if (plug->on_main_thread) plug->on_main_thread(plug);
+    if (!check(area(cutoffRect) != cutoffBeforeRes, "a panel resonance edit refreshes Cutoff's Hz readout")) return false;
     return true;
 }
 

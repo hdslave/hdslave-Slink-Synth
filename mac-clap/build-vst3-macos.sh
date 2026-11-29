@@ -40,9 +40,11 @@ done
 
 "$BUILD_DIR/vst3_test" "$CLAP" "$VST3"
 "$BUILD_DIR/host_test" "$CLAP"
+"$BUILD_DIR/film_cache_test"
 if arch -x86_64 /usr/bin/true 2>/dev/null; then
     arch -x86_64 "$BUILD_DIR/vst3_test" "$CLAP" "$VST3"
     arch -x86_64 "$BUILD_DIR/host_test" "$CLAP"
+    arch -x86_64 "$BUILD_DIR/film_cache_test"
 else
     echo "Rosetta is not installed: the Intel slices were built but not run."
 fi

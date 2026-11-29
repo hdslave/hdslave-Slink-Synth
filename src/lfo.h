@@ -66,7 +66,14 @@ public:
         const float cycle = (float) (p - std::floor (p + 0.5));
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
-        const float x = 6.283185307179586f * std::copysign (std::fmin (half, 0.5f - half), cycle);
+        // The desktop build compares directly: on x64 Windows std::fmin is a library call in this loop.
+        const float span = 0.5f - half;
+#if defined(SLINK_DESKTOP)
+        const float folded = half < span ? half : span;
+#else
+        const float folded = std::fmin (half, span);
+#endif
+        const float x = 6.283185307179586f * std::copysign (folded, cycle);
         const float x2 = x * x;
         return x * (1.0f + x2 * (-1.0f / 6.0f + x2 * (1.0f / 120.0f + x2 * (-1.0f / 5040.0f + x2 / 362880.0f))));
     }

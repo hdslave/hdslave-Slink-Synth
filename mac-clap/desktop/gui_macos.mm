@@ -91,11 +91,16 @@ static uint32_t modsFromEvent (NSEvent* event)
 - (void)viewDidMoveToWindow
 {
     [super viewDidMoveToWindow];
-    [self syncSize];
     if (self.window)
     {
+        [self syncSize];
         if (_plugin && _plugin->ui) _plugin->ui->invalidateAll();
         [self pumpFrame];
+    }
+    else
+    {
+        [self stopTimer];
+        if (_plugin && _plugin->ui) _plugin->ui->cancelPointer();
     }
 }
 
@@ -151,7 +156,7 @@ static uint32_t modsFromEvent (NSEvent* event)
 
 - (void)pumpFrame
 {
-    if (!_plugin || !_plugin->ui) return;
+    if (!_plugin || !_plugin->ui || self.hiddenOrHasHiddenAncestor) return;
     [self syncSize];
     auto& ui = *_plugin->ui;
     const auto dirty = ui.update (hdslave_desktop::nowMs());

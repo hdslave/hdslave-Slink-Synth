@@ -30,7 +30,13 @@ struct PlatformGui
     HWND hwnd = nullptr;
     PanelPresentation presented;
     float logicalPerPixelX = 1.f, logicalPerPixelY = 1.f;
+    int lastClientW = 0, lastClientH = 0;
     bool trackingMouse = false;
+    bool releasingCapture = false;
+    bool movePending = false;
+    float moveX = 0.f, moveY = 0.f;
+    uint32_t moveMods = 0;
+    uint64_t consumedKeys[4] {};
 };
 
 namespace
@@ -38,6 +44,31 @@ namespace
 constexpr UINT_PTR kTimerId = 1;
 constexpr LPARAM kTouchSignatureMask = 0xFFFFFF00L;
 constexpr LPARAM kTouchSignature = 0xFF515700L;
+
+struct KeyForwardGuard
+{
+    static thread_local HWND active;
+    HWND previous;
+    explicit KeyForwardGuard (HWND hwnd) : previous (active) { active = hwnd; }
+    ~KeyForwardGuard() { active = previous; }
+};
+thread_local HWND KeyForwardGuard::active = nullptr;
+
+bool testAndClearConsumedKey (PlatformGui* gui, WPARAM key)
+{
+    if (!gui || key >= 256) return false;
+    const uint64_t bit = uint64_t (1) << (key & 63u);
+    auto& word = gui->consumedKeys[key >> 6u];
+    const bool was = (word & bit) != 0;
+    word &= ~bit;
+    return was;
+}
+
+void markConsumedKey (PlatformGui* gui, WPARAM key)
+{
+    if (!gui || key >= 256) return;
+    gui->consumedKeys[key >> 6u] |= uint64_t (1) << (key & 63u);
+}
 
 uint32_t currentMods()
 {
@@ -57,19 +88,44 @@ float dpiScaleForWindow (HWND hwnd)
     return dpi ? dpi / 96.f : 1.f;
 }
 
+void applyPendingMove (PlatformGui* gui)
+{
+    if (!gui->movePending || !gui->plugin || !gui->plugin->ui) return;
+    gui->movePending = false;
+    gui->plugin->ui->mouseMove (gui->moveX, gui->moveY, gui->moveMods);
+}
+
 void syncAndPump (PlatformGui* gui)
 {
     if (!gui || !gui->hwnd || !gui->plugin || !gui->plugin->ui) return;
+    // A host that hides the frame without removed() must not keep decoding the films.
+    if (!IsWindowVisible (gui->hwnd)) return;
+    applyPendingMove (gui);
     RECT rc {};
     GetClientRect (gui->hwnd, &rc);
     const int pw = std::max (1, int (rc.right - rc.left));
     const int ph = std::max (1, int (rc.bottom - rc.top));
     auto &ui = *gui->plugin->ui;
-    const float dpi = dpiScaleForWindow (gui->hwnd);
-    const int lw = std::clamp (int (std::lround (pw / dpi)), int (kMinGuiWidth), int (kMaxGuiWidth));
-    const int lh = std::clamp (int (std::lround (ph / dpi)), int (kMinGuiHeight), int (kMaxGuiHeight));
-    const int density = std::clamp (int (std::lround (std::max (float (pw) / lw, float (ph) / lh))), 1, 4);
+    // Pick the highest integer density whose rounded logical size fits within the panel's bounds.
+    const int dpiDensity = std::clamp (int (std::lround (dpiScaleForWindow (gui->hwnd))), 1, 3);
+    int density = 1, lw = std::clamp (pw, int (kMinGuiWidth), int (kMaxGuiWidth));
+    int lh = std::clamp (ph, int (kMinGuiHeight), int (kMaxGuiHeight));
+    for (int d = dpiDensity; d >= 2; --d)
+    {
+        const int candW = int (std::lround (float (pw) / d));
+        const int candH = int (std::lround (float (ph) / d));
+        if (candW >= int (kMinGuiWidth) && candH >= int (kMinGuiHeight) &&
+            candW <= int (kMaxGuiWidth) && candH <= int (kMaxGuiHeight))
+        {
+            density = d;
+            lw = candW;
+            lh = candH;
+            break;
+        }
+    }
     ui.setSize (lw, lh, density);
+    gui->lastClientW = pw;
+    gui->lastClientH = ph;
     gui->logicalPerPixelX = float (lw) / pw;
     gui->logicalPerPixelY = float (lh) / ph;
 
@@ -112,7 +168,11 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         HDC hdc = BeginPaint (hwnd, &ps);
         if (gui && gui->plugin && gui->plugin->ui)
         {
-            if (gui->presented.pixels.empty())
+            RECT client {};
+            GetClientRect (hwnd, &client);
+            const int dstW = std::max (1, int (client.right - client.left));
+            const int dstH = std::max (1, int (client.bottom - client.top));
+            if (gui->presented.pixels.empty() || gui->lastClientW != dstW || gui->lastClientH != dstH)
                 syncAndPump (gui);
 
             const uint32_t* px = gui->presented.pixels.data();
@@ -128,10 +188,28 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 bmi.bmiHeader.biBitCount = 32;
                 bmi.bmiHeader.biCompression = BI_RGB;
 
-                RECT rc {};
-                GetClientRect (hwnd, &rc);
-                StretchDIBits (hdc, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
-                               0, 0, pw, ph, px, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                RECT dst = ps.rcPaint;
+                if (!IntersectRect (&dst, &dst, &client) || dst.right <= dst.left || dst.bottom <= dst.top)
+                    dst = client;
+
+                if (pw == dstW && ph == dstH)
+                {
+                    // Slice vertically by row pointer so ySrc is always 0: GDI's StretchDIBits
+                    // measures non-zero ySrc from the bottom even for top-down (negative biHeight) DIBs.
+                    const int sx = std::clamp (int (dst.left), 0, pw - 1);
+                    const int sy = std::clamp (int (dst.top), 0, ph - 1);
+                    const int sw = std::clamp (int (dst.right) - sx, 1, pw - sx);
+                    const int sh = std::clamp (int (dst.bottom) - sy, 1, ph - sy);
+                    bmi.bmiHeader.biHeight = -sh;
+                    StretchDIBits (hdc, sx, sy, sw, sh, sx, 0, sw, sh,
+                                   px + size_t (sy) * size_t (pw), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                }
+                else
+                {
+                    // Scaled client: BeginPaint clips hdc to ps.rcPaint while preserving exact filter phase.
+                    StretchDIBits (hdc, 0, 0, dstW, dstH, 0, 0, pw, ph,
+                                   px, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                }
             }
         }
         EndPaint (hwnd, &ps);
@@ -143,6 +221,7 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         {
             SetFocus (hwnd);
             SetCapture (hwnd);
+            gui->movePending = false;
             const float lx = float (GET_X_LPARAM (lParam)) * gui->logicalPerPixelX;
             const float ly = float (GET_Y_LPARAM (lParam)) * gui->logicalPerPixelY;
             gui->plugin->ui->mouseDown (lx, ly, 0, currentMods(), 1);
@@ -153,6 +232,7 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_LBUTTONDBLCLK:
         if (gui && gui->plugin && gui->plugin->ui)
         {
+            gui->movePending = false;
             const float lx = float (GET_X_LPARAM (lParam)) * gui->logicalPerPixelX;
             const float ly = float (GET_Y_LPARAM (lParam)) * gui->logicalPerPixelY;
             gui->plugin->ui->mouseDown (lx, ly, 0, currentMods(), 2);
@@ -164,6 +244,7 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (gui && gui->plugin && gui->plugin->ui)
         {
             SetFocus (hwnd);
+            gui->movePending = false;
             const float lx = float (GET_X_LPARAM (lParam)) * gui->logicalPerPixelX;
             const float ly = float (GET_Y_LPARAM (lParam)) * gui->logicalPerPixelY;
             gui->plugin->ui->mouseDown (lx, ly, 1, currentMods(), 1);
@@ -180,16 +261,17 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 TrackMouseEvent (&tme);
                 gui->trackingMouse = true;
             }
-            const float lx = float (GET_X_LPARAM (lParam)) * gui->logicalPerPixelX;
-            const float ly = float (GET_Y_LPARAM (lParam)) * gui->logicalPerPixelY;
-            gui->plugin->ui->mouseMove (lx, ly, currentMods());
-            syncAndPump (gui);
+            gui->moveX = float (GET_X_LPARAM (lParam)) * gui->logicalPerPixelX;
+            gui->moveY = float (GET_Y_LPARAM (lParam)) * gui->logicalPerPixelY;
+            gui->moveMods = currentMods();
+            gui->movePending = true;
         }
         return 0;
 
     case WM_MOUSELEAVE:
         if (gui && gui->plugin && gui->plugin->ui)
         {
+            gui->movePending = false;
             gui->trackingMouse = false;
             gui->plugin->ui->mouseExit();
             syncAndPump (gui);
@@ -199,10 +281,16 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_LBUTTONUP:
         if (gui && gui->plugin && gui->plugin->ui)
         {
-            ReleaseCapture();
+            applyPendingMove (gui);
             const float lx = float (GET_X_LPARAM (lParam)) * gui->logicalPerPixelX;
             const float ly = float (GET_Y_LPARAM (lParam)) * gui->logicalPerPixelY;
             gui->plugin->ui->mouseUp (lx, ly, 0, currentMods());
+            if (GetCapture() == hwnd)
+            {
+                gui->releasingCapture = true;
+                ReleaseCapture();
+                gui->releasingCapture = false;
+            }
             syncAndPump (gui);
         }
         return 0;
@@ -210,6 +298,7 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_MOUSEWHEEL:
         if (gui && gui->plugin && gui->plugin->ui)
         {
+            gui->movePending = false;
             POINT pt { GET_X_LPARAM (lParam), GET_Y_LPARAM (lParam) };
             ScreenToClient (hwnd, &pt);
             const float lx = float (pt.x) * gui->logicalPerPixelX;
@@ -236,11 +325,42 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             }
             if (k >= 0 && gui->plugin->ui->key (k))
             {
+                markConsumedKey (gui, wParam);
                 syncAndPump (gui);
                 return 0;
             }
         }
+        if (KeyForwardGuard::active != hwnd)
+            if (HWND parent = GetParent (hwnd))
+            {
+                KeyForwardGuard guard (hwnd);
+                return SendMessageW (parent, msg, wParam, lParam);
+            }
         break;
+
+    case WM_KEYUP:
+        if (testAndClearConsumedKey (gui, wParam))
+            return 0;
+        if (KeyForwardGuard::active != hwnd)
+            if (HWND parent = GetParent (hwnd))
+            {
+                KeyForwardGuard guard (hwnd);
+                return SendMessageW (parent, msg, wParam, lParam);
+            }
+        break;
+
+    case WM_CAPTURECHANGED:
+        if (reinterpret_cast<HWND> (lParam) == hwnd || (gui && gui->releasingCapture))
+            return 0;
+        // fall through
+    case WM_CANCELMODE:
+        if (gui && gui->plugin && gui->plugin->ui)
+        {
+            gui->movePending = false;
+            gui->plugin->ui->cancelPointer();
+            syncAndPump (gui);
+        }
+        return 0;
 
     default:
         break;
@@ -328,6 +448,8 @@ bool platformGuiSetParent (PlatformGui* gui, const clap_window_t* window)
     else
     {
         SetParent (gui->hwnd, parent);
+        if (gui->plugin && gui->plugin->ui) gui->plugin->ui->invalidateAll();
+        syncAndPump (gui);
     }
     return true;
 }

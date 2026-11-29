@@ -40,7 +40,10 @@ inline float exp2Fast (float x)
     return p * scale;
 }
 
-inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax (x, lo), hi); }
+// Ordinary compares. std::fmin and std::fmax are library calls on x64 Windows, inside the sample loop.
+inline float higher (float x, float lo) { return x > lo ? x : lo; }
+inline float lower (float x, float hi) { return x < hi ? x : hi; }
+inline float clampf (float x, float lo, float hi) { return lower (higher (x, lo), hi); }
 
 // A cubic soft clip: x - 4/27 x^3 up to +-1.5, where it reaches +-1 with a flat slope, then +-1. No division.
 inline float softClip (float x)
@@ -328,7 +331,7 @@ private:
         const float driveKnob = knob[ParamId::drive];
         target[drivePre] = std::exp2 (driveKnob * driveOctaves);
         target[drivePost] = 1.0f / (1.0f + driveMakeup * driveKnob * driveOctaves);
-        target[driveWet] = std::fmin (driveKnob * 8.0f, 1.0f);
+        target[driveWet] = lower (driveKnob * 8.0f, 1.0f);
         // The 303 glide's time (Slide Time) and an accented step's MEG decay (Accent Decay), worked out as they were
         // when they were fixed, so their defaults give the same numbers.
         auto pole = [this] (double seconds) { return (float) std::exp (-1.0 / (seconds * rate)); };
@@ -355,7 +358,7 @@ private:
         for (int k = 0; k < smoothed; ++k)
         {
             smooth[k] += (target[k] - smooth[k]) * 0.25f;
-            far = std::fmax (far, std::fabs (target[k] - smooth[k]));
+            far = higher (std::fabs (target[k] - smooth[k]), far);
         }
         if (far < 1.0e-5f)
         {
@@ -372,7 +375,7 @@ private:
         slide();
         if (tuneMoved)
         {
-            dt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
+            dt = lower (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
             tuneMoved = false;
         }
 
@@ -417,7 +420,7 @@ private:
         if (pitchMod)
         {
             const float bendOctaves = smooth[pitchDepth] * pitchLfo.valueAt (beat);
-            oscDt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
+            oscDt = lower (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
         }
         float p = phase + oscDt;
         p -= p >= 1.0f ? 1.0f : 0.0f;

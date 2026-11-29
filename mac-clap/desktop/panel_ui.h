@@ -41,6 +41,7 @@ class PanelUI
     void wheel(float x, float y, float dx, float dy, bool precise, uint32_t mods);
     void rotate(float x, float y, float degrees) { wheel(x, y, 0, degrees * .25f, true, 0); }
     void mouseExit();
+    void cancelPointer();
     bool key(int k);
 
   private:
@@ -71,6 +72,7 @@ class PanelUI
     int bank_ = 0, paintedBank_ = -1;
     int paintedHover_ = -1, paintedHoverStep_ = -1, paintedHoverLane_ = -1, paintedPreset_ = -2;
     int dragParam_ = -1, wheelParam_ = -1, dragPlot_ = -1, startStep_ = -1;
+    bool plotHeld_ = false;
     tbmpc::sp16::StepLane dragLane_ = tbmpc::sp16::StepLane::number;
     bool moved_ = false;
     float downX_ = 0, downY_ = 0;

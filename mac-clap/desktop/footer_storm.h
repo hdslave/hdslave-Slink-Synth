@@ -11,10 +11,10 @@ public:
     void resetClock() { haveTick_ = false; }
 
 private:
-    std::vector<uint8_t> indices_;
     std::vector<uint32_t> pixels_;
     uint64_t elapsed_ = 0, lastTick_ = 0;
     int frame_ = -1;
     bool haveTick_ = false;
 };
+void clearStormCache();
 }

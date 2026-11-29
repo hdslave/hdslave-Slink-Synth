@@ -38,6 +38,9 @@ if(MSVC)
     endif()
 else()
     target_compile_options(${SLUG}_inner PRIVATE -O3 -ffp-contract=fast -fno-math-errno -fno-trapping-math -fvisibility=hidden)
+    if(MINGW)
+        target_compile_options(${SLUG}_inner PRIVATE -g0)
+    endif()
 endif()
 
 # Native desktop editor
@@ -121,13 +124,14 @@ function(add_slink_editor target suffix)
             target_include_directories(${target} PRIVATE "${DESKTOP_DIR}/win32/compat")
             target_compile_options(${target} PRIVATE /O2 /EHsc /W3 /wd4244 /wd4996)
         else()
-            target_compile_options(${target} PRIVATE -O3)
+            target_compile_options(${target} PRIVATE -O3 -g0)
         endif()
         target_link_libraries(${target} PRIVATE user32 gdi32)
     endif()
     if(MINGW)
-        # Match the dependency-free CLAP distribution of the MSVC build.
-        target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+        # Match the dependency-free CLAP distribution of the MSVC build. Drop the debug sections:
+        # a Release DLL was shipping about 13 MB of them.
+        target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++ -Wl,--strip-debug)
     endif()
 endfunction()
 
@@ -175,4 +179,21 @@ endif()
 
 if(MINGW)
     target_link_options(host_test PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+if(APPLE)
+    # The crest and the footer storm used to decode again for every pose. This fails if a pose is decoded twice.
+    add_executable(film_cache_test
+        "${CMAKE_SOURCE_DIR}/tests/film_cache.cpp"
+        "${DESKTOP_DIR}/header_plate.cpp"
+        "${DESKTOP_DIR}/footer_storm.cpp"
+        "${BANK_SRC}"
+    )
+    target_include_directories(film_cache_test PRIVATE "${DESKTOP_DIR}" "${CMAKE_SOURCE_DIR}/src")
+    target_compile_definitions(film_cache_test PRIVATE
+        SLINK_HEADER_BYTES=${HEADER_BYTES}
+        SLINK_SMILEY_BYTES=${SMILEY_BYTES}
+        SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE}
+    )
+    target_compile_options(film_cache_test PRIVATE -O2)
 endif()

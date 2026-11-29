@@ -193,7 +193,12 @@ void CLAP_ABI tParamsRescan (const clap_host_t* h, clap_param_rescan_flags flags
 {
     auto* dp = fromHost (h);
     if (!dp) return;
-    dp->markAllDirty();
+    // Text-only: Cutoff's label follows Resonance, Filter and Peak Spread. Do not wipe a
+    // drag's held value; ask the panel to re-read formatted text instead.
+    if (flags == CLAP_PARAM_RESCAN_TEXT)
+        dp->pendingTextRefresh.store (true, std::memory_order_release);
+    else
+        dp->markAllDirty();
     dp->pendingRescanFlags.fetch_or (flags, std::memory_order_acq_rel);
     scheduleMainThreadFlush (dp);
 }
@@ -397,16 +402,15 @@ struct SafeOutputEvents
     bool pushGesture (uint32_t time, clap_id id, bool begin)
     {
         if (!dp || !hostOut || !hostOut->try_push) return false;
+        const int idx = dp->findParamIndex (id);
+        if (idx < 0 || size_t (idx) >= 64) return false;
+        const uint64_t bit = uint64_t (1) << idx;
         if (begin)
         {
-            if (dp->openGestureParamId == id) return true;
-            if (dp->openGestureParamId != CLAP_INVALID_ID)
-                pushGesture (time, dp->openGestureParamId, false);
+            if ((dp->openGestures & bit) != 0) return true;
         }
-        else
-        {
-            if (dp->openGestureParamId != id) return true;
-        }
+        else if ((dp->openGestures & bit) == 0)
+            return true;
         clap_event_param_gesture_t ev {};
         ev.header.size = sizeof (ev);
         ev.header.time = clampTime (time);
@@ -415,8 +419,8 @@ struct SafeOutputEvents
         ev.header.flags = 0;
         ev.param_id = id;
         const bool ok = pushRaw (&ev.header);
-        if (ok) dp->openGestureParamId = begin ? id : CLAP_INVALID_ID;
-        if (ok && !begin) flushDeferred();
+        if (ok) dp->openGestures = begin ? (dp->openGestures | bit) : (dp->openGestures & ~bit);
+        if (ok && !begin && dp->openGestures == 0) flushDeferred();
         return ok;
     }
 
@@ -431,14 +435,11 @@ struct SafeOutputEvents
         value = std::clamp (value, p.minVal, p.maxVal);
 
         const uint32_t t = clampTime (time);
-        const bool alreadyOpen = (dp->openGestureParamId == id);
+        const int gestureBit = idx;
+        const bool alreadyOpen = gestureBit >= 0 && size_t (gestureBit) < 64 &&
+                                 (dp->openGestures & (uint64_t (1) << gestureBit)) != 0;
         if (!alreadyOpen)
         {
-            if (dp->openGestureParamId != CLAP_INVALID_ID)
-            {
-                // Keep another active UI drag clean: don't interleave a bare background edit mid-gesture.
-                return true;
-            }
             if (!pushGesture (t, id, true)) return false;
         }
 
@@ -487,7 +488,8 @@ struct SafeOutputEvents
             ev.value = std::clamp (std::isfinite (value) ? value : p.defVal, p.minVal, p.maxVal);
             return pushRaw (&ev.header);
         }
-        if (dp->openGestureParamId != CLAP_INVALID_ID && dp->openGestureParamId != id)
+        const bool thisOpen = size_t (idx) < 64 && (dp->openGestures & (uint64_t (1) << idx)) != 0;
+        if (dp->openGestures != 0 && !thisOpen)
         {
             if (size_t (idx) >= kMaxTrackedParams) return true;
             dp->deferredValue[idx] = value;
@@ -500,7 +502,7 @@ struct SafeOutputEvents
     // The values held back during a panel gesture, once no gesture is open.
     void flushDeferred()
     {
-        if (!dp || dp->deferredReports == 0 || dp->openGestureParamId != CLAP_INVALID_ID) return;
+        if (!dp || dp->deferredReports == 0 || dp->openGestures != 0) return;
         uint64_t bits = dp->deferredReports;
         dp->deferredReports = 0;
         for (size_t i = 0; bits != 0 && i < dp->params.size(); ++i, bits >>= 1)
@@ -1079,7 +1081,7 @@ void CLAP_ABI wrapDeactivate (const clap_plugin_t* p)
     auto& dp = of (p);
     dp.processing.store (false, std::memory_order_release);
     dp.active.store (false, std::memory_order_release);
-    dp.openGestureParamId = CLAP_INVALID_ID;
+    dp.openGestures = 0;
     if (dp.inner) dp.inner->deactivate (dp.inner);
 }
 
@@ -1158,6 +1160,7 @@ void debugUiMouse (const clap_plugin_t* p, int kind, float x, float y, int butto
     else if (kind == 1) dp.ui->mouseMove (x, y, mods);
     else if (kind == 2) dp.ui->mouseUp (x, y, button, mods);
     else if (kind == 3) dp.ui->wheel (x, y, 0.0f, delta, false, mods);
+    else if (kind == 4) dp.ui->cancelPointer();
 }
 int debugPresetCount (const clap_plugin_t* p) { return int (of (p).presets.size()); }
 bool debugPresetLoad (const clap_plugin_t* p, int index) { return of (p).loadPresetByIndex (index); }

@@ -267,9 +267,15 @@ void PanelUI::edit(int param,Rect anchor,int button,uint32_t mods,int clicks)
     start_ = norm(param);
 }
 
+namespace
+{
+std::atomic<int> liveSlinkPanels {0};
+}
+
 PanelUI::PanelUI(DesktopPlugin* p)
     : p_(p), art_(SIXTEEN_SCREEN_WIDTH * SIXTEEN_SCREEN_HEIGHT), previousArt_(art_.size())
 {
+    liveSlinkPanels.fetch_add(1, std::memory_order_relaxed);
     for (uint32_t i = 0; i < id::count; ++i)
         paramIndex_[i] = p_->findParamIndex(i);
     setSize(w_, h_, 1);
@@ -278,6 +284,11 @@ PanelUI::PanelUI(DesktopPlugin* p)
 PanelUI::~PanelUI()
 {
     setVisible(false);
+    if (liveSlinkPanels.fetch_sub(1, std::memory_order_acq_rel) == 1)
+    {
+        clearPlateCaches();
+        clearStormCache();
+    }
 }
 
 void PanelUI::setVisible(bool visible)
@@ -353,12 +364,24 @@ Rect PanelUI::update(uint64_t now)
     changed[id::cutoff] |= changed[id::resonance] || changed[id::filter] || changed[id::peakSpread];
     changed[id::peakSpread] |= changed[id::filter];
     changed[id::slideTime] |= changed[id::glide] || changed[id::mode];
+    const bool textRefresh = p_->pendingTextRefresh.exchange(false, std::memory_order_acq_rel);
     for (uint32_t id = 0; id < changed.size(); ++id)
+    {
         if (changed[id])
         {
             readings_[id].text = valueText(paramIndex_[id]);
             readings_[id].enabled = canEdit(paramIndex_[id]);
         }
+        else if (textRefresh)
+        {
+            std::string updated = valueText(paramIndex_[id]);
+            if (updated != readings_[id].text)
+            {
+                readings_[id].text = std::move(updated);
+                changed[id] = true;
+            }
+        }
+    }
 
     const bool focusChanged = focus() != paintedFocus_;
     const bool hoverChanged = hover_ != paintedHover_,
@@ -442,6 +465,15 @@ Rect PanelUI::update(uint64_t now)
 void PanelUI::finishDrag()
 {
     if (moved_ && dragParam_ >= 0) p_->endEdit(dragParam_);
+    if (plotHeld_ && dragPlot_ >= 0)
+    {
+        const bool filter = dragPlot_ == filterPlot, pitch = dragPlot_ == pitchPlot;
+        const int horizontal = filter ? id::cutoff : pitch ? id::pitchLfoSpeed : id::cutoffLfoSpeed;
+        const int vertical = filter ? id::resonance : pitch ? id::pitchLfoAmount : id::cutoffLfoAmount;
+        p_->endEdit(paramIndex_[horizontal]);
+        p_->endEdit(paramIndex_[vertical]);
+    }
+    plotHeld_ = false;
     dragParam_ = -1;
     dragPlot_ = -1;
     moved_ = false;
@@ -474,8 +506,14 @@ void PanelUI::movePlot(float x, float y)
     const int horizontal = filter ? id::cutoff : pitch ? id::pitchLfoSpeed : id::cutoffLfoSpeed;
     const int vertical = filter ? id::resonance : pitch ? id::pitchLfoAmount : id::cutoffLfoAmount;
     const double rate = tbmpc::lfoMinRate * std::pow(tbmpc::lfoMaxRate / tbmpc::lfoMinRate, u);
-    p_->setValueOnce(paramIndex_[horizontal], filter ? u : rate);
-    p_->setValueOnce(paramIndex_[vertical], v);
+    if (!plotHeld_)
+    {
+        p_->beginEdit(paramIndex_[horizontal]);
+        p_->beginEdit(paramIndex_[vertical]);
+        plotHeld_ = true;
+    }
+    p_->setEdit(paramIndex_[horizontal], filter ? u : rate);
+    p_->setEdit(paramIndex_[vertical], v);
     lastTouched_ = paramIndex_[horizontal];
 }
 
@@ -700,6 +738,12 @@ void PanelUI::mouseExit()
     hover_ = hoverStep_ = hoverLane_ = -1;
 }
 
+void PanelUI::cancelPointer()
+{
+    finishDrag();
+    endWheelGesture();
+}
+
 bool PanelUI::key(int k)
 {
     if (popup_ != PopupKind::None)
@@ -732,8 +776,12 @@ bool PanelUI::key(int k)
     }
     if (k == 5)
     {
-        finishDrag();
-        return true;
+        if (dragParam_ >= 0 || dragPlot_ >= 0 || startStep_ >= 0 || wheelParam_ >= 0)
+        {
+            cancelPointer();
+            return true;
+        }
+        return false;
     }
     return false;
 }

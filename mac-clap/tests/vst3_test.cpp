@@ -1603,21 +1603,22 @@ int main (int argc, char** argv)
     }
     if (section ("8d"))
     {
-        // d. More edits than the queue holds before anything takes them: every gesture still ends, and the host's
-        //    automation of Cutoff applies afterwards.
+        // d. A pad drag exceeding the 2048-event queue still holds one gesture per axis (spilling cleanly).
+        //    Both gestures close, and host automation of Cutoff applies afterwards.
         VstSynth vst (false);
         withPanel (vst, [&] {
-            dragPad (vstMouse, 400);
+            dragPad (vstMouse, 1200);
             vst.start();
             pumpMainThread (0.3);
             processVst (vst, 256, {}, {}, nullptr);
             pumpMainThread (0.3);
-            CHECK (vst.handler.begins > 400 && vst.handler.begins == vst.handler.ends);
+            // Exactly one gesture for each axis of the pad, held across the drag and queue spill, and both closed.
+            CHECK (vst.handler.begins == 2 && vst.handler.begins == vst.handler.ends);
             pumpMainThread (1.1); // the wait for the host's echo of the last edit runs out
             processVst (vst, 256, { { cutoff, 0, 0.05 } }, {}, nullptr);
             CHECK (std::fabs (valueIn (saveVst (vst), cutoff) - 0.05f) < 1.0e-6f);
         });
-        std::printf ("ok  an overfull edit queue keeps every gesture balanced\n");
+        std::printf ("ok  a long overflowing pad drag keeps one gesture per axis, and both end\n");
     }
     if (section ("8e"))
     {
@@ -1933,12 +1934,12 @@ int main (int argc, char** argv)
         CHECK (!duringDrag && released() && sink.begins == sink.ends);
 
         sink.begins = sink.ends = 0;
-        dragPad (mouse, 400);
+        dragPad (mouse, 1200);
         block ({});
         block ({});
-        CHECK (sink.begins > 400 && sink.begins == sink.ends);
+        CHECK (sink.begins == 2 && sink.begins == sink.ends);
         debug->ui_close (clap.plugin);
-        std::printf ("ok  CLAP: a value reported during a panel drag goes out after it; an overflowing queue stays balanced\n");
+        std::printf ("ok  CLAP: a value reported during a panel drag goes out after it; an overflowing pad drag stays balanced\n");
     }
 
 

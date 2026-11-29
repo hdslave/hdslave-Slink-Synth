@@ -255,7 +255,7 @@ slink_patch(processor [=[  if (!_active || !_processing)
 #     rate after the load): a host that sends the selector only when the user picks no longer loses the first pick
 #     after a project opens.
 slink_patch(processor "    _presetLoadRequest.store(kAdoptNextPresetValue);"
-    "    _adoptNanosLeft.store(2000000000);\n    _presetLoadRequest.store(kAdoptNextPresetValue);"
+    "    _selectorMovedTo.store(-1);\n    _adoptNanosLeft.store(2000000000);\n    _presetLoadRequest.store(kAdoptNextPresetValue);"
     "the VST3 preset adoption")
 slink_patch(processor "  _plugin->setSampleRate(newSetup.sampleRate);"
     "  _plugin->setSampleRate(newSetup.sampleRate);\n  _adoptRate.store(newSetup.sampleRate);" "the VST3 preset adoption")
@@ -271,8 +271,13 @@ slink_patch(processor [=[  this->_processAdapter->process(data);
   return kResultOk;
 }]=]
     [=[  this->_processAdapter->process(data);
-  if (data.numSamples > 0 && _presetLoadRequest.load() == kAdoptNextPresetValue)
-    _adoptNanosLeft.fetch_sub(static_cast<int64_t>(data.numSamples * 1.0e9 / _adoptRate.load()));
+  if (data.numSamples > 0 && _presetLoadRequest.load(std::memory_order_relaxed) == kAdoptNextPresetValue &&
+      _adoptNanosLeft.load(std::memory_order_relaxed) > 0)
+  {
+    const double rate = _adoptRate.load(std::memory_order_relaxed);
+    if (rate > 0.0)
+      _adoptNanosLeft.fetch_sub(static_cast<int64_t>(data.numSamples * 1.0e9 / rate));
+  }
   return kResultOk;
 }]=]
     "the VST3 preset adoption")
@@ -282,20 +287,16 @@ slink_patch(processor [=[  this->_processAdapter->process(data);
 #     earlier picks among them: none is a new pick, and none is loaded over the panel's. Values other than the one
 #     moved to are passed over until the host sends that one, or for a second. A host value that is the preset in
 #     effect withdraws an older request still waiting to load.
-slink_patch(processor [=[  auto *param = presetSelector();
-  if (!param) return;
-
-  _presetIndexInEffect.store(static_cast<int64_t>(index), std::memory_order_relaxed);]=]
-    [=[  auto *param = presetSelector();
-  if (!param) return;
-
-  _presetIndexInEffect.store(static_cast<int64_t>(index), std::memory_order_relaxed);
-  // Not for the preset the host itself asked for: the host's selector is already there.
+slink_patch(processor [=[  param.setNormalized(normalized);
+  if (componentHandler)]=]
+    [=[  // Only arm the settle wait when the selector actually moves for a plug-in-originated pick.
   if (_hostPick.exchange(-1) != static_cast<int64_t>(index))
   {
     _selectorSettleUntil.store(os::getTickInMS() + 1000);
     _selectorMovedTo.store(static_cast<int64_t>(index));
-  }]=]
+  }
+  param.setNormalized(normalized);
+  if (componentHandler)]=]
     "the VST3 preset selector")
 slink_patch(processor [=[  const auto requested = static_cast<int64_t>(presetIndex);
   auto current = _presetLoadRequest.load();]=]
@@ -309,11 +310,18 @@ slink_patch(processor [=[  const auto requested = static_cast<int64_t>(presetInd
     "the VST3 preset selector")
 slink_patch(processor [=[        if (_presetIndex->presetAt(index, entry))
         {
-          _plugin->loadPresetFromLocation(]=]
+          _plugin->loadPresetFromLocation(entry.locationKind,
+                                          entry.location.empty() ? nullptr : entry.location.c_str(),
+                                          entry.loadKey.empty() ? nullptr : entry.loadKey.c_str());
+        }]=]
     [=[        if (_presetIndex->presetAt(index, entry))
         {
           _hostPick.store(static_cast<int64_t>(index));
-          _plugin->loadPresetFromLocation(]=]
+          _plugin->loadPresetFromLocation(entry.locationKind,
+                                          entry.location.empty() ? nullptr : entry.location.c_str(),
+                                          entry.loadKey.empty() ? nullptr : entry.loadKey.c_str());
+          _hostPick.store(-1);
+        }]=]
     "the VST3 preset selector")
 slink_patch(processor [=[    if (requested == _presetIndexInEffect.load(std::memory_order_relaxed))
     {
@@ -442,6 +450,29 @@ if(presets_at EQUAL -1)
 endif()
 list(REMOVE_AT shared_sources ${presets_at})
 set_property(TARGET clap-wrapper-shared-detail PROPERTY SOURCES ${shared_sources} "${adapted_presets}")
+
+# SetWindowLongW takes a 32-bit value. On a 64-bit Windows load the window procedure does not fit, and the
+# 20 ms timer then jumps to the truncated address. CreateWindowExW already installed the full pointer.
+if(WIN32)
+set(windows_src "${adapter_src}/detail/os/windows.cpp")
+file(READ "${windows_src}" windows_cpp)
+slink_patch(windows_cpp
+    "  _msgWin = CreateWindowExW(0, className.c_str(), NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0);\n  SetWindowLongW(_msgWin, GWLP_WNDPROC, (LONG_PTR)&Wndproc);"
+    "  _msgWin = CreateWindowExW(0, className.c_str(), NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, ghInst, 0);\n  SetWindowLongPtrW(_msgWin, GWLP_WNDPROC, (LONG_PTR)&Wndproc);"
+    "the Windows message-window procedure")
+string(REPLACE "#include \"osutil.h\"" "#include \"detail/os/osutil.h\"" windows_cpp "${windows_cpp}")
+string(REPLACE "#include \"fs.h\"" "#include \"detail/os/fs.h\"" windows_cpp "${windows_cpp}")
+string(REPLACE "#include \"osutil_windows.h\"" "#include \"detail/os/osutil_windows.h\"" windows_cpp "${windows_cpp}")
+set(adapted_windows "${CMAKE_CURRENT_BINARY_DIR}/slink_vst3_windows.cpp")
+file(CONFIGURE OUTPUT "${adapted_windows}" CONTENT "${windows_cpp}" @ONLY)
+get_target_property(adapter_sources ${adapter_target} SOURCES)
+list(FIND adapter_sources "${windows_src}" windows_at)
+if(windows_at EQUAL -1)
+    message(FATAL_ERROR "Review where clap-wrapper compiles windows.cpp")
+endif()
+list(REMOVE_AT adapter_sources ${windows_at})
+set_property(TARGET ${adapter_target} PROPERTY SOURCES ${adapter_sources} "${adapted_windows}")
+endif()
 
 # The test: the VST3 against the CLAP, sample for sample at many block sizes, and both editors under a host's events.
 add_executable(vst3_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/vst3_test.cpp" "${VST3_SDK_ROOT}/pluginterfaces/base/funknown.cpp")

@@ -1,7 +1,10 @@
 #include "footer_storm.h"
 #include "../../src/pulse_keys.h"
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <memory>
+#include <mutex>
 
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_ZLIB
@@ -16,6 +19,15 @@ const uint8_t* desktopFooterBank();
 extern "C" const uint8_t slink_footer_storm[];
 static const uint8_t* desktopFooterBank() { return slink_footer_storm; }
 #endif
+
+namespace
+{
+std::atomic<int> stormInflates {0};
+std::mutex stormMutex;
+std::vector<std::shared_ptr<const std::vector<uint8_t>>> stormFrames;
+}
+
+int hdslaveStormInflates() { return stormInflates.load(std::memory_order_relaxed); }
 
 namespace hdslave_desktop
 {
@@ -52,6 +64,12 @@ struct Film
 };
 }
 
+void clearStormCache()
+{
+    std::lock_guard<std::mutex> lock(stormMutex);
+    stormFrames.clear();
+}
+
 Rect FooterStorm::paint(Canvas& canvas, Rect bounds, uint64_t now, bool motion, bool full)
 {
     static const Film film;
@@ -67,12 +85,27 @@ Rect FooterStorm::paint(Canvas& canvas, Rect bounds, uint64_t now, bool motion, 
         const uint32_t begin = film.offset(next), end = film.offset(next + 1);
         if (end <= begin || end > SLINK_FOOTER_BANK_SIZE) return {};
         const int samples = int(film.width) * film.height;
-        indices_.resize(samples);
-        const int size = stbi_zlib_decode_buffer(reinterpret_cast<char*>(indices_.data()), samples,
-                                                 reinterpret_cast<const char*>(film.data + begin), int(end - begin));
-        if (size != samples) return {};
+        std::shared_ptr<const std::vector<uint8_t>> cached;
+        {
+            std::lock_guard<std::mutex> lock(stormMutex);
+            if (int(stormFrames.size()) != film.count) stormFrames.assign(film.count, {});
+            cached = stormFrames[size_t(next)];
+        }
+        if (!cached || int(cached->size()) != samples)
+        {
+            auto decoded = std::make_shared<std::vector<uint8_t>>(size_t(samples), 0);
+            const int size = stbi_zlib_decode_buffer(reinterpret_cast<char*>(decoded->data()), samples,
+                                                     reinterpret_cast<const char*>(film.data + begin), int(end - begin));
+            stormInflates.fetch_add(1, std::memory_order_relaxed);
+            if (size != samples) return {};
+            std::lock_guard<std::mutex> lock(stormMutex);
+            if (int(stormFrames.size()) != film.count) stormFrames.assign(film.count, {});
+            if (!stormFrames[size_t(next)])
+                stormFrames[size_t(next)] = decoded;
+            cached = stormFrames[size_t(next)];
+        }
         pixels_.resize(samples);
-        std::transform(indices_.begin(), indices_.end(), pixels_.begin(),
+        std::transform(cached->begin(), cached->end(), pixels_.begin(),
                        [&](uint8_t index) { return film.palette[index]; });
         frame_ = next;
     }
