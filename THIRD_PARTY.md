@@ -27,7 +27,7 @@ The desktop VST3 holds the same instrument and editor as the desktop CLAP. Two M
 
 | Component | Origin and use |
 |---|---|
-| clap-wrapper 0.18.0 | Copyright 2022 defiantnerd. MIT license. Translates between the VST3 host and the CLAP instrument. Slink compiles two of its files from patched copies, and [the build file](mac-clap/cmake/SlinkVST3.cmake) lists each change. Its bundled fmt library is MIT-licensed with an exception for compiled code. Its PreSonus gain-reduction header is in the public domain. [Source](https://github.com/free-audio/clap-wrapper) · [Licence](licenses/MIT-clap-wrapper.txt) |
+| clap-wrapper 0.18.0 | Copyright 2022 defiantnerd. MIT license. Translates between the VST3 host and the CLAP instrument. Slink compiles five of its files from patched copies, and [the build file](mac-clap/cmake/SlinkVST3.cmake) lists each change. Its bundled fmt library is MIT-licensed with an exception for compiled code. Its PreSonus gain-reduction header is in the public domain. [Source](https://github.com/free-audio/clap-wrapper) · [Licence](licenses/MIT-clap-wrapper.txt) |
 | VST 3 SDK 3.8.0 | Copyright 2025 Steinberg Media Technologies GmbH. MIT license. The VST3 interfaces and the SDK base classes the wrapper builds on. [Source](https://github.com/steinbergmedia/vst3sdk) · [Licence](licenses/MIT-vst3-sdk.txt) |
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
