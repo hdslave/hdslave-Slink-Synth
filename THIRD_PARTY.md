@@ -1,6 +1,6 @@
 # Screen artwork, type and interfaces
 
-The SP-16 panel uses the MIT-licensed [sixteen.screen extension header published with Anvil](https://github.com/hdslave/hdslave-Anvil-Synth/blob/main/src/sixteen_screen.h).
+The SP-16 panel uses the MIT-licensed `sp16plugins` screen extension headers (`third_party/sp16plugins/sixteen/screen.h` for `org.sixteen.screen/2` and `third_party/sp16plugins/sixteen/screen-v1.h` for `org.sixteen.screen/1`, [Licence](licenses/MIT-freesp16-sdk.txt)).
 
 | Material | Origin and use |
 |---|---|

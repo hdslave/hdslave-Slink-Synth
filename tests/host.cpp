@@ -8,7 +8,8 @@
 #include "wav.h"
 #include "png.h"
 #include "melodee_screen.h"
-#include "sixteen_screen.h"
+#include <sixteen/screen.h>
+#include <sixteen/screen-v1.h>
 #include "params.h"
 #include "tb3po.h"
 
@@ -40,6 +41,11 @@ const clap_plugin_factory* factory = nullptr;
 // The host side: log, and the two a preset load tells (counted); the plug-in must cope without the rest.
 bool freescreenHost = false;
 int rescans = 0, textRescans = 0, callbacks = 0, flushes = 0, paints = 0, processRequests = 0, presetsLoaded = 0, presetErrors = 0;
+int redraw16Requests = 0, remoteChangedCount = 0;
+std::vector<clap_id> suggestedPages;
+clap_id nextTimerId = 100;
+std::vector<std::pair<clap_id, uint32_t>> registeredTimers;
+std::vector<clap_id> unregisteredTimers;
 const void* hostExtension (const clap_host*, const char* id)
 {
     static const clap_host_log log { [] (const clap_host*, clap_log_severity s, const char* m) { std::printf ("  [plug-in log %d] %s\n", (int) s, m); } };
@@ -50,6 +56,28 @@ const void* hostExtension (const clap_host*, const char* id)
                                            [] (const clap_host*, clap_id, clap_param_clear_flags) {}, [] (const clap_host*) { ++flushes; } };
     static const melodee_screen_host_t screen { [] (const void*, uint32_t) { ++paints; } };
     if (!freescreenHost && std::strcmp (id, MELODEE_SCREEN_CLAP_HOST) == 0) return &screen;
+    static const sixteen_host_screen_t screen16 { sizeof (sixteen_host_screen_t), SIXTEEN_SCREEN_VERSION,
+                                                  [] (const void*) { ++redraw16Requests; } };
+    static const clap_host_remote_controls_t remote {
+        [] (const clap_host*) { ++remoteChangedCount; },
+        [] (const clap_host*, clap_id pageId) { suggestedPages.push_back (pageId); },
+    };
+    static const clap_host_timer_support_t timer {
+        [] (const clap_host*, uint32_t periodMs, clap_id* timerId) {
+            if (timerId == nullptr) return false;
+            *timerId = nextTimerId++;
+            registeredTimers.push_back ({ *timerId, periodMs });
+            return true;
+        },
+        [] (const clap_host*, clap_id timerId) {
+            unregisteredTimers.push_back (timerId);
+            return true;
+        },
+    };
+    if (freescreenHost && std::strcmp (id, SIXTEEN_EXT_SCREEN_HOST) == 0) return &screen16;
+    if (freescreenHost && (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0))
+        return &remote;
+    if (freescreenHost && std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timer;
     static const clap_host_preset_load presetLoad {
         [] (const clap_host*, uint32_t, const char*, const char*, int32_t, const char*) { ++presetErrors; },
         [] (const clap_host*, uint32_t, const char*, const char*) { ++presetsLoaded; },
@@ -95,19 +123,29 @@ struct Events
     void sort() { std::stable_sort (list.begin(), list.end(), [] (const Any& a, const Any& b) { return a.header.time < b.header.time; }); }
 };
 
-// What the plug-in sends back: parameter values it changed itself (the buttons returning to 0).
+// What the plug-in sends back: parameter values and gestures it changed itself.
 struct OutEvents
 {
+    struct StreamEvent { uint16_t type; clap_id id; double value; };
     std::vector<std::pair<clap_id, double>> values;
     std::vector<uint32_t> times; // each value's frame in its block
     std::vector<uint32_t> flags; // and its event flags
+    std::vector<StreamEvent> stream;
     clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* h) {
+        auto* self = static_cast<OutEvents*> (o->ctx);
         if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (h);
-            static_cast<OutEvents*> (o->ctx)->values.push_back ({ v->param_id, v->value });
-            static_cast<OutEvents*> (o->ctx)->times.push_back (h->time);
-            static_cast<OutEvents*> (o->ctx)->flags.push_back (h->flags);
+            self->values.push_back ({ v->param_id, v->value });
+            self->times.push_back (h->time);
+            self->flags.push_back (h->flags);
+            self->stream.push_back ({ h->type, v->param_id, v->value });
+        }
+        else if (h->space_id == CLAP_CORE_EVENT_SPACE_ID
+                 && (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || h->type == CLAP_EVENT_PARAM_GESTURE_END))
+        {
+            const auto* g = reinterpret_cast<const clap_event_param_gesture*> (h);
+            self->stream.push_back ({ h->type, g->param_id, 0.0 });
         }
         return true;
     } };
@@ -3298,7 +3336,7 @@ void testCleanAttackAndShortNotes()
 void testSp16Panel(const std::string& folder)
 {
     Instance touch(44100), pad(44100);
-    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(touch.plugin->get_extension(touch.plugin, SIXTEEN_EXT_SCREEN));
+    const auto* ui = static_cast<const sixteen_plugin_screen_v1_t*>(touch.plugin->get_extension(touch.plugin, SIXTEEN_EXT_SCREEN_V1));
     CHECK(ui != nullptr);
     if (!ui) return;
     ui->on_open(touch.plugin);
@@ -3307,9 +3345,9 @@ void testSp16Panel(const std::string& folder)
         CHECK(a->loadPreset("acid-line"));
         a->setup({{"Steps", 32}});
     }
-    constexpr int stride = 789, h = SIXTEEN_SCREEN_HEIGHT;
+    constexpr int stride = 789, h = SIXTEEN_SCREEN_V1_HEIGHT;
     std::vector<uint32_t> pixels(stride*h, 0x12345678);
-    sixteen_screen_surface_t surface {pixels.data(), SIXTEEN_SCREEN_WIDTH, h, stride, 0};
+    sixteen_screen_surface_v1_t surface {pixels.data(), SIXTEEN_SCREEN_V1_WIDTH, h, stride, 0};
     // Opening before the first process callback must show the same score as the first stopped block.
     // A preset recalled after an earlier publication must replace that score immediately too.
     {
@@ -3398,7 +3436,7 @@ void testSp16Panel(const std::string& folder)
         CHECK(pixels[row*stride+780] == 0x12345678);
     }
     uint32_t ids[6];
-    char label[SIXTEEN_TAB_NAME_SIZE];
+    char label[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE];
     std::vector<clap_id> reachable;
     const char* bankNames[] = {"Perform","Voice","Slide","LFO","Pattern","Clock"};
     const char* bankParams[][6] = {
@@ -3427,11 +3465,11 @@ void testSp16Panel(const std::string& folder)
         if (bank==1) touch.setup({{"Filter",1}});
         if (bank==2) touch.setup({{"Slide",1}});
         CHECK(ui->knobs(touch.plugin,ids,label));
-        for (int knob=0; knob<SIXTEEN_KNOB_COUNT; ++knob)
+        for (int knob=0; knob<SIXTEEN_SCREEN_V1_KNOB_COUNT; ++knob)
         {
             const char* name=bankParams[bank][knob];
             const auto id=ids[knob];
-            CHECK(id==(name ? touch.id(name) : SIXTEEN_INVALID_PARAM_ID));
+            CHECK(id==(name ? touch.id(name) : SIXTEEN_SCREEN_V1_INVALID_PARAM_ID));
             if (!name) continue;
             double v;
             CHECK(touch.params->get_value(touch.plugin, id, &v));
@@ -3452,7 +3490,7 @@ void testSp16Panel(const std::string& folder)
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,88,115));
     CHECK(touch.value("Slide")==0 && touch.value("Slide Time")==oldSlideTime);
     ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,88,115);
-    CHECK(ui->knobs(touch.plugin,ids,label) && ids[1]==SIXTEEN_INVALID_PARAM_ID);
+    CHECK(ui->knobs(touch.plugin,ids,label) && ids[1]==SIXTEEN_SCREEN_V1_INVALID_PARAM_ID);
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,250,115));
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,280,115));
     CHECK(touch.value("Slide Time")==oldSlideTime);
@@ -3461,7 +3499,7 @@ void testSp16Panel(const std::string& folder)
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,250,115));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,250,115));
     touch.setup({{"Mode",0}});
-    CHECK(ui->knobs(touch.plugin,ids,label) && ids[1]==SIXTEEN_INVALID_PARAM_ID);
+    CHECK(ui->knobs(touch.plugin,ids,label) && ids[1]==SIXTEEN_SCREEN_V1_INVALID_PARAM_ID);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,150,115));
     ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,150,115);
     CHECK(ui->knobs(touch.plugin,ids,label) && ids[1]==touch.id("Slide Time"));
@@ -3557,7 +3595,7 @@ void testSp16Panel(const std::string& folder)
         touch.setup({{"Filter",model},{"Cutoff",0},{"Resonance",0},{"Peak Spread",1.5}});
         openBank(1);
         const bool twin=model==1;
-        CHECK(ui->knobs(touch.plugin,ids,label) && ids[3]==(twin ? touch.id("Peak Spread") : SIXTEEN_INVALID_PARAM_ID));
+        CHECK(ui->knobs(touch.plugin,ids,label) && ids[3]==(twin ? touch.id("Peak Spread") : SIXTEEN_SCREEN_V1_INVALID_PARAM_ID));
         // The painted cards and their hit boxes share both edges, leaving the four-pixel gutters clear.
         for (int column=0; column<4; ++column)
         {
@@ -3783,6 +3821,104 @@ void testSp16Panel(const std::string& folder)
     ui->on_close(touch.plugin);
 }
 
+// sp16plugins SPEC 0.2: clap.remote-controls (6 pages), org.sixteen.screen/2 dirty rectangles,
+// suggest_page, request_redraw coalescing, optional clap.timer-support, and paired touch gestures.
+void testSp16V2AndRemoteControls()
+{
+    Instance a(44100);
+    const auto* remote = static_cast<const clap_plugin_remote_controls_t*>(a.plugin->get_extension(a.plugin, CLAP_EXT_REMOTE_CONTROLS));
+    const auto* remoteCompat = static_cast<const clap_plugin_remote_controls_t*>(a.plugin->get_extension(a.plugin, CLAP_EXT_REMOTE_CONTROLS_COMPAT));
+    const auto* v2 = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin, SIXTEEN_EXT_SCREEN));
+    const auto* v1 = static_cast<const sixteen_plugin_screen_v1_t*>(a.plugin->get_extension(a.plugin, SIXTEEN_EXT_SCREEN_V1));
+    const auto* timer = static_cast<const clap_plugin_timer_support_t*>(a.plugin->get_extension(a.plugin, CLAP_EXT_TIMER_SUPPORT));
+    CHECK(remote != nullptr && remote == remoteCompat);
+    CHECK(v2 != nullptr && v2->struct_size >= sizeof(sixteen_plugin_screen_t) && v2->version == SIXTEEN_SCREEN_VERSION);
+    CHECK(v1 != nullptr && timer != nullptr && timer->on_timer != nullptr);
+    if (!remote || !v2 || !v1 || !timer) return;
+
+    CHECK(remote->count(a.plugin) == 6);
+    clap_remote_controls_page_t page{};
+    CHECK(!remote->get(a.plugin, 6, &page));
+    const char* names[6] = {"Perform","Voice","Slide","LFO","Pattern","Clock"};
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        std::memset(&page, 0, sizeof(page));
+        CHECK(remote->get(a.plugin, i, &page));
+        CHECK(page.page_id == i && std::strcmp(page.page_name, names[i]) == 0);
+        CHECK(page.param_ids[6] == CLAP_INVALID_ID && page.param_ids[7] == CLAP_INVALID_ID);
+    }
+    uint16_t pw = 0, ph = 0;
+    CHECK(v2->preferred_size(a.plugin, &pw, &ph) && pw == SIXTEEN_SCREEN_DEFAULT_WIDTH && ph == SIXTEEN_SCREEN_DEFAULT_HEIGHT);
+
+    const size_t tBefore = registeredTimers.size(), uBefore = unregisteredTimers.size();
+    v2->on_open(a.plugin, pw, ph);
+    CHECK(registeredTimers.size() == tBefore + 1 && registeredTimers.back().second == 40);
+    const clap_id tid = registeredTimers.back().first;
+
+    const int rBefore = redraw16Requests;
+    timer->on_timer(a.plugin, tid);
+    timer->on_timer(a.plugin, tid);
+    CHECK(redraw16Requests == rBefore + 1);
+
+    std::vector<uint32_t> px((size_t)pw * ph, 0u);
+    sixteen_screen_surface_t s2{};
+    s2.struct_size = sizeof(s2);
+    s2.version = SIXTEEN_SCREEN_VERSION;
+    s2.pixels = px.data();
+    s2.width = pw;
+    s2.height = ph;
+    s2.stride = pw;
+    s2.now_ms = 1000;
+    sixteen_screen_rect_t rects[4]{};
+    uint32_t n = v2->render(a.plugin, &s2, true, rects, 4);
+    CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
+    CHECK(v2->render(a.plugin, &s2, false, rects, 4) == 0);
+
+    // Tab switch emits suggest_page and clean dirty rects.
+    suggestedPages.clear();
+    auto prev = px;
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 339 + 1 * 79, 264)); // Voice (page 1)
+    CHECK(suggestedPages.size() == 1 && suggestedPages.back() == 1);
+    s2.now_ms += 40;
+    n = v2->render(a.plugin, &s2, false, rects, 4);
+    CHECK(n >= 1);
+    bool outsideDirty = false;
+    for (int y = 0; y < ph; ++y)
+        for (int x = 0; x < pw; ++x)
+            if (px[(size_t)y * pw + (size_t)x] != prev[(size_t)y * pw + (size_t)x])
+            {
+                bool cov = false;
+                for (uint32_t i = 0; i < n; ++i)
+                    if (x >= rects[i].x && x < rects[i].x + rects[i].width && y >= rects[i].y && y < rects[i].y + rects[i].height)
+                        cov = true;
+                if (!cov) outsideDirty = true;
+            }
+    CHECK(!outsideDirty);
+
+    // Dual-parameter filterXY drag on Voice page, closed cleanly on on_close mid-drag.
+    Events emptyIn;
+    OutEvents drain;
+    a.params->flush(a.plugin, &emptyIn.in, &drain.out);
+    const clap_id cutId = a.id("Cutoff"), resId = a.id("Resonance");
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 40, 225));
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_MOVE, 386, 180));
+    v2->on_close(a.plugin);
+    CHECK(unregisteredTimers.size() == uBefore + 1 && unregisteredTimers.back() == tid);
+    OutEvents xyOut;
+    a.params->flush(a.plugin, &emptyIn.in, &xyOut.out);
+    int cBeg = 0, cEnd = 0, cVal = 0, rBeg = 0, rEnd = 0, rVal = 0;
+    for (const auto& ev : xyOut.stream)
+    {
+        if (ev.id == cutId && ev.type == CLAP_EVENT_PARAM_GESTURE_BEGIN) ++cBeg;
+        if (ev.id == cutId && ev.type == CLAP_EVENT_PARAM_GESTURE_END) ++cEnd;
+        if (ev.id == cutId && ev.type == CLAP_EVENT_PARAM_VALUE) ++cVal;
+        if (ev.id == resId && ev.type == CLAP_EVENT_PARAM_GESTURE_BEGIN) ++rBeg;
+        if (ev.id == resId && ev.type == CLAP_EVENT_PARAM_GESTURE_END) ++rEnd;
+        if (ev.id == resId && ev.type == CLAP_EVENT_PARAM_VALUE) ++rVal;
+    }
+    CHECK(cBeg == 1 && cEnd == 1 && cVal >= 1 && rBeg == 1 && rEnd == 1 && rVal >= 1);
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -3811,6 +3947,7 @@ int main (int argc, char** argv)
         testState();
         testPresets();
         testSp16Panel(argv[2]);
+        testSp16V2AndRemoteControls();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;

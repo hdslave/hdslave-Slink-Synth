@@ -2,7 +2,8 @@
 #pragma once
 #include "screen.h"
 #include "tb3po.h"
-#include "sixteen_screen.h"
+#include <sixteen/screen.h>
+#include <sixteen/screen-v1.h>
 #include "sp16_graphics.h"
 #include "pulse_keys.h"
 #include "../assets/sp16-thorn/index.h"
@@ -19,11 +20,11 @@ enum Page { performPage, voicePage, slidePage, lfoPage, patternPage, clockPage }
 inline constexpr Bank banks[] = {
     {"Perform", {cutoff, resonance, envMod, decay, accent, volume}},
     {"Voice",   {waveform, tuning, filter, peakSpread, drive, accentDecay}},
-    {"Slide",   {glide, slideTime, gate, octave, transpose, SIXTEEN_INVALID_PARAM_ID}},
+    {"Slide",   {glide, slideTime, gate, octave, transpose, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID}},
     {"LFO",     {pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed,
-                 SIXTEEN_INVALID_PARAM_ID, SIXTEEN_INVALID_PARAM_ID}},
+                 SIXTEEN_SCREEN_V1_INVALID_PARAM_ID, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID}},
     {"Pattern", {seedMode, seed, mutate, density, scale, root}},
-    {"Clock",   {clockDiv, swing, reset, steps, mode, SIXTEEN_INVALID_PARAM_ID}}
+    {"Clock",   {clockDiv, swing, reset, steps, mode, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID}}
 };
 inline constexpr uint32_t voiceControls[] = {filter, peakSpread, cutoff, resonance};
 inline bool controlEnabled(uint32_t id, int filterMode, int slideMode, int playMode)
@@ -125,7 +126,7 @@ struct Raster : hdui::Raster
     static int readingWidth(const char* s, bool large=false) { return measure(s, large ? rave::large : rave::normal); }
     void reading(int x,int y,int end,const char* s,Ink fg,bool large=false) const
         { label(x,y,end,s,fg,large ? rave::large : rave::normal); }
-    void text(int x,int y,const char* s,Ink fg) const { label(x,y,SIXTEEN_SCREEN_WIDTH,s,fg,rave::small); }
+    void text(int x,int y,const char* s,Ink fg) const { label(x,y,SIXTEEN_SCREEN_DEFAULT_WIDTH,s,fg,rave::small); }
     void right(int end,int y,const char* s,Ink fg) const { label(end-measure(s,rave::small),y,end,s,fg,rave::small); }
     // Cut opposite corners and leave a one-pixel rim around the face.
     template <typename Face>
@@ -285,8 +286,35 @@ public:
         return index < shown.steps ? index : -1;
     }
 
-    bool render(const sixteen_screen_surface_t& s, bool full, const PatternView& next, const std::atomic<float>* params)
+    int activeDragParams(uint32_t out[2]) const
     {
+        if (gesture == Gesture::filterXY)
+        {
+            out[0] = cutoff;
+            out[1] = resonance;
+            return 2;
+        }
+        if (gesture == Gesture::lfoXY)
+        {
+            out[0] = lfoLane ? cutoffLfoSpeed : pitchLfoSpeed;
+            out[1] = lfoLane ? cutoffLfoAmount : pitchLfoAmount;
+            return 2;
+        }
+        if (gesture == Gesture::parameter)
+        {
+            out[0] = dragParam;
+            return 1;
+        }
+        return 0;
+    }
+
+    uint32_t renderV2(uint32_t* pixels, uint16_t width, uint16_t height, uint16_t stride, uint32_t nowMs,
+                      bool full, const PatternView& next, const std::atomic<float>* params,
+                      sixteen_screen_rect_t* dirtyOut, uint32_t maxDirty)
+    {
+        if (pixels == nullptr || width < SIXTEEN_SCREEN_DEFAULT_WIDTH || height < SIXTEEN_SCREEN_DEFAULT_HEIGHT
+            || stride < width)
+            return 0;
         const bool layoutChanged = full || dirty;
         const bool sequenceChanged = !(shown == next);
         shown = next;
@@ -298,7 +326,7 @@ public:
             values[i] = v;
         }
         dirty = false;
-        Raster r{s.pixels, s.stride, s.height};
+        Raster r{pixels, stride, height};
         const auto changed = [changes](std::initializer_list<uint32_t> ids) {
             for (const auto id : ids)
                 if (changes & (uint64_t(1) << id)) return true;
@@ -310,7 +338,7 @@ public:
         if (layoutChanged && bank!=patternPage) r.box(0,bodyTop,780,tabTop-bodyTop,bg);
         if (bank==voicePage)
         {
-            const uint32_t dt=s.now_ms-voiceMs;
+            const uint32_t dt=nowMs-voiceMs;
             // Follow the finger more tightly than an encoder or automation step.
             const float response=gesture==Gesture::filterXY ? 16.f : 28.f;
             const float weight=voiceInitialized ? -std::expm1(-float(dt)/response) : 1.f;
@@ -324,7 +352,7 @@ public:
             bodyChanged |= track(voiceCutoff,value(cutoff));
             bodyChanged |= track(voiceRes,value(resonance));
             voiceInitialized=true;
-            voiceMs=s.now_ms;
+            voiceMs=nowMs;
             if (bodyChanged) drawVoice(r);
         }
         if (bank==lfoPage)
@@ -343,8 +371,54 @@ public:
         const int button=value(mode)>=.5f ? 3 : shown.running ? (localPlay?1:2) : 0;
         const bool headerChanged = layoutChanged || sequenceChanged || changed({seed,mode});
         const bool scoreChanged = bank==patternPage && (layoutChanged || sequenceChanged);
-        return thorn.draw(r,shown,s.now_ms,full,headerChanged,scoreChanged,int(value(seed)),button)
-            || bodyChanged || footerChanged;
+        ThornPage::DrawFlags tf{};
+        const bool thornChanged = thorn.draw(r,shown,nowMs,full,headerChanged,scoreChanged,int(value(seed)),button,&tf);
+        if (!thornChanged && !bodyChanged && !footerChanged)
+            return 0;
+
+        sixteen_screen_rect_t rects[3]{};
+        uint32_t count = 0;
+        if (full || layoutChanged)
+            rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT};
+        else
+        {
+            if (tf.header || tf.crest || tf.face)
+                rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)bodyTop};
+            if (bodyChanged || tf.score)
+                rects[count++] = {0, (int16_t)bodyTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(tabTop - bodyTop)};
+            if (footerChanged || tf.storm)
+                rects[count++] = {0, (int16_t)tabTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(SIXTEEN_SCREEN_DEFAULT_HEIGHT - tabTop)};
+        }
+        if (dirtyOut != nullptr && maxDirty > 0 && count > 0)
+        {
+            if (count <= maxDirty)
+            {
+                for (uint32_t i = 0; i < count; ++i)
+                    dirtyOut[i] = rects[i];
+                return count;
+            }
+            int16_t x0 = rects[0].x, y0 = rects[0].y;
+            int32_t x1 = (int32_t)rects[0].x + rects[0].width;
+            int32_t y1 = (int32_t)rects[0].y + rects[0].height;
+            for (uint32_t i = 1; i < count; ++i)
+            {
+                x0 = std::min(x0, rects[i].x);
+                y0 = std::min(y0, rects[i].y);
+                x1 = std::max(x1, (int32_t)rects[i].x + rects[i].width);
+                y1 = std::max(y1, (int32_t)rects[i].y + rects[i].height);
+            }
+            dirtyOut[0] = {x0, y0, (uint16_t)(x1 - x0), (uint16_t)(y1 - y0)};
+            return 1;
+        }
+        return count;
+    }
+
+    bool render(const sixteen_screen_surface_v1_t& s, bool full, const PatternView& next, const std::atomic<float>* params)
+    {
+        if (s.width != SIXTEEN_SCREEN_V1_WIDTH || s.height != SIXTEEN_SCREEN_V1_HEIGHT)
+            return false;
+        sixteen_screen_rect_t rect{};
+        return renderV2(s.pixels, s.width, s.height, s.stride, s.now_ms, full, next, params, &rect, 1) > 0;
     }
 
 private:

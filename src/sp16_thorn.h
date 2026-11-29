@@ -48,8 +48,10 @@ public:
         image(r, thorn::plotTitle, index, x, y);
     }
 
+    struct DrawFlags { bool header = false, score = false, crest = false, face = false, storm = false; };
+
     bool draw(const Raster& r,const PatternView& v,uint32_t now,bool full,bool updateHeader,bool updateScore,
-              int seed,int button)
+              int seed,int button,DrawFlags* flags=nullptr)
     {
         const uint32_t elapsed = initialized ? now-lastMs : 0;
         initialized = true;
@@ -122,6 +124,8 @@ public:
             r.tile(controls::stormRim,0,stormX,footerTop);
         }
         lastCamera=camera; lastFace=face; lastStorm=storm;
+        if (flags != nullptr)
+            *flags = { updateHeader, updateScore, crestChanged, faceChanged, stormChanged };
         return updateHeader || updateScore || crestChanged || faceChanged || stormChanged;
     }
 
