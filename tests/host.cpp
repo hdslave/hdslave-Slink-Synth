@@ -3851,8 +3851,11 @@ void testSp16V2AndRemoteControls()
     CHECK(v2->preferred_size(a.plugin, &pw, &ph) && pw == SIXTEEN_SCREEN_DEFAULT_WIDTH && ph == SIXTEEN_SCREEN_DEFAULT_HEIGHT);
 
     const size_t tBefore = registeredTimers.size(), uBefore = unregisteredTimers.size();
+    suggestedPages.clear();
     v2->on_open(a.plugin, pw, ph);
     CHECK(registeredTimers.size() == tBefore + 1 && registeredTimers.back().second == 40);
+    // Slink opens on Pattern (page 4), so on_open immediately syncs host encoders to page 4.
+    CHECK(suggestedPages.size() == 1 && suggestedPages.back() == 4);
     const clap_id tid = registeredTimers.back().first;
 
     const int rBefore = redraw16Requests;
@@ -3870,6 +3873,9 @@ void testSp16V2AndRemoteControls()
     s2.stride = pw;
     s2.now_ms = 1000;
     sixteen_screen_rect_t rects[4]{};
+    // Defensive guard: no dirty-rect room paints nothing and returns 0.
+    CHECK(v2->render(a.plugin, &s2, true, nullptr, 0) == 0);
+    CHECK(std::all_of(px.begin(), px.end(), [](uint32_t v) { return v == 0u; }));
     uint32_t n = v2->render(a.plugin, &s2, true, rects, 4);
     CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
     CHECK(v2->render(a.plugin, &s2, false, rects, 4) == 0);
@@ -3917,6 +3923,11 @@ void testSp16V2AndRemoteControls()
         if (ev.id == resId && ev.type == CLAP_EVENT_PARAM_VALUE) ++rVal;
     }
     CHECK(cBeg == 1 && cEnd == 1 && cVal >= 1 && rBeg == 1 && rEnd == 1 && rVal >= 1);
+    // Reopening syncs host encoders to the remembered bank (Voice = page 1).
+    suggestedPages.clear();
+    v2->on_open(a.plugin, pw, ph);
+    CHECK(suggestedPages.size() == 1 && suggestedPages.back() == 1);
+    v2->on_close(a.plugin);
 }
 
 int main (int argc, char** argv)

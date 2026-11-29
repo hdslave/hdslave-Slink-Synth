@@ -1514,6 +1514,8 @@ void panelV2Open (const void* plugin, uint16_t, uint16_t)
         if (p.hostTimer->register_timer (p.host, 40u, &id))
             p.screenTimerId = id;
     }
+    if (p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
+        p.hostRemote->suggest_page (p.host, (clap_id) p.panel.bank);
     wakePanel(p);
 }
 void panelV2Close (const void* plugin)

@@ -315,6 +315,11 @@ public:
         if (pixels == nullptr || width < SIXTEEN_SCREEN_DEFAULT_WIDTH || height < SIXTEEN_SCREEN_DEFAULT_HEIGHT
             || stride < width)
             return 0;
+        if (dirtyOut == nullptr || maxDirty == 0)
+        {
+            if (full) dirty = true;
+            return 0;
+        }
         const bool layoutChanged = full || dirty;
         const bool sequenceChanged = !(shown == next);
         shown = next;
