@@ -1,5 +1,7 @@
 # hdslave Slink Synthesizer
 
+> **Work in progress.**
+
 **A 303-style acid bass synthesizer driven by a tick-accurate port of Ornament & Crime's TB-3PO generative sequencer, for the Akai MPC Sample, freesp16 on SP-16, and macOS and Windows as CLAP and VST3.**
 
 <table>
