@@ -46,7 +46,12 @@ inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax 
 // A cubic soft clip: x - 4/27 x^3 up to +-1.5, where it reaches +-1 with a flat slope, then +-1. No division.
 inline float softClip (float x)
 {
+#ifdef TBMPC_SP16
+    const float bounded = x > -1.5f ? x : -1.5f;
+    x = bounded < 1.5f ? bounded : 1.5f;
+#else
     x = clampf (x, -1.5f, 1.5f);
+#endif
     return x * (1.0f - (4.0f / 27.0f) * x * x);
 }
 
@@ -436,7 +441,14 @@ private:
         for (int k = 0; k < smoothed; ++k)
         {
             smooth[k] += (target[k] - smooth[k]) * 0.25f;
-            far = std::fmax (far, std::fabs (target[k] - smooth[k]));
+            const float distance = std::fabs (target[k] - smooth[k]);
+#ifdef TBMPC_SP16
+            // The running maximum starts at +0. An unordered input leaves it unchanged.
+            if (distance > far)
+                far = distance;
+#else
+            far = std::fmax (far, distance);
+#endif
         }
         if (far < 1.0e-5f)
         {

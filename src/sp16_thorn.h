@@ -51,6 +51,7 @@ public:
     static constexpr sixteen_screen_rect_t crestRect {186,6,thorn::crest.w,thorn::crest.h};
     static constexpr sixteen_screen_rect_t faceRect {717,0,thorn::face.w,thorn::face.h};
     static constexpr sixteen_screen_rect_t stormRect {stormX,footerTop,thorn::storm.w,footerHeight};
+    static constexpr sixteen_screen_rect_t scoreHeaderRect {518,0,199,bodyTop};
 
     static sixteen_screen_rect_t railRect()
     {
@@ -64,15 +65,16 @@ public:
 
     struct DrawFlags
     {
-        bool header = false, score = false, crest = false, face = false, storm = false;
+        bool header = false, scoreHeader = false, score = false, crest = false, face = false, storm = false;
         int oldColumn = -1, newColumn = -1;
     };
 
     DrawFlags draw(const Raster& r, const PatternView& v, uint32_t now, bool full, bool updateHeader,
-                   bool updateScore, bool scoreContentChanged, int seed, int button)
+                   bool updateStaticHeader, bool updateScore, bool scoreContentChanged, int seed, int button)
     {
         DrawFlags flags;
-        flags.header=updateHeader;
+        flags.header=updateStaticHeader;
+        flags.scoreHeader=updateHeader && !updateStaticHeader;
         const uint32_t elapsed = initialized ? now-lastMs : 0;
         initialized = true;
         lastMs = now;
@@ -88,13 +90,16 @@ public:
             if (full) restore(r,0,0,780,bodyTop);
             else
             {
-                // Leave the crest and smiley on the persistent surface.
-                restore(r,0,0,186,bodyTop);
-                restore(r,186,0,332,6);
-                restore(r,186,96,332,bodyTop-96);
-                restore(r,518,0,199,bodyTop);
-                restore(r,717,58,63,bodyTop-58);
-                restore(r,778,0,2,58);
+                // Everything that follows the score belongs between the unchanged crest and face.
+                restore(r,scoreHeaderRect.x,scoreHeaderRect.y,scoreHeaderRect.width,scoreHeaderRect.height);
+                if (updateStaticHeader)
+                {
+                    restore(r,0,0,186,bodyTop);
+                    restore(r,186,0,332,6);
+                    restore(r,186,96,332,bodyTop-96);
+                    restore(r,717,58,63,bodyTop-58);
+                    restore(r,778,0,2,58);
+                }
             }
             const int offset=first(v), count=std::clamp(int(v.steps)-offset,0,16);
             const int focus=focusStep(v);
@@ -103,11 +108,15 @@ public:
             r.tile(controls::stepTitle,0,533,10);
             r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),599,78);
             drawActions(r,button,focus,v.steps);
-            r.tile(controls::seedTitle,0,14,55);
-            for (int i=0; i<4; ++i)
-                r.tile(controls::hexDigit,(unsigned(seed) >> ((3-i)*4)) & 15,14+11*i,70);
-            for (int i=0;i<20;++i)
-                r.box(72+i*98/20,59,((seed>>(i%16))&1)?4:1,26,i%6?0xff919fbe:0xffced7ff);
+            if (updateStaticHeader)
+            {
+                r.tile(controls::regen,0,regenButton.x,regenButton.y);
+                r.tile(controls::seedTitle,0,14,55);
+                for (int i=0; i<4; ++i)
+                    r.tile(controls::hexDigit,(unsigned(seed) >> ((3-i)*4)) & 15,14+11*i,70);
+                for (int i=0;i<20;++i)
+                    r.box(72+i*98/20,59,((seed>>(i%16))&1)?4:1,26,i%6?0xff919fbe:0xffced7ff);
+            }
             if (count)
             {
                 auto trace=[&](int x,int y,int w,int h) {
@@ -116,7 +125,7 @@ public:
                     int prev=0;
                     for(int i=0;i<count;++i){
                         int xx=x+i*w/16, yy=y+h-2-(v.pitch[offset+i]-*limits.first)*(h-4)/span;
-                        if(i && ((v.slides>>(offset+i-1))&1u)) r.trace(xx-1,prev,yy,0xff7689c0);
+                        if(i && ((v.slides>>(offset+i-1))&1u)) r.traceSixteenths(xx-1,prev*16,yy*16,0xff7689c0);
                         r.box(xx,yy,std::max(2,w/16-1),2,i==col?0xffcabaff:0xff7c8cc6);
                         prev=yy;
                     }
@@ -193,7 +202,6 @@ private:
             if (i==slot) r.box(x,t.y+22,3,2,0xffd6ddff);
             else if (i<slot && (mode==1 || mode==2)) r.box(x,t.y+23,3,1,0xff8f9edc);
         }
-        r.tile(controls::regen,0,regenButton.x,regenButton.y);
     }
 
     static void restore(const Raster& r,int x,int y,int w,int h)
@@ -224,12 +232,12 @@ private:
             if (i%4==0) r.box(x,top,1,bottom-top-1,0xff514760);
             if (i && ((v.slides>>(step-1))&1u))
             {
-                double last=previousY;
+                int last=previousY*16;
                 for (int px=previousEnd; px<=left; ++px)
                 {
                     const double t=double(px-previousEnd)/(left-previousEnd);
-                    const double next=previousY+(y-previousY)*t*t*(3-2*t);
-                    r.trace(px,last,next,0xffb69ce8,10);
+                    const int next=Raster::traceCoordinate(previousY+(y-previousY)*t*t*(3-2*t));
+                    r.traceSixteenths(px,last,next,0xffb69ce8,10);
                     last=next;
                 }
             }

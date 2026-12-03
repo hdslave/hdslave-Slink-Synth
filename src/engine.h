@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 // tests/reference.cpp sees each step and gate change through this (0: a clock's step, 1: the half-step timer).
 #ifndef TBMPC_TRACE
@@ -77,6 +78,9 @@ public:
     void prepare (double hostRate, uint32_t)
     {
         rate = hostRate > 0.0 && std::isfinite (hostRate) ? hostRate : 48000.0; // a host's no rate at all
+#ifdef TBMPC_SP16
+        convertedBpm = std::numeric_limits<double>::quiet_NaN();
+#endif
         voice.prepare (rate);
         reset();
     }
@@ -340,7 +344,16 @@ public:
     // overflow, or every clock due at once, forever.
     void transport (bool isPlaying, double beats, double bpm, double barBeats, uint32_t frames)
     {
-        perFrame = (std::isnan (bpm) ? 120.0 : std::clamp (bpm, minBpm, maxBpm)) / 60.0 / rate;
+        const auto beatRate = [&] { return (std::isnan (bpm) ? 120.0 : std::clamp (bpm, minBpm, maxBpm)) / 60.0 / rate; };
+#ifdef TBMPC_SP16
+        if (bpm != convertedBpm)
+        {
+            convertedBpm = bpm;
+            perFrame = beatRate();
+        }
+#else
+        perFrame = beatRate();
+#endif
         bar = barBeats > 0.0 ? barBeats : 4.0;
         const double window = (double) std::max (frames, lastBlock);
         lastBlock = frames;
@@ -402,9 +415,16 @@ public:
                     clock (lastClock);
                     continue;
                 }
+#ifdef TBMPC_SP16
+                // The rounded clock offset shortens the run only when it is at most run - 1.
+                const double untilClock = ahead - clockSlack;
+                if (untilClock <= (double) (run - 1))
+                    run = (uint32_t) std::ceil (untilClock);
+#else
                 const double untilClock = std::ceil (ahead - clockSlack);
                 if (untilClock < (double) run)
                     run = (uint32_t) untilClock;
+#endif
             }
             if (padWanted)
             {
@@ -677,6 +697,9 @@ private:
     Tb3po seq;
     Voice voice;
     double rate = 48000.0, perFrame = 0.0, position = 0.0, bar = 4.0;
+#ifdef TBMPC_SP16
+    double convertedBpm = std::numeric_limits<double>::quiet_NaN();
+#endif
     double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
     float knob[ParamId::count] {};
     int transposeKnob = 0, midiTranspose = 0;

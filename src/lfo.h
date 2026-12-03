@@ -97,7 +97,22 @@ public:
     float valueAt (double at) const
     {
         const double p = phaseAt (at);
-        const float cycle = (float) (p - std::floor (p + 0.5));
+        const double shifted = p + 0.5;
+#if defined(TBMPC_SP16) && defined(__arm__)
+        // In the signed conversion range, truncation plus a correction gives the same floor.
+        constexpr double integerLimit = 0x1p31;
+        double whole;
+        if (std::fabs (shifted) < integerLimit)
+        {
+            const double truncated = static_cast<int32_t>(shifted);
+            whole = truncated - (truncated > shifted ? 1.0 : 0.0);
+        }
+        else
+            whole = std::floor(shifted);
+#else
+        const double whole = std::floor(shifted);
+#endif
+        const float cycle = (float) (p - whole);
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
         const float x = 6.283185307179586f * std::copysign (std::fmin (half, 0.5f - half), cycle);

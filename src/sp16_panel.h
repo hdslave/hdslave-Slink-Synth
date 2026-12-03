@@ -115,15 +115,29 @@ struct Raster : hdui::Raster
         }
     }
 
-    // A vertical slice of a trace, with fractional coverage at each end.
+    static int traceCoordinate(double y) { return int(std::lround(16*y)); }
+
     void trace(int x, double from, double to, Ink fg, int halfWidth=12) const
     {
-        const int upper = int(std::lround(16*std::min(from,to))) - halfWidth;
-        const int lower = int(std::lround(16*std::max(from,to))) + halfWidth;
-        for (int y = upper/16; y <= lower/16; ++y)
-        {
+        traceSixteenths(x,traceCoordinate(from),traceCoordinate(to),fg,halfWidth);
+    }
+
+    // A vertical slice of a trace, with fractional coverage at each end.
+    void traceSixteenths(int x, int from, int to, Ink fg, int halfWidth=12) const
+    {
+        const int upper = std::min(from,to) - halfWidth;
+        const int lower = std::max(from,to) + halfWidth;
+        const auto edge = [&](int y) {
             const int coverage = std::min(lower,(y+1)*16) - std::max(upper,y*16);
             blend(x, y, fg, unsigned(coverage*15+8)/16);
+        };
+        const int first = upper/16, last = lower/16;
+        edge(first);
+        if (first != last)
+        {
+            for (int y=first+1; y<last; ++y)
+                px[y*w+x]=fg|0xff000000u;
+            edge(last);
         }
     }
     static int readingWidth(const char* s, bool large=false) { return measure(s, large ? rave::large : rave::normal); }
@@ -398,11 +412,12 @@ public:
             if (bodyChanged) drawPattern(r);
         }
         const int button=value(mode)>=.5f ? 3 : shown.running ? (localPlay?1:2) : 0;
-        const bool headerChanged = layoutChanged || sequenceChanged || selectionChanged || previewChanged || changed({seed,mode});
+        const bool staticHeaderChanged = layoutChanged || changed({seed});
+        const bool headerChanged = staticHeaderChanged || sequenceChanged || selectionChanged || previewChanged || changed({mode});
         const bool scoreChanged = bank==patternPage && (layoutChanged || sequenceChanged || selectionChanged);
-        const auto tf = thorn.draw(r,shown,nowMs,full,headerChanged,scoreChanged,scoreContentChanged,int(value(seed)),button);
+        const auto tf = thorn.draw(r,shown,nowMs,full,headerChanged,staticHeaderChanged,scoreChanged,scoreContentChanged,int(value(seed)),button);
 
-        sixteen_screen_rect_t rects[6]{};
+        sixteen_screen_rect_t rects[7]{};
         uint32_t count = 0;
         if (layoutChanged)
             rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT};
@@ -413,6 +428,7 @@ public:
             else
             {
                 if (tf.crest) rects[count++] = ThornPage::crestRect;
+                if (tf.scoreHeader) rects[count++] = ThornPage::scoreHeaderRect;
                 if (tf.face) rects[count++] = ThornPage::faceRect;
             }
             if (bodyChanged || tf.score)
@@ -699,12 +715,13 @@ private:
         r.box(left,lfoTop,w+1,lfoBottom-lfoTop+1,0xff110e1e);
         for (int k=0; k<=4; ++k) r.box(left+k*w/4,lfoTop,1,lfoBottom-lfoTop+1,grid);
         r.box(left,mid,w,1,grid);
-        double prev = mid;
+        int prev = mid*16;
         for (int j=0; j<=w; ++j)
         {
-            const double y = mid - amplitude*amount*curve.sine[j];
-            r.trace(left+j, prev+2, y+2, 0xff51448a);
-            r.trace(left+j, prev, y, color);
+            const int y = Raster::traceCoordinate(mid - amplitude*amount*curve.sine[j]);
+            // Both endpoints stay between 128 and 256 pixels where adding two is exact.
+            r.traceSixteenths(left+j, prev+32, y+32, 0xff51448a);
+            r.traceSixteenths(left+j, prev, y, color);
             prev = y;
         }
         r.text(left,229,"0",muted);
@@ -836,6 +853,7 @@ private:
         double frequency=minHz/nominal;
         const double ratio=std::exp2(span/w);
         double previous=responseY(frequency);
+        int previousTrace=Raster::traceCoordinate(previous);
         for (int x=plotLeft; x<=plotRight; ++x,frequency*=ratio)
         {
             const double y=responseY(frequency);
@@ -845,14 +863,16 @@ private:
                 r.box(x,int(y)+3,1,depth/2,0xff232043);
                 if ((x-plotLeft)%4==0) r.box(x,int(y)+3,1,depth-3,0xff38315c);
             }
+            const int yTrace=Raster::traceCoordinate(y);
             if (y==traceBottom && previous==traceBottom)
-                r.trace(x,y,y,0xff555578,8);
+                r.traceSixteenths(x,yTrace,yTrace,0xff555578,8);
             else
             {
-                r.trace(x,previous,y,0xff5156a0,26);
-                r.trace(x,previous,y,0xffdce8ff,11);
+                r.traceSixteenths(x,previousTrace,yTrace,0xff5156a0,26);
+                r.traceSixteenths(x,previousTrace,yTrace,0xffdce8ff,11);
             }
             previous=y;
+            previousTrace=yTrace;
         }
 
         const int column=int(edgeX);
