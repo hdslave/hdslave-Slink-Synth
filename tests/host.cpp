@@ -3685,11 +3685,15 @@ void testSp16Panel(const std::string& folder)
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,57));
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,623,72));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,704,88)); // local Play, bottom right of its bounds
+    const int requestsWhilePlaying = processRequests;
     touch.render(22050,64,left,right,stopped);
+    CHECK(processRequests - requestsWhilePlaying == (22050+63)/64);
     CHECK(std::any_of(left.begin(),left.end(),[](float v){return std::fabs(v)>.005f;}));
     CHECK(ui->render(touch.plugin,&surface,false));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,88)); // local Stop in the same position
+    const int requestsAfterStop = processRequests;
     touch.render(1024,64,left,right,stopped);
+    CHECK(processRequests == requestsAfterStop);
     CHECK(ui->render(touch.plugin,&surface,false));
     // Direct control drags update the same parameters the encoders expose.
     openBank(0);
@@ -3713,7 +3717,9 @@ void testSp16Panel(const std::string& folder)
     // indicator, and the host Stop must not restart the preview.
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,68));
     touch.render(4096,64,left,right,stopped);
+    const int requestsUnderHostPlay = processRequests;
     touch.render(4096,64,left,right,playing);
+    CHECK(processRequests - requestsUnderHostPlay == 4096/64);
     ui->render(touch.plugin,&surface,true);
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,68));
     touch.render(4096,64,left,right,stopped);
@@ -3880,6 +3886,36 @@ void testSp16V2AndRemoteControls()
     CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
     CHECK(v2->render(a.plugin, &s2, false, rects, 4) == 0);
 
+    auto uploaded = [&](std::vector<uint32_t> old, uint32_t count) {
+        for (uint32_t i=0; i<count; ++i)
+        {
+            const auto& rect=rects[i];
+            if (rect.x<0 || rect.y<0 || rect.x+rect.width>pw || rect.y+rect.height>ph)
+                return false;
+            for (int y=rect.y; y<rect.y+rect.height; ++y)
+            {
+                const size_t at=size_t(y)*pw+rect.x;
+                std::copy_n(px.data()+at,rect.width,old.data()+at);
+            }
+        }
+        return old==px;
+    };
+
+    // A smaller dirty-rectangle capacity still covers every animated pixel without whole-width bands.
+    for (const uint32_t capacity : {4u, 2u, 1u})
+    {
+        const auto previous=px;
+        s2.now_ms += 40;
+        const uint32_t count=v2->render(a.plugin,&s2,false,rects,capacity);
+        CHECK(count>0 && count<=capacity && count<=4);
+        if (count>4) break;
+        CHECK(uploaded(previous,count));
+        unsigned area=0;
+        for (uint32_t i=0; i<count; ++i)
+            area+=unsigned(rects[i].width)*rects[i].height;
+        if (capacity>=2) CHECK(area<780u*(100u+38u));
+    }
+
     // Tab switch emits suggest_page and clean dirty rects.
     suggestedPages.clear();
     auto prev = px;
@@ -3888,18 +3924,7 @@ void testSp16V2AndRemoteControls()
     s2.now_ms += 40;
     n = v2->render(a.plugin, &s2, false, rects, 4);
     CHECK(n >= 1);
-    bool outsideDirty = false;
-    for (int y = 0; y < ph; ++y)
-        for (int x = 0; x < pw; ++x)
-            if (px[(size_t)y * pw + (size_t)x] != prev[(size_t)y * pw + (size_t)x])
-            {
-                bool cov = false;
-                for (uint32_t i = 0; i < n; ++i)
-                    if (x >= rects[i].x && x < rects[i].x + rects[i].width && y >= rects[i].y && y < rects[i].y + rects[i].height)
-                        cov = true;
-                if (!cov) outsideDirty = true;
-            }
-    CHECK(!outsideDirty);
+    CHECK(n<=4 && uploaded(prev,n));
 
     // Dual-parameter filterXY drag on Voice page, closed cleanly on on_close mid-drag.
     Events emptyIn;

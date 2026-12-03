@@ -9,6 +9,9 @@
 #include "../assets/sp16-thorn/index.h"
 #include "../assets/sp16-thorn/controls.h"
 #include <array>
+#include <limits>
+#include <memory>
+#include <new>
 
 extern "C" const uint32_t slink_sp16_controls[];
 
@@ -212,6 +215,12 @@ public:
     float voiceCutoff=0, voiceRes=0;
     uint32_t voiceMs=0;
     bool voiceInitialized=false;
+    void close()
+    {
+        release();
+        voiceGrid.reset();
+        voiceGridKind=-1;
+    }
     void release()
     {
         gesture=Gesture::none;
@@ -249,6 +258,8 @@ public:
     bool localPlay = false;
     int finger = -1;
     bool dirty = true;
+    bool selectionDirty = false;
+    bool previewDirty = false;
     PatternView shown {};
     std::array<float, paramCount> values {};
 
@@ -322,6 +333,12 @@ public:
         }
         const bool layoutChanged = full || dirty;
         const bool sequenceChanged = !(shown == next);
+        const bool scoreContentChanged = layoutChanged || shown.steps!=next.steps || shown.gates!=next.gates
+            || shown.accents!=next.accents || shown.slides!=next.slides
+            || std::memcmp(shown.pitch,next.pitch,sizeof(shown.pitch))!=0;
+        const bool selectionChanged = selectionDirty;
+        const bool previewChanged = previewDirty;
+        selectionDirty = previewDirty = false;
         shown = next;
         uint64_t changes=0;
         for (uint32_t i = 0; i < paramCount; ++i)
@@ -340,6 +357,7 @@ public:
         const bool footerChanged = layoutChanged || changed({root,scale});
         if (footerChanged) drawFooter(r);
         bool bodyChanged = layoutChanged;
+        std::array<bool, 2> lfoChanged {};
         if (layoutChanged && bank!=patternPage) r.box(0,bodyTop,780,tabTop-bodyTop,bg);
         if (bank==voicePage)
         {
@@ -362,59 +380,80 @@ public:
         }
         if (bank==lfoPage)
         {
-            bodyChanged |= changed({pitchLfoAmount,pitchLfoSpeed,cutoffLfoAmount,cutoffLfoSpeed});
-            if (bodyChanged) drawLfos(r);
+            lfoChanged = {layoutChanged || changed({pitchLfoAmount,pitchLfoSpeed}),
+                          layoutChanged || changed({cutoffLfoAmount,cutoffLfoSpeed})};
+            for (int lane=0; lane<2; ++lane)
+                if (lfoChanged[lane]) drawLfo(r,lane);
         }
         if (bank==performPage || bank==slidePage || bank==clockPage)
         {
-            bodyChanged |= sequenceChanged;
+            bodyChanged |= sequenceChanged || selectionChanged;
             if (bank==performPage) bodyChanged |= changed({cutoff,resonance,filter,peakSpread});
             if (bank==slidePage) bodyChanged |= changed({glide,slideTime,gate,octave,transpose,mode});
             if (bank==clockPage) bodyChanged |= changed({clockDiv,swing,reset,steps,mode});
             if (bodyChanged) drawPattern(r);
         }
         const int button=value(mode)>=.5f ? 3 : shown.running ? (localPlay?1:2) : 0;
-        const bool headerChanged = layoutChanged || sequenceChanged || changed({seed,mode});
-        const bool scoreChanged = bank==patternPage && (layoutChanged || sequenceChanged);
-        ThornPage::DrawFlags tf{};
-        const bool thornChanged = thorn.draw(r,shown,nowMs,full,headerChanged,scoreChanged,int(value(seed)),button,&tf);
-        if (!thornChanged && !bodyChanged && !footerChanged)
-            return 0;
+        const bool headerChanged = layoutChanged || sequenceChanged || selectionChanged || previewChanged || changed({seed,mode});
+        const bool scoreChanged = bank==patternPage && (layoutChanged || sequenceChanged || selectionChanged);
+        const auto tf = thorn.draw(r,shown,nowMs,full,headerChanged,scoreChanged,scoreContentChanged,int(value(seed)),button);
 
-        sixteen_screen_rect_t rects[3]{};
+        sixteen_screen_rect_t rects[6]{};
         uint32_t count = 0;
-        if (full || layoutChanged)
+        if (layoutChanged)
             rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT};
         else
         {
-            if (tf.header || tf.crest || tf.face)
-                rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)bodyTop};
+            if (tf.header)
+                rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, bodyTop};
+            else
+            {
+                if (tf.crest) rects[count++] = ThornPage::crestRect;
+                if (tf.face) rects[count++] = ThornPage::faceRect;
+            }
             if (bodyChanged || tf.score)
-                rects[count++] = {0, (int16_t)bodyTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(tabTop - bodyTop)};
-            if (footerChanged || tf.storm)
-                rects[count++] = {0, (int16_t)tabTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(SIXTEEN_SCREEN_DEFAULT_HEIGHT - tabTop)};
+                rects[count++] = {0, bodyTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, tabTop-bodyTop};
+            else if (tf.oldColumn>=0 || tf.newColumn>=0)
+            {
+                rects[count++] = ThornPage::railRect();
+                if (tf.oldColumn>=0) rects[count++] = ThornPage::columnRect(tf.oldColumn);
+                if (tf.newColumn>=0) rects[count++] = ThornPage::columnRect(tf.newColumn);
+            }
+            for (int lane=0; lane<2; ++lane)
+                if (lfoChanged[lane]) rects[count++] = {int16_t(lfoCardLeft(lane)), 103, lfoCardWidth, 141};
+            if (footerChanged)
+                rects[count++] = {0, tabTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT-tabTop};
+            else if (tf.storm)
+                rects[count++] = ThornPage::stormRect;
         }
-        if (dirtyOut != nullptr && maxDirty > 0 && count > 0)
+        while (count>maxDirty)
         {
-            if (count <= maxDirty)
-            {
-                for (uint32_t i = 0; i < count; ++i)
-                    dirtyOut[i] = rects[i];
-                return count;
-            }
-            int16_t x0 = rects[0].x, y0 = rects[0].y;
-            int32_t x1 = (int32_t)rects[0].x + rects[0].width;
-            int32_t y1 = (int32_t)rects[0].y + rects[0].height;
-            for (uint32_t i = 1; i < count; ++i)
-            {
-                x0 = std::min(x0, rects[i].x);
-                y0 = std::min(y0, rects[i].y);
-                x1 = std::max(x1, (int32_t)rects[i].x + rects[i].width);
-                y1 = std::max(y1, (int32_t)rects[i].y + rects[i].height);
-            }
-            dirtyOut[0] = {x0, y0, (uint16_t)(x1 - x0), (uint16_t)(y1 - y0)};
-            return 1;
+            // If the host has fewer slots, combine the pair that adds the least upload area.
+            // A single slot still gets the union of every draw.
+            uint32_t bestA=0, bestB=1;
+            int leastExtra=std::numeric_limits<int>::max();
+            sixteen_screen_rect_t merged {};
+            for (uint32_t a=0; a<count; ++a)
+                for (uint32_t b=a+1; b<count; ++b)
+                {
+                    const auto& first=rects[a];
+                    const auto& second=rects[b];
+                    const int x=std::min(first.x,second.x), y=std::min(first.y,second.y);
+                    const int width=std::max(first.x+first.width,second.x+second.width)-x;
+                    const int height=std::max(first.y+first.height,second.y+second.height)-y;
+                    const int extra=width*height-first.width*first.height-second.width*second.height;
+                    if (extra<leastExtra)
+                    {
+                        leastExtra=extra;
+                        merged={int16_t(x),int16_t(y),uint16_t(width),uint16_t(height)};
+                        bestA=a;
+                        bestB=b;
+                    }
+                }
+            rects[bestA]=merged;
+            rects[bestB]=rects[--count];
         }
+        std::copy_n(rects,count,dirtyOut);
         return count;
     }
 
@@ -618,45 +657,126 @@ private:
 
     static int stepX(int col) { return gridLeft + col*gridWidth/16; }
 
-    // One beat across each plot. Use the same detents and depth scales as the audio engine.
-    void drawLfos(const Raster& r) const
+    struct LfoCurve
     {
-        for (int lane = 0; lane < 2; ++lane)
+        double cycles = 0;
+        std::array<double, lfoCardWidth-14> sine {};
+    };
+    std::array<LfoCurve, 2> lfoCurves {};
+
+    // One beat across each plot. Use the same detents and depth scales as the audio engine.
+    void drawLfo(const Raster& r, int lane)
+    {
+        const int x=lfoCardLeft(lane);
+        const auto amount = value(lane ? cutoffLfoAmount : pitchLfoAmount);
+        const auto rate = value(lane ? cutoffLfoSpeed : pitchLfoSpeed);
+        const auto* detent = lfoDetent(rate);
+        const double cycles = detent ? detent->cyclesPerBeat : rate;
+        const Ink color = lane ? 0xffd1afff : steel;
+        r.plate(x,103,lfoCardWidth,141,0xff20192d,0xff0d0c15,0xff706580);
+        ThornPage::plotTitle(r,3+lane,x+12,107);
+        char depth[40];
+        std::snprintf(depth, sizeof(depth), lane ? "%.2f oct" : "%.2f st",
+                      amount * (lane ? cutoffLfoOctaves : 12 * pitchLfoOctaves));
+        char speed[40];
+        formatParam(paramTable[paramIndex(lane ? cutoffLfoSpeed : pitchLfoSpeed)],rate,speed,sizeof(speed),{});
+        r.text(x+154,114,speed,muted);
+        r.reading(x+275, 111, x+367, depth, paper);
+        const int left=lfoLeft(lane);
+        constexpr int w=lfoRight(0)-lfoLeft(0);
+        auto& curve=lfoCurves[lane];
+        if (curve.cycles!=cycles)
         {
-            const int x=lfoCardLeft(lane);
-            const auto amount = value(lane ? cutoffLfoAmount : pitchLfoAmount);
-            const auto rate = value(lane ? cutoffLfoSpeed : pitchLfoSpeed);
-            const auto* detent = lfoDetent(rate);
-            const double cycles = detent ? detent->cyclesPerBeat : rate;
-            const Ink color = lane ? 0xffd1afff : steel;
-            r.plate(x,103,lfoCardWidth,141,0xff20192d,0xff0d0c15,0xff706580);
-            ThornPage::plotTitle(r,3+lane,x+12,107);
-            char depth[40];
-            std::snprintf(depth, sizeof(depth), lane ? "%.2f oct" : "%.2f st",
-                          amount * (lane ? cutoffLfoOctaves : 12 * pitchLfoOctaves));
-            char speed[40];
-            formatParam(paramTable[paramIndex(lane ? cutoffLfoSpeed : pitchLfoSpeed)],rate,speed,sizeof(speed),{});
-            r.text(x+154,114,speed,muted);
-            r.reading(x+275, 111, x+367, depth, paper);
-            const int left=lfoLeft(lane), w=lfoRight(lane)-left;
-            constexpr int mid=(lfoTop+lfoBottom)/2, amplitude=(lfoBottom-lfoTop)/2-4;
-            r.box(left,lfoTop,w+1,lfoBottom-lfoTop+1,0xff110e1e);
-            for (int k=0; k<=4; ++k) r.box(left+k*w/4,lfoTop,1,lfoBottom-lfoTop+1,grid);
-            r.box(left,mid,w,1,grid);
-            double prev = mid;
+            curve.cycles=cycles;
             for (int j=0; j<=w; ++j)
-            {
-                const double y = mid - amplitude*amount*std::sin(6.283185307179586*cycles*j/w);
-                r.trace(left+j, prev+2, y+2, 0xff51448a);
-                r.trace(left+j, prev, y, color);
-                prev = y;
-            }
-            r.text(left,229,"0",muted);
-            r.right(left+w,229,"1 beat",muted);
+                curve.sine[j]=std::sin(6.283185307179586*cycles*j/w);
         }
+        constexpr int mid=(lfoTop+lfoBottom)/2, amplitude=(lfoBottom-lfoTop)/2-4;
+        r.box(left,lfoTop,w+1,lfoBottom-lfoTop+1,0xff110e1e);
+        for (int k=0; k<=4; ++k) r.box(left+k*w/4,lfoTop,1,lfoBottom-lfoTop+1,grid);
+        r.box(left,mid,w,1,grid);
+        double prev = mid;
+        for (int j=0; j<=w; ++j)
+        {
+            const double y = mid - amplitude*amount*curve.sine[j];
+            r.trace(left+j, prev+2, y+2, 0xff51448a);
+            r.trace(left+j, prev, y, color);
+            prev = y;
+        }
+        r.text(left,229,"0",muted);
+        r.right(left+w,229,"1 beat",muted);
     }
 
-    void drawVoice(const Raster& r) const
+    static constexpr int voiceGridTop=131, voiceGridHeight=113;
+    static constexpr int voiceGridWidth=SIXTEEN_SCREEN_DEFAULT_WIDTH;
+    std::unique_ptr<Ink[]> voiceGrid;
+    int voiceGridKind=-1;
+
+    static double voiceDbY(double db)
+    {
+        constexpr int traceTop=plotTop+4, traceBottom=plotBottom-4;
+        return traceTop + (36-std::clamp(db,-36.,36.))*(traceBottom-traceTop)/72.;
+    }
+    static double voiceHzX(double hz, double minHz, double span)
+    {
+        return plotLeft+(plotRight-plotLeft)*std::log2(hz/minHz)/span;
+    }
+
+    static void drawVoiceGrid(const Raster& r, double minHz, double span)
+    {
+        constexpr int w=plotRight-plotLeft, h=plotBottom-plotTop;
+        char readout[48];
+        r.plate(gridLeft,0,gridWidth,voiceGridHeight,0xff241a32,0xff100c1a,0xff76678f);
+        r.box(plotLeft-1,plotTop-1-voiceGridTop,w+3,h+3,0xff514461);
+        for (int y=plotTop; y<=plotBottom; ++y)
+            r.box(plotLeft,y-voiceGridTop,w+1,1,y%2 ? 0xff111020 : 0xff131123);
+        for (int db : {36, 18, 0, -18, -36})
+        {
+            const int y=int(std::lround(voiceDbY(db)));
+            r.box(plotLeft,y-voiceGridTop,w+1,1,db==0?0xff584e77:0xff2a243c);
+            std::snprintf(readout,sizeof(readout),"%+d",db);
+            r.right(plotLeft-6,y-6-voiceGridTop,db==0 ? "0 dB" : readout,muted);
+        }
+        for (int n : {0,50,100})
+        {
+            const int y=plotBottom-n*h/100;
+            std::snprintf(readout,sizeof(readout),"%d%%",n);
+            r.text(plotRight+6,std::clamp(y-6,plotTop-3,plotBottom-8)-voiceGridTop,readout,muted);
+        }
+        for (int hz : {5,10,20,50,100,200,500,1000,2000,5000,10000,20000,50000,100000})
+        {
+            const int x=int(std::lround(voiceHzX(hz,minHz,span)));
+            if (x<plotLeft+8 || x>plotRight-8) continue;
+            for (int y=plotTop+2; y<plotBottom; y+=4) r.box(x,y-voiceGridTop,1,2,0xff383052);
+            if (hz>=1000) std::snprintf(readout,sizeof(readout),"%dk",hz/1000);
+            else std::snprintf(readout,sizeof(readout),"%d",hz);
+            r.text(x-Raster::measure(readout,rave::small)/2,229-voiceGridTop,readout,steel);
+        }
+        r.text(12,229-voiceGridTop,"Hz",steel);
+    }
+
+    void paintVoiceGrid(const Raster& r, int kind, double minHz, double span)
+    {
+        if (!voiceGrid)
+            voiceGrid.reset(new (std::nothrow) Ink[voiceGridWidth*voiceGridHeight]);
+        auto* dest=r.px+voiceGridTop*r.w;
+        if (!voiceGrid)
+        {
+            drawVoiceGrid(Raster{dest,r.w,voiceGridHeight},minHz,span);
+            return;
+        }
+        if (voiceGridKind!=kind)
+        {
+            // The plate corners are the same flat background as the rest of the Voice page.
+            std::fill_n(voiceGrid.get(),voiceGridWidth*voiceGridHeight,bg);
+            drawVoiceGrid(Raster{voiceGrid.get(),voiceGridWidth,voiceGridHeight},minHz,span);
+            voiceGridKind=kind;
+        }
+        for (int y=0; y<voiceGridHeight; ++y)
+            std::copy_n(voiceGrid.get()+y*voiceGridWidth,voiceGridWidth,dest+y*r.w);
+    }
+
+    void drawVoice(const Raster& r)
     {
         const TextContext ctx {voiceRes, value(filter), value(peakSpread)};
         const int kind = int(ctx.filter);
@@ -669,10 +789,6 @@ private:
         const double span = cutoffOctaves + lowerOctaves[kind] + upperOctaves[kind];
         constexpr int w=plotRight-plotLeft, h=plotBottom-plotTop;
         constexpr int traceTop=plotTop+4, traceBottom=plotBottom-4;
-        auto hzX = [&](double hz) { return plotLeft+w*std::log2(hz/minHz)/span; };
-        auto dbY = [](double db) {
-            return traceTop + (36-std::clamp(db,-36.,36.))*(traceBottom-traceTop)/72.;
-        };
         char readout[48];
         for (int i=0; i<int(std::size(voiceControls)); ++i)
         {
@@ -690,45 +806,21 @@ private:
             r.reading(end-Raster::readingWidth(readout),106,end,readout,enabled ? paper : inactive);
         }
 
-        r.plate(gridLeft,131,gridWidth,113,0xff241a32,0xff100c1a,0xff76678f);
-        r.box(plotLeft-1,plotTop-1,w+3,h+3,0xff514461);
-        for (int y=plotTop; y<=plotBottom; ++y)
-            r.box(plotLeft,y,w+1,1,y%2 ? 0xff111020 : 0xff131123);
-        for (int db : {36, 18, 0, -18, -36})
-        {
-            const int y=int(std::lround(dbY(db)));
-            r.box(plotLeft,y,w+1,1,db==0?0xff584e77:0xff2a243c);
-            std::snprintf(readout,sizeof(readout),"%+d",db);
-            r.right(plotLeft-6,y-6,db==0 ? "0 dB" : readout,muted);
-        }
-        for (int n : {0,50,100})
-        {
-            const int y=plotBottom-n*h/100;
-            std::snprintf(readout,sizeof(readout),"%d%%",n);
-            r.text(plotRight+6,std::clamp(y-6,plotTop-3,plotBottom-8),readout,muted);
-        }
-        for (int hz : {5,10,20,50,100,200,500,1000,2000,5000,10000,20000,50000,100000})
-        {
-            const int x=int(std::lround(hzX(hz)));
-            if (x<plotLeft+8 || x>plotRight-8) continue;
-            for (int y=plotTop+2; y<plotBottom; y+=4) r.box(x,y,1,2,0xff383052);
-            if (hz>=1000) std::snprintf(readout,sizeof(readout),"%dk",hz/1000);
-            else std::snprintf(readout,sizeof(readout),"%d",hz);
-            r.text(x-Raster::measure(readout,rave::small)/2,229,readout,steel);
-        }
-        r.text(12,229,"Hz",steel);
+        paintVoiceGrid(r,kind,minHz,span);
 
-        const double ref = filterGain2(kind, feedback, ctx.spread, kind == filterTwinPeak ? std::exp2(ctx.spread*.5) : 1e-3);
+        const double spreadRatio=kind==filterTwinPeak ? std::exp2(double(ctx.spread)) : 1.0;
+        const double ref=filterGain2AtRatio(kind,feedback,spreadRatio,
+                                            kind==filterTwinPeak ? std::exp2(ctx.spread*.5) : 1e-3);
         const double floorGain=ref*std::pow(10.,-3.6);
         const double ceilingGain=ref*std::pow(10.,3.6);
         auto responseY = [&](double relativeHz) {
-            const double gain=filterGain2(kind,feedback,ctx.spread,relativeHz);
+            const double gain=filterGain2AtRatio(kind,feedback,spreadRatio,relativeHz);
             if (gain<=floorGain) return double(traceBottom);
             if (gain>=ceilingGain) return double(traceTop);
-            return dbY(10*std::log10(gain/ref));
+            return voiceDbY(10*std::log10(gain/ref));
         };
         const double cutoffFrequency=cutoffHz(voiceCutoff,ctx);
-        const double edgeX=std::clamp(hzX(cutoffFrequency),double(plotLeft+3),double(plotRight-3));
+        const double edgeX=std::clamp(voiceHzX(cutoffFrequency,minHz,span),double(plotLeft+3),double(plotRight-3));
         const double edgeY=responseY(cutoffFrequency/nominal);
         const double touchX=std::clamp(plotLeft+w*double(voiceCutoff),double(plotLeft+4),double(plotRight-4));
         const double touchY=plotBottom-h*double(voiceRes);

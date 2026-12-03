@@ -48,11 +48,31 @@ public:
         image(r, thorn::plotTitle, index, x, y);
     }
 
-    struct DrawFlags { bool header = false, score = false, crest = false, face = false, storm = false; };
+    static constexpr sixteen_screen_rect_t crestRect {186,6,thorn::crest.w,thorn::crest.h};
+    static constexpr sixteen_screen_rect_t faceRect {717,0,thorn::face.w,thorn::face.h};
+    static constexpr sixteen_screen_rect_t stormRect {stormX,footerTop,thorn::storm.w,footerHeight};
 
-    bool draw(const Raster& r,const PatternView& v,uint32_t now,bool full,bool updateHeader,bool updateScore,
-              int seed,int button,DrawFlags* flags=nullptr)
+    static sixteen_screen_rect_t railRect()
     {
+        return {int16_t(columnX(0)), thorn::scoreRow::pitch,
+                uint16_t(columnX(15)+42-columnX(0)), thorn::scoreRow::note-thorn::scoreRow::pitch};
+    }
+    static sixteen_screen_rect_t columnRect(int i)
+    {
+        return {int16_t(columnX(i)), thorn::scoreRow::step, 42, thorn::scoreRow::end-thorn::scoreRow::step};
+    }
+
+    struct DrawFlags
+    {
+        bool header = false, score = false, crest = false, face = false, storm = false;
+        int oldColumn = -1, newColumn = -1;
+    };
+
+    DrawFlags draw(const Raster& r, const PatternView& v, uint32_t now, bool full, bool updateHeader,
+                   bool updateScore, bool scoreContentChanged, int seed, int button)
+    {
+        DrawFlags flags;
+        flags.header=updateHeader;
         const uint32_t elapsed = initialized ? now-lastMs : 0;
         initialized = true;
         lastMs = now;
@@ -106,17 +126,44 @@ public:
         }
         if (updateScore)
         {
-            restore(r,0,bodyTop,780,tabTop-bodyTop);
             const int offset = first(v), count = std::clamp(int(v.steps)-offset,0,16);
-            const int focus = focusStep(v);
-            drawScore(r,v,offset,count,focus-offset);
+            const int focus = focusStep(v)-offset;
+            const int visibleFocus = focus>=0 && focus<count ? focus : -1;
+            if (scoreContentChanged || offset!=scoreOffset)
+            {
+                restore(r,0,bodyTop,780,tabTop-bodyTop);
+                drawScore(r,v,offset,count,visibleFocus);
+                flags.score=true;
+            }
+            else if (visibleFocus!=scoreColumn)
+            {
+                // The rail is continuous across columns. Redraw it in its original order so slide traces
+                // keep their overlap, and only restore the two columns whose highlight has changed.
+                // The pitch artwork starts with two transparent rows where it meets the rail.
+                for (const int i : {scoreColumn, visibleFocus})
+                    if (i>=0)
+                    {
+                        const auto rect=columnRect(i);
+                        restore(r,rect.x,rect.y,rect.width,rect.height);
+                    }
+                if (visibleFocus>=0)
+                    image(r,thorn::selected,0,columnX(visibleFocus),thorn::scoreRow::step);
+                drawPitchRail(r,v,offset,count,visibleFocus);
+                for (const int i : {scoreColumn, visibleFocus})
+                    if (i>=0)
+                        drawScoreColumn(r,v,offset,count,i,i==visibleFocus);
+                flags.oldColumn=scoreColumn;
+                flags.newColumn=visibleFocus;
+            }
+            scoreOffset=offset;
+            scoreColumn=visibleFocus;
         }
-        const bool crestChanged = full || camera!=lastCamera;
-        const bool faceChanged = full || face!=lastFace;
-        const bool stormChanged = full || storm!=lastStorm;
-        if (crestChanged) image(r,thorn::crest,camera,186,6);
-        if (faceChanged) image(r,thorn::face,face,717,0);
-        if (stormChanged)
+        flags.crest = full || camera!=lastCamera;
+        flags.face = full || face!=lastFace;
+        flags.storm = full || storm!=lastStorm;
+        if (flags.crest) image(r,thorn::crest,camera,crestRect.x,crestRect.y);
+        if (flags.face) image(r,thorn::face,face,faceRect.x,faceRect.y);
+        if (flags.storm)
         {
             r.box(stormX,footerTop,thorn::storm.w,1,bg);
             r.box(stormX,footerBottom-1,thorn::storm.w,1,bg);
@@ -124,9 +171,7 @@ public:
             r.tile(controls::stormRim,0,stormX,footerTop);
         }
         lastCamera=camera; lastFace=face; lastStorm=storm;
-        if (flags != nullptr)
-            *flags = { updateHeader, updateScore, crestChanged, faceChanged, stormChanged };
-        return updateHeader || updateScore || crestChanged || faceChanged || stormChanged;
+        return flags;
     }
 
 private:
@@ -134,6 +179,7 @@ private:
     uint64_t cameraMs = 0;
     bool initialized = false;
     int lastCamera=-1, lastFace=-1, lastStorm=-1;
+    int scoreOffset=-1, scoreColumn=-1;
 
     static void drawActions(const Raster& r,int mode,int focus,int steps)
     {
@@ -232,23 +278,27 @@ private:
         r.tile(controls::slideMark,state+bool(v.slides&stepBit),x+6,row::slide+3);
     }
 
-    static void drawScore(const Raster& r,const PatternView& v,int offset,int count,int col)
+    static void drawScoreColumn(const Raster& r, const PatternView& v, int offset, int count, int i, bool active)
     {
         namespace row=thorn::scoreRow;
-        if (col>=0 && col<count) image(r,thorn::selected,0,columnX(col),row::step);
-        r.tile(controls::lane,0,5,102);
-        drawPitchRail(r,v,offset,count,col);
-        for (int i=0; i<16; ++i)
+        const int index=offset+i, x=columnX(i);
+        r.tile(controls::noteKey,active ? 1 : 0,x,row::note);
+        drawSwitches(r,x,i<count ? (1u<<index) : 0u,v,active);
+        if (i<count)
         {
-            const int index=offset+i, x=columnX(i);
-            const bool active=i==col && i<count;
             // The original numbered cap and its downbeat slash come from the restored plate.
-            r.tile(controls::noteKey,active ? 1 : 0,x,row::note);
-            drawSwitches(r,x,i<count ? (1u<<index) : 0u,v,active);
-            if (i>=count) continue;
             r.tile(controls::stepNumber,index,x,row::step);
             pitchLabel(r,v.pitch[index],x,(row::note+row::gate-thorn::pitch.h)/2);
         }
+    }
+
+    static void drawScore(const Raster& r,const PatternView& v,int offset,int count,int col)
+    {
+        if (col>=0) image(r,thorn::selected,0,columnX(col),thorn::scoreRow::step);
+        r.tile(controls::lane,0,5,102);
+        drawPitchRail(r,v,offset,count,col);
+        for (int i=0; i<16; ++i)
+            drawScoreColumn(r,v,offset,count,i,i==col);
     }
 
     // Each scanline is packet encoded. A group may share a palette across its frames.

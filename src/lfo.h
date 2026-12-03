@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace tbmpc
 {
@@ -82,6 +83,16 @@ public:
             cycles = next;
         }
     }
+
+#ifdef TBMPC_SP16
+    bool samePhase (const SineLfo& other) const
+    {
+        // Equal knob rates are insufficient after only one oscillator has changed rate.
+        return std::memcmp (&phase, &other.phase, sizeof (phase)) == 0
+            && std::memcmp (&beat, &other.beat, sizeof (beat)) == 0
+            && std::memcmp (&cycles, &other.cycles, sizeof (cycles)) == 0;
+    }
+#endif
 
     float valueAt (double at) const
     {

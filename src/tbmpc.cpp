@@ -853,6 +853,12 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
             process->out_events->try_push (process->out_events, &back.header);
         }
     }
+#ifdef TBMPC_SP16
+    // SP-16 hosts can sleep a CONTINUE plug-in after a silent rest, even under host Play.
+    // Renew the request while either clock is driving the sequencer.
+    if (p.engine.running() && p.host != nullptr && p.host->request_process != nullptr)
+        p.host->request_process(p.host);
+#endif
     // The screen: the pattern, where it is, the seed; a paint when that changed or a step is still lighting.
     bool publishPattern = p.hostScreen != nullptr;
 #ifdef TBMPC_SP16
@@ -862,14 +868,26 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     {
         const Tb3po& seq = p.engine.sequencer();
         const bool scoreChanged = seq.revision()!=p.shownRevision || seq.stepCount()!=p.shownPattern.steps;
-        auto v = scoreChanged ? scoreOf(seq) : p.shownPattern;
-        p.shownRevision = seq.revision();
-        v.current = seq.currentStep();
-        v.running = p.engine.running() ? 1 : 0;
-        if (! (v == p.shownPattern))
+        const int current = seq.currentStep();
+        const int running = p.engine.running() ? 1 : 0;
+        bool viewChanged = current != p.shownPattern.current || running != p.shownPattern.running;
+        if (scoreChanged)
         {
-            p.shownPattern = v;
-            p.patternState.write (v);
+            auto score = scoreOf(seq);
+            p.shownRevision = seq.revision();
+            score.current = current;
+            score.running = running;
+            viewChanged = !(score == p.shownPattern);
+            p.shownPattern = score;
+        }
+        else if (viewChanged)
+        {
+            p.shownPattern.current = current;
+            p.shownPattern.running = running;
+        }
+        if (viewChanged)
+        {
+            p.patternState.write (p.shownPattern);
             if (p.hostScreen != nullptr) p.hostScreen->redraw (p.host, 0);
 #ifdef TBMPC_SP16
             if (p.panelOpen.load(std::memory_order_relaxed)) askRedraw16 (p);
@@ -885,7 +903,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         }
 #ifdef TBMPC_SP16
         // With a matching seed but a new density or scale size, the engine regenerates on the next clock.
-        if (p.publishedRecall.load(std::memory_order_relaxed)!=recallSerial && (v.running || !seq.patternWaiting()))
+        if (p.publishedRecall.load(std::memory_order_relaxed)!=recallSerial && (running || !seq.patternWaiting()))
             p.publishedRecall.store(recallSerial,std::memory_order_release);
 #endif
     }
@@ -1112,7 +1130,7 @@ void suggestPanelPage (Plugin& p, int prevBank)
 void panelCloseCommon (Plugin& p)
 {
     p.panelOpen.store(false, std::memory_order_release);
-    p.panel.release();
+    p.panel.close();
     p.previewRequested.store(false, std::memory_order_release);
     p.touchedStep.store(-1, std::memory_order_release);
     if (p.openGestureCount > 0)
@@ -1169,7 +1187,7 @@ bool panelRender(const void* plugin, const sixteen_screen_surface_v1_t* s, bool 
         return false;
     auto& p = panelPlugin(plugin);
     const bool preview=p.previewRequested.load(std::memory_order_acquire);
-    p.panel.dirty |= preview!=p.panel.localPlay;
+    p.panel.previewDirty |= preview!=p.panel.localPlay;
     p.panel.localPlay=preview;
     return p.panel.render(*s, full, panelPattern(p), p.values);
 }
@@ -1287,7 +1305,7 @@ bool dragStep(Plugin& p,int x,int y,bool down)
     const int previous=panel.finger;
     panel.finger=step;
     panel.thorn.selected=step;
-    panel.dirty |= previous!=step;
+    panel.selectionDirty |= previous!=step;
     if (lane==sp16::StepLane::number)
     {
         if (down || previous!=step)
@@ -1376,7 +1394,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     {
         const bool held=panel.gesture!=Panel::Gesture::none;
         panel.release();
-        panel.dirty |= held;
+        panel.selectionDirty |= held;
         return finalize(held);
     }
     if (phase==SIXTEEN_TOUCH_MOVE)
@@ -1405,7 +1423,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     if (panel.bank==sp16::patternPage && x>=528 && x<620 && y>=6 && y<96 && panel.shown.steps>16 && !panel.shown.running)
     {
         panel.thorn.selected=panel.thorn.selected>=16?0:16;
-        panel.dirty=true;
+        panel.selectionDirty=true;
         return finalize(true);
     }
     if (sp16::transportButton.contains(x,y))
@@ -1539,7 +1557,7 @@ uint32_t panelV2Render (const void* plugin, const sixteen_screen_surface_t* s, b
     auto& p = panelPlugin(plugin);
     clearRedraw16(p);
     const bool preview = p.previewRequested.load(std::memory_order_acquire);
-    p.panel.dirty |= preview != p.panel.localPlay;
+    p.panel.previewDirty |= preview != p.panel.localPlay;
     p.panel.localPlay = preview;
     return p.panel.renderV2(s->pixels, s->width, s->height, s->stride, s->now_ms, full, panelPattern(p), p.values, dirty, maxDirty);
 }
