@@ -2,6 +2,7 @@
 // and a frame of the footer storm are decoded once and kept without clobbering each other.
 #include "header_plate.h"
 #include "footer_storm.h"
+#include "../../src/pulse_keys.h"
 
 #include <cstdio>
 #include <vector>
@@ -91,6 +92,31 @@ int main()
     {
         std::fprintf(stderr, "FAIL: clearStormCache did not release storm frames\n");
         return 1;
+    }
+    // The moving strip keeps the same enamel and swept edges as an unlit control.
+    for (int scale : {1, 2})
+    {
+        const int w = 160 * scale, h = 40 * scale, inset = slink::keys::windowInset * scale;
+        constexpr uint32_t well = 0xff080812u;
+        std::vector<uint32_t> button(w * h, well), film(w * h, well);
+        Canvas target;
+        target.begin(button.data(), w, h, scale);
+        slink::keys::key(0, 0, w, h, scale, slink::keys::Face::control,
+            [&](int x,int y,int width,int height,uint32_t ink) { target.fillPhys(x,y,x+width,y+height,ink); });
+        target.begin(film.data(), w, h, scale);
+        FooterStorm animated;
+        for (int ms : {0, 100, 200})
+        {
+            if (animated.paint(target, {0,0,160,40}, ms, true, ms == 0).empty()) return 1;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    if ((x < inset || x >= w-inset || y < inset || y >= h-inset) &&
+                        film[y*w+x] != button[y*w+x])
+                    {
+                        std::fprintf(stderr, "FAIL: lightning crossed its button frame at %d,%d (%dx)\n", x, y, scale);
+                        return 1;
+                    }
+        }
     }
     clearPlateCaches();
     clearStormCache();

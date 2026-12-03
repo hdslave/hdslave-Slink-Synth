@@ -266,6 +266,7 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
     int cameraFrame = 0, smileyPosition = 0;
     if (!p_->panel->renderArt(p_->inner, surface, refreshHeader, selected_, int(readings_[id::seed].value), button, cameraFrame, smileyPosition) && !full)
         return {};
+    c_.setClip(layout_.mast);
     Rect damage;
     const auto changed = [&](Rect src) {
         bool touched = full;
@@ -365,7 +366,8 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
         drawKey(c_,regenKey,Face::control);
         controlText(c_,regenKey,"Regen",font::normal,light,std::min(1.4f,regenKey.h/24.f),1);
     }
-    return damage;
+    c_.resetClip();
+    return damage.intersect(layout_.mast);
 }
 
 void PanelUI::paintRibbon()
@@ -476,7 +478,8 @@ void PanelUI::paintScore()
     {
         const Rect col = l.column(i, count), ruler = l.lane(0);
         const bool live = i < n, selected = live && i == active;
-        const int left = col.x + (i && i % 4 == 0 ? 3 : 1), w = col.x + col.w - left - 1, mid = left + w / 2;
+        const int left = col.x + (i && i % 4 == 0 ? 3 : 1);
+        const int w = col.x + col.w - left - int(i + 1 < count), mid = left + w / 2;
         const Face face = !live ? Face::dormant : selected ? Face::lit : Face::step;
         drawKey(c_, {left, ruler.y, w, ruler.h - 1}, face);
         if (live && i == hoverStep_)
@@ -586,12 +589,13 @@ void PanelUI::paintSection(size_t index)
                     active ? light : 0xffd7d4e6, hh < 22 ? .84f : .97f);
     }
     for (int j = 0; j < section.targets(); ++j)
-        paintSlot(section.slots[j], section.ink);
+        paintSlot(section.slots[j], index);
 }
 
-void PanelUI::paintSlot(int slot, uint32_t ink)
+void PanelUI::paintSlot(int slot, size_t bank)
 {
     const Rect r = layout_.slots[slot];
+    const uint32_t ink = sections[bank].ink;
     if (slot == int(id::pitchLfoShape) || slot == int(id::cutoffLfoShape))
     {
         paintShapes(slot);
@@ -601,7 +605,9 @@ void PanelUI::paintSlot(int slot, uint32_t ink)
     const bool hot = enabled &&
         (slot == hover_ || (slot < int(id::count) && paramIndex_[slot] == dragParam_) || slot == dragPlot_);
     c_.fill(r, ground);
-    const Rect key{r.x + 1, r.y + 1, r.w - 2, r.h - 2};
+    const Rect group = layout_.groups[bank];
+    const int leftGap = int(r.x > group.x), rightGap = int(r.x + r.w < group.x + group.w);
+    const Rect key{r.x + leftGap, r.y + 1, r.w - leftGap - rightGap, r.h - 2};
     drawKey(c_, key, !enabled ? Face::dormant : hot ? Face::lit : Face::control);
     if (slot >= filterPlot)
     {

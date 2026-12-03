@@ -70,17 +70,21 @@ struct ConsoleLayout
     Rect caption, score, grid, footer, keyScale, storm, legend;
     int headerHeight = 0, gutter = 0;
 
+    // The baked header includes blank pixels outside the seed plate and Regen key.
+    static constexpr int headerLeft = 6, headerRight = 773;
+
     // Keep the seed and transport panels at the hardware aspect ratio. The camera bay takes
     // the extra width in a wide, shallow host window. Pointer targets use the very same map.
     Rect headRect(Rect source) const
     {
-        constexpr int left = 182, right = 522, nativeWidth = 780;
+        constexpr int left = 182, right = 522;
         const auto scale = [&](int v) { return (v * mast.h + 50) / 100; };
         const auto x = [&](int v) {
-            if (v <= left) return scale(v);
-            if (v >= right) return mast.w - scale(nativeWidth - v);
-            const int span = mast.w - scale(left) - scale(nativeWidth - right);
-            return scale(left) + (span * (v - left) + (right - left) / 2) / (right - left);
+            if (v <= left) return scale(v) - scale(headerLeft);
+            if (v >= right) return mast.w - (scale(headerRight) - scale(v));
+            const int x0 = scale(left) - scale(headerLeft);
+            const int x1 = mast.w - (scale(headerRight) - scale(right));
+            return x0 + ((x1 - x0) * (v - left) + (right - left) / 2) / (right - left);
         };
         return {mast.x + x(source.x), mast.y + scale(source.y), x(source.x + source.w) - x(source.x),
                 scale(source.y + source.h) - scale(source.y)};
@@ -109,7 +113,9 @@ struct ConsoleLayout
         tool(Item::Motion, 92);
 
         const int y = margin + toolHeight + 1;
-        mast = {0, y, width, std::min((width * 100 + 390) / 780, std::clamp(height * 23 / 100, 118, 280))};
+        constexpr int headerWidth = headerRight - headerLeft;
+        mast = {margin, y, usable, std::min((usable * 100 + headerWidth / 2) / headerWidth,
+                                           std::clamp(height * 23 / 100, 118, 280))};
         logo = headRect({9, 11, 166, 29});
         crest = headRect({185, 5, 334, 92});
         face = headRect({717, 0, 61, 58});
@@ -117,7 +123,7 @@ struct ConsoleLayout
         play = headRect({622, 55, 81, 29});
         slots[id::seedBack] = headRect({7, 50, 64, 46});
         slots[id::seed] = headRect({71, 50, 107, 46});
-        slots[id::regen] = headRect({716, 0, 63, 96});
+        slots[id::regen] = headRect({716, 0, 63, 96}).intersect(mast);
 
         const int captionH = std::clamp(height / 23, 24, 42);
         caption = {margin, y + mast.h, usable, captionH};
@@ -157,7 +163,7 @@ struct ConsoleLayout
                 slots[id::pitchLfoShape] = {bar.x + 1, bar.y, stripWidth, headerHeight};
                 slots[id::cutoffLfoShape] = {bar.x + bar.w - stripWidth - 1, bar.y, stripWidth, headerHeight};
             }
-            arrangeControls(sections[i], {gx + 2, top, gx1 - gx - 4, gy1 - top - 2});
+            arrangeControls(sections[i], {gx, top, gx1 - gx, gy1 - top - 2});
         }
     }
 
@@ -223,7 +229,7 @@ struct ConsoleLayout
     Rect heading(size_t bank) const
     {
         const Rect group = groups[bank];
-        return {group.x + 1, group.y, group.w - 2, headerHeight - 1};
+        return {group.x, group.y, group.w, headerHeight - 1};
     }
     int groupAt(int x, int y) const
     {

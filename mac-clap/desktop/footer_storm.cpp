@@ -73,7 +73,8 @@ void clearStormCache()
 Rect FooterStorm::paint(Canvas& canvas, Rect bounds, uint64_t now, bool motion, bool full)
 {
     static const Film film;
-    if (!film.count || bounds.empty()) return {};
+    const Rect opening = bounds.inset(slink::keys::windowInset);
+    if (!film.count || opening.empty()) return {};
     if (haveTick_ && motion && now >= lastTick_) elapsed_ += now - lastTick_;
     lastTick_ = now;
     haveTick_ = true;
@@ -114,14 +115,14 @@ Rect FooterStorm::paint(Canvas& canvas, Rect bounds, uint64_t now, bool motion, 
     // Anchor the print beside the key. Resizing reveals more of its continuous
     // horizon, with both axes always sampled at the scale set by strip height.
     Canvas strip = canvas;
-    strip.setClip(bounds);
+    strip.setClip(opening);
     strip.clip = strip.clip.intersect(canvas.clip);
-    const int period = std::max(1, (film.width * bounds.h + film.height / 2) / film.height);
-    for (int x = bounds.x; x < bounds.x + bounds.w; x += period)
-        strip.blitSharp(pixels_.data(), film.width, film.height, {x, bounds.y, period, bounds.h});
-    slink::keys::key(bounds.x * strip.s, bounds.y * strip.s, bounds.w * strip.s, bounds.h * strip.s,
-        strip.s, slink::keys::Face::window, [&](int x, int y, int w, int h, uint32_t ink) {
-            strip.fillPhys(x, y, x + w, y + h, ink);
+    const int period = std::max(1, (film.width * opening.h + film.height / 2) / film.height);
+    for (int x = opening.x; x < opening.x + opening.w; x += period)
+        strip.blitSharp(pixels_.data(), film.width, film.height, {x, opening.y, period, opening.h});
+    slink::keys::key(bounds.x * canvas.s, bounds.y * canvas.s, bounds.w * canvas.s, bounds.h * canvas.s,
+        canvas.s, slink::keys::Face::window, [&](int x, int y, int w, int h, uint32_t ink) {
+            canvas.fillPhys(x, y, x + w, y + h, ink);
         });
     return bounds;
 }

@@ -8,6 +8,7 @@ namespace slink::keys
 {
 using Color = uint32_t;
 enum class Face { control, lit, dormant, step, bit, litBit, note, noteFocus, window };
+inline constexpr int windowInset = 5;
 
 inline Color shade(Color a, Color b, int amount)
 {
@@ -56,10 +57,17 @@ void key(int x, int y, int w, int h, int scale, Face face, Fill fill)
         else
         {
             fill(x + left, y + j, scale, 1, rim);
-            if (face != Face::window)
+            const Color enamel = note ? 0xff000000 : shade(top, foot, std::min(256, t * 3 / 2));
+            const int inset = windowInset * scale;
+            if (face != Face::window || j < inset || fromFoot < inset)
             {
-                const Color enamel = note ? 0xff000000 : shade(top, foot, std::min(256, t * 3 / 2));
                 fill(x + left + scale, y + j, right - left - 2 * scale, 1, enamel);
+            }
+            else
+            {
+                // Leave the moving picture visible inside the swept enamel shoulders.
+                fill(x + left + scale, y + j, inset - scale, 1, enamel);
+                fill(x + right - inset, y + j, inset - scale, 1, enamel);
             }
             fill(x + right - scale, y + j, scale, 1, shade(rim, foot, 90));
         }

@@ -465,7 +465,7 @@ Rect PanelUI::update(uint64_t now)
             }
             if (repaint)
             {
-                paintSlot(slot, group.ink);
+                paintSlot(slot, i);
                 damage = damage.unite(layout_.slots[slot]);
             }
         }

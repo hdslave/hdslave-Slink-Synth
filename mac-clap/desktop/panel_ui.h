@@ -118,7 +118,7 @@ class PanelUI
     void paintFooter();
     void paintScore();
     void paintSection(size_t group);
-    void paintSlot(int slot, uint32_t ink);
+    void paintSlot(int slot, size_t bank);
     void paintPlot(int slot, uint32_t ink);
     void paintShapes(int param);
     void movePlot(float x, float y);

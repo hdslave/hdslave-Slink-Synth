@@ -415,6 +415,23 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         int pw=0,ph=0;
         const auto* resized=ui.ui_render(plug,size.first,size.second,1,&pw,&ph);
         if (!check(resized && pw==size.first && ph==size.second,"the faceplate renders at each tested aspect ratio")) return false;
+        const int left=layout.toolbar.x, right=pw-left-1;
+        const auto aligned=[&](int x,int y,int outside) {
+            return resized[y*pw+x] != 0xff080812u && resized[y*pw+outside] == 0xff080812u;
+        };
+        const auto regenKey=layout.headRect({720,63,53,26});
+        const int keyY=regenKey.y+regenKey.h/2;
+        if (!check(aligned(left,keyY,left-1) && aligned(right,keyY,right+1),
+                   "the seed plate and Regen key meet the toolbar margins")) return false;
+        for (int row : {0,3})
+        {
+            const int headingY=layout.heading(row).y+layout.headerHeight/2;
+            const Rect outerControl=layout.slots[sections[row+2].slots[0]];
+            const int controlY=outerControl.y+outerControl.h/2;
+            if (!check(aligned(left,headingY,left-1) && aligned(right,headingY,right+1) &&
+                       aligned(left,controlY,left-1) && aligned(right,controlY,right+1),
+                       "the control banks and their headings share both outer edges")) return false;
+        }
         for (int slot : {filterPlot, pitchPlot, cutoffPlot, performFilterPlot, envelopePlot})
         {
             const Rect pad=layout.plotArea(slot);
@@ -425,8 +442,9 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
                    layout.storm.x+layout.storm.w==layout.footer.x+layout.footer.w &&
                    layout.storm.intersect(layout.keyScale).empty(),"one storm fills the footer beside the editable key")) return false;
         const Rect regen=layout.slots[id::regen];
-        if (!check(regen.contains(layout.face.x,layout.face.y) &&
-                   regen.contains(layout.face.x+layout.face.w-1,layout.face.y+layout.face.h-1) &&
+        const Rect visibleFace=layout.face.intersect(layout.mast);
+        if (!check(regen.contains(visibleFace.x,visibleFace.y) &&
+                   regen.contains(visibleFace.x+visibleFace.w-1,visibleFace.y+visibleFace.h-1) &&
                    layout.mast.contains(layout.play.x,layout.play.y) &&
                    layout.mast.contains(layout.play.x+layout.play.w-1,layout.play.y+layout.play.h-1) &&
                    layout.counter.x>layout.crest.x+layout.crest.w && layout.face.x>layout.play.x+layout.play.w,
