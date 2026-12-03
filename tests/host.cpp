@@ -115,10 +115,11 @@ struct Events
         a.param = { { sizeof (clap_event_param_value), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 }, id, nullptr, -1, -1, -1, -1, value };
         list.push_back (a);
     }
-    void note (uint32_t time, uint16_t type, int16_t key, double velocity)
+    void note (uint32_t time, uint16_t type, int16_t key, double velocity, int32_t id = -1,
+               int16_t channel = 0, int16_t port = 0)
     {
         Any a {};
-        a.note = { { sizeof (clap_event_note), time, CLAP_CORE_EVENT_SPACE_ID, type, 0 }, -1, 0, 0, key, velocity };
+        a.note = { { sizeof (clap_event_note), time, CLAP_CORE_EVENT_SPACE_ID, type, 0 }, id, port, channel, key, velocity };
         list.push_back (a);
     }
     void sort() { std::stable_sort (list.begin(), list.end(), [] (const Any& a, const Any& b) { return a.header.time < b.header.time; }); }
@@ -132,11 +133,13 @@ struct OutEvents
     std::vector<uint32_t> times; // each value's frame in its block
     std::vector<uint32_t> flags; // and its event flags
     std::vector<StreamEvent> stream;
+    clap_id rejectedParam = CLAP_INVALID_ID;
     clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* h) {
         auto* self = static_cast<OutEvents*> (o->ctx);
         if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (h);
+            if (v->param_id == self->rejectedParam) return false;
             self->values.push_back ({ v->param_id, v->value });
             self->times.push_back (h->time);
             self->flags.push_back (h->flags);
@@ -2345,10 +2348,22 @@ void testAccentDecayAcrossSlides()
 // bank rule): every key is a step pad, its slot's step an octave a bank (-2 .. +3), and no key transposes.
 using Patch = std::vector<std::pair<std::string, double>>;
 // A note, a choke, or a MIDI message (type CLAP_EVENT_MIDI, key = status << 16 | data1 << 8 | data2), at a frame.
-struct Hit { uint64_t frame; uint16_t type; int key; double velocity; };
+struct Hit
+{
+    uint64_t frame;
+    uint16_t type;
+    int key;
+    double velocity;
+    int32_t id = -1;
+    int16_t channel = 0, port = 0;
+};
 Hit noteOnAt (uint64_t frame, int key, double velocity = 0.6) { return { frame, CLAP_EVENT_NOTE_ON, key, velocity }; }
 Hit noteOffAt (uint64_t frame, int key) { return { frame, CLAP_EVENT_NOTE_OFF, key, 0.0 }; }
-Hit chokeAt (uint64_t frame, int key) { return { frame, CLAP_EVENT_NOTE_CHOKE, key, 0.0 }; }
+Hit chokeAt (uint64_t frame, int key)
+{
+    const int16_t scope = key < 0 ? -1 : 0;
+    return { frame, CLAP_EVENT_NOTE_CHOKE, key, 0.0, -1, scope, scope };
+}
 Hit midiAt (uint64_t frame, int status, int data1, int data2) { return { frame, CLAP_EVENT_MIDI, (status << 16) | (data1 << 8) | data2, 0.0 }; }
 Transport stoppedTransport (uint64_t) { return { false, 120.0, 0.0 }; }
 
@@ -2368,12 +2383,72 @@ std::vector<float> playHits (const Patch& patch, const std::vector<Hit>& hits, u
                 if (h.type == CLAP_EVENT_MIDI)
                     e.midiMessage (t, (uint8_t) (h.key >> 16), (uint8_t) (h.key >> 8), (uint8_t) h.key);
                 else
-                    e.note (t, h.type, (int16_t) h.key, h.velocity);
+                    e.note (t, h.type, (int16_t) h.key, h.velocity, h.id, h.channel, h.port);
             }
     }, out);
     CHECK (l == r);
     return l;
 }
+
+void testNoteAddresses()
+{
+    auto peak = [] (const std::vector<float>& samples, size_t from, size_t to) {
+        float maximum = 0.0f;
+        for (size_t i = from; i < to; ++i)
+            maximum = std::max (maximum, std::fabs (samples[i]));
+        return maximum;
+    };
+    const Patch notes { { "Mode", 1.0 }, { "Cutoff", 1.0 } };
+    const Hit older { 0, CLAP_EVENT_NOTE_ON, 60, 0.6, 10, 2 };
+    const Hit newer { 512, CLAP_EVENT_NOTE_ON, 60, 0.6, 11, 2 };
+    const Hit wrongChannel { 1024, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 11, 3 };
+    const Hit wrongPort { 1152, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 11, 2, 1 };
+    const auto bothHeld = playHits (notes, { older, newer }, 16000);
+    CHECK (bothHeld == playHits (notes, { older, newer, wrongChannel, wrongPort }, 16000));
+    for (int first : { 10, 11 })
+    {
+        const Hit off { 2048, CLAP_EVENT_NOTE_OFF, -1, 0.0, first, -1, -1 };
+        const Hit cut { 8192, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 21 - first, 2 };
+        const auto played = playHits (notes, { older, newer, off, cut }, 16000);
+        CHECK (peak (played, 4096, 8192) > 0.01f);
+        CHECK (peak (played, 14000, 16000) < 1e-4f);
+    }
+    // Raw MIDI and CLAP address the same voice. Only an off or choke on its channel releases it.
+    const Hit midiOn = midiAt (0, 0x92, 60, 100);
+    const Hit otherOff = midiAt (2048, 0x83, 60, 0);
+    const Hit ownOff = midiAt (8192, 0x82, 60, 0);
+    CHECK (playHits (notes, { midiOn, otherOff }, 16000) == playHits (notes, { midiOn }, 16000));
+    CHECK (peak (playHits (notes, { midiOn, ownOff }, 16000), 14000, 16000) < 1e-4f);
+    const Hit ownChoke { 8192, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, -1, 2 };
+    CHECK (peak (playHits (notes, { midiOn, ownChoke }, 16000), 14000, 16000) < 1e-4f);
+
+    // A channel-mode release cancels held notes and their minimum gates on that channel.
+    const Hit onOther = midiAt (1024, 0x93, 67, 95);
+    const Hit offOther = midiAt (6144, 0x83, 67, 0);
+    const Hit shortOff = midiAt (1024, 0x83, 67, 0);
+    for (const int cc : { 120, 123 })
+    {
+        CHECK (playHits (notes, { midiOn, midiAt (2048, 0xb3, cc, 0) }, 16000)
+               == playHits (notes, { midiOn }, 16000));
+        CHECK (playHits (notes, { midiOn, onOther, midiAt (6144, 0xb3, cc, 0), ownOff }, 16000)
+               == playHits (notes, { midiOn, onOther, offOther, ownOff }, 16000));
+        CHECK (playHits (notes, { midiOn, onOther, shortOff, midiAt (1088, 0xb4, cc, 0), ownOff }, 16000)
+               == playHits (notes, { midiOn, onOther, shortOff, ownOff }, 16000));
+        CHECK (playHits (notes, { midiOn, onOther, shortOff, midiAt (1088, 0xb3, cc, 0), ownOff }, 16000)
+               == playHits (notes, { midiOn, onOther, midiAt (1088, 0x83, 67, 0), ownOff }, 16000));
+    }
+
+    // A one-shot step can also have a per-note choke while its gate is still open.
+    const Patch sequence { { "Mode", 0.0 }, { "Gate", 1.0 }, { "Cutoff", 1.0 } };
+    const Hit wrongPad { 256, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 10, 3 };
+    const Hit ownPad { 256, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 10, 2 };
+    const auto pad = playHits (sequence, { older }, 4096);
+    CHECK (pad == playHits (sequence, { older, wrongPad }, 4096));
+    CHECK (pad != playHits (sequence, { older, ownPad }, 4096));
+    const Hit zero { 0, CLAP_EVENT_NOTE_ON, 60, 0.0, 10, 2 };
+    CHECK (peak (playHits (notes, { zero }, 4096), 0, 4096) > 0.01f);
+}
+
 
 // The sequencer as the plug-in holds it after these settings and a Regen (its pattern made from the seed).
 tbmpc::Tb3po sequencerOf (uint16_t seed, int density, int scale, int root, int octave, int steps, int transpose = 0)
@@ -3046,6 +3121,64 @@ void testTempoLimits()
         const auto endless = playHits (p, {}, 48000, told (inf, 120.0)), endlessAt1000 = playHits (p, {}, 48000, told (1000.0, 120.0));
         CHECK (fast == fastAt1000 && endless == endlessAt1000);
         CHECK (bounded (fast) && bounded (endless) && peak (fast, 0, 48000) > 0.01f && peak (endless, 0, 48000) > 0.01f);
+    }
+}
+
+// A generated seed is a display update. Keep it until the host accepts it, unless a
+// newer preset or host edit supersedes it while its event buffer is full.
+void testSeedOutputRetry()
+{
+    enum class Retry { process, activeFlush, inactiveFlush, recall, edit };
+    for (const auto mode : {Retry::process,Retry::activeFlush,Retry::inactiveFlush,Retry::recall,Retry::edit})
+    {
+        Instance a;
+        a.setup({{"Seed Mode",0}});
+        const auto seed = a.id("Seed");
+        OutEvents out;
+        out.rejectedParam = seed;
+        std::vector<float> left,right;
+        a.render(128,128,left,right,stoppedTransport,[&](uint64_t,uint32_t,Events& e) {
+            e.param(0,a.id("Regen"),1);
+        },&out);
+        const double generated = a.value("Seed");
+        const auto isSeed = [&](const auto& v) { return v.first == seed; };
+        CHECK(std::none_of(out.values.begin(),out.values.end(),isSeed));
+        out.rejectedParam = CLAP_INVALID_ID;
+        Events edits;
+        if (mode == Retry::inactiveFlush)
+        {
+            a.plugin->stop_processing(a.plugin);
+            a.plugin->deactivate(a.plugin);
+        }
+        if (mode == Retry::recall) CHECK(a.loadPreset("root-pulse"));
+        if (mode == Retry::edit) edits.param(0,seed,12345);
+        if (mode == Retry::process)
+            a.render(128,128,left,right,stoppedTransport,{},&out);
+        else
+            a.params->flush(a.plugin,&edits.in,&out.out);
+        Events empty;
+        a.params->flush(a.plugin,&empty.in,&out.out);
+        const int count = int(std::count_if(out.values.begin(),out.values.end(),isSeed));
+        if (mode == Retry::recall || mode == Retry::edit)
+        {
+            CHECK(count == 0);
+            CHECK(a.value("Seed") == (mode == Retry::edit ? 12345 : 0x303));
+        }
+        else
+        {
+            CHECK(count == 1);
+            for (size_t i=0; i<out.values.size(); ++i)
+                if (isSeed(out.values[i]))
+                {
+                    CHECK(out.values[i].second == generated && (out.flags[i] & CLAP_EVENT_DONT_RECORD));
+                    CHECK(out.times[i] == (mode == Retry::process ? 127u : 0u));
+                }
+        }
+        if (mode == Retry::inactiveFlush)
+        {
+            CHECK(a.plugin->activate(a.plugin,a.rate,1,4096));
+            CHECK(a.plugin->start_processing(a.plugin));
+        }
     }
 }
 
@@ -4144,6 +4277,13 @@ void testSp16V2AndRemoteControls()
     CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
     CHECK(v2->render(a.plugin, &s2, false, rects, 4) == 0);
 
+    // A rejected full paint must still restore the animation sprites on the next ordinary paint.
+    const auto complete = px;
+    std::fill(px.begin(),px.end(),0u);
+    CHECK(v2->render(a.plugin,&s2,true,nullptr,0) == 0);
+    CHECK(v2->render(a.plugin,&s2,false,rects,4) == 1);
+    CHECK(px == complete);
+
     // An encoder event queued before SELECT moves still addresses its original step.
     a.setup({{"Steps",32}, {"Seed Mode",1}, {"Seed",0x4321}});
     CHECK(v2->render(a.plugin, &s2, true, rects, 4) > 0);
@@ -4346,6 +4486,283 @@ void testSp16V2AndRemoteControls()
     v2->on_close(a.plugin);
 }
 
+// A host can close an editor and defer its flush while the audio device is suspended.
+void testSp16DeferredGestures()
+{
+    for (bool recall : {false,true})
+    {
+        Instance a(44100);
+        const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+        uint16_t width=0,height=0;
+        CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+        if (!width || !height) return;
+        ui->on_open(a.plugin,width,height);
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,418,264)); // Voice tab
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,40,225));
+        for (int i=0; i<300; ++i)
+            CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_MOVE,45+(3*i)%680,136+i%88));
+        ui->on_close(a.plugin);
+        if (recall) CHECK(a.loadPreset("root-pulse"));
+
+        // Accept only a few events per call and honor the plug-in's requests to retry.
+        struct Limited {
+            OutEvents accepted;
+            int room=0;
+            clap_output_events out {this,[](const clap_output_events* out,const clap_event_header* e) {
+                auto& self = *static_cast<Limited*>(out->ctx);
+                if (self.room == 0) return false;
+                --self.room;
+                return self.accepted.out.try_push(&self.accepted.out,e);
+            }};
+        } output;
+        Events empty;
+        for (int pass=0; pass<100; ++pass)
+        {
+            const int priorFlush = flushes;
+            output.room = recall ? 1000 : pass==0 ? 0 : 7;
+            a.params->flush(a.plugin,&empty.in,&output.out);
+            a.plugin->on_main_thread(a.plugin);
+            if (flushes == priorFlush) break;
+        }
+        for (const char* name : {"Cutoff","Resonance"})
+        {
+            const auto id = a.id(name);
+            int begin=0,end=0,values=0;
+            double last=-1;
+            for (const auto& ev : output.accepted.stream)
+            {
+                if (ev.id != id) continue;
+                if (ev.type == CLAP_EVENT_PARAM_GESTURE_BEGIN) { CHECK(begin == end); ++begin; }
+                if (ev.type == CLAP_EVENT_PARAM_GESTURE_END) { CHECK(begin == end+1); ++end; }
+                if (ev.type == CLAP_EVENT_PARAM_VALUE) { CHECK(begin == end+1); ++values; last=ev.value; }
+            }
+            CHECK(begin == 1 && end == 1);
+            if (recall) CHECK(values == 0); // The preset rescan already gave the host its new values.
+            else CHECK(values > 0 && last == a.value(name));
+        }
+    }
+}
+
+// Remote step values and note text must work without a plug-in editor. Query a freshly
+// loaded preset before processing, then change the seed with the panel closed.
+void testSp16ClosedStepControls()
+{
+    Instance a(44100);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width=0,height=0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    std::vector<uint32_t> pixels(size_t(width)*height);
+    sixteen_screen_surface_t s{};
+    s.struct_size=sizeof(s); s.version=SIXTEEN_SCREEN_VERSION;
+    s.width=width; s.height=height; s.stride=width; s.pixels=pixels.data();
+    sixteen_screen_rect_t rects[4]{};
+    constexpr clap_id pitch=0x1600;
+    auto readings = [&] {
+        std::vector<std::string> rows;
+        for (int step=0;step<16;++step)
+        {
+            const auto id=pitch+4*step;
+            char note[32]{};
+            double offset=0,gate=0,parsed=0;
+            CHECK(a.params->get_value(a.plugin,id,&offset));
+            CHECK(a.params->value_to_text(a.plugin,id,offset,note,sizeof(note)));
+            CHECK(a.params->text_to_value(a.plugin,id,note,&parsed) && parsed==offset);
+            CHECK(a.params->get_value(a.plugin,id+1,&gate));
+            rows.push_back(std::string(note)+(gate ? " on" : " off"));
+        }
+        return rows;
+    };
+    auto block = [&] { std::vector<float> l,r; a.render(64,64,l,r,stoppedTransport); };
+    CHECK(a.loadPreset("acid-line"));
+    const auto recalled=readings();
+    CHECK(readings()==recalled);
+    block();
+    CHECK(readings()==recalled);
+    a.setup({{"Seed Mode",1},{"Seed",12345},{"Density",3},{"Steps",16}});
+    const auto closed=readings();
+    ui->on_open(a.plugin,width,height);
+    block();
+    ui->render(a.plugin,&s,true,rects,4);
+    CHECK(readings()==closed);
+    ui->on_close(a.plugin);
+
+    // The host stops callbacks directly after Play and sends a seed and encoder turn in one flush.
+    std::vector<float> left,right;
+    a.render(128,64,left,right,[](uint64_t at) {return playingFrom(0,120,44100,at);});
+    a.plugin->stop_processing(a.plugin);
+    Events event;
+    OutEvents out;
+    a.set(event,"Seed",23987);
+    event.param(0,pitch,7);
+    a.params->flush(a.plugin,&event.in,&out.out);
+    a.plugin->on_main_thread(a.plugin);
+    double offset=0;
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset==7);
+    CHECK(a.plugin->start_processing(a.plugin));
+    block();
+    const auto edited=readings();
+    CHECK(edited!=closed);
+    ui->on_open(a.plugin,width,height);
+    ui->render(a.plugin,&s,true,rects,4);
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset==7);
+    CHECK(readings()==edited);
+    ui->on_close(a.plugin);
+
+    // A musical transpose is live engine state. Closing the audio device or flushing a knob
+    // while inactive must keep the same note until the host changes the pattern.
+    a.render(64,64,left,right,stoppedTransport,[](uint64_t,uint32_t,Events& e){
+        e.note(0,CLAP_EVENT_NOTE_ON,36,.8);
+    });
+    const auto transposed=readings();
+    CHECK(transposed!=edited);
+    a.plugin->stop_processing(a.plugin);
+    a.plugin->deactivate(a.plugin);
+    CHECK(readings()==transposed);
+    Events volume;
+    a.set(volume,"Volume",.6);
+    a.params->flush(a.plugin,&volume.in,&out.out);
+    CHECK(readings()==transposed);
+    CHECK(a.plugin->activate(a.plugin,44100,1,4096));
+    CHECK(a.plugin->start_processing(a.plugin));
+    block();
+    CHECK(readings()==transposed);
+
+    // Change seed and pitch between two running clocks. The edit must reach the incoming pattern.
+    a.render(128,128,left,right,[](uint64_t at) { return playingFrom(0,120,44100,at); });
+    Events incoming;
+    a.set(incoming,"Seed",31425);
+    incoming.param(0,pitch,-3);
+    a.params->flush(a.plugin,&incoming.in,&out.out);
+    a.plugin->on_main_thread(a.plugin);
+    a.render(16000,128,left,right,[](uint64_t at) { return playingFrom(0,120,44100,128+at); });
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset==-3);
+}
+
+// A delayed encoder callback belongs to the preset in which the turn happened,
+// even if the host has since recalled the same preset and seed repeatedly.
+void testSp16StepEditRecall()
+{
+    Instance a(44100);
+    constexpr clap_id pitch = 0x1600;
+    CHECK(a.loadPreset("default"));
+    a.setup({});
+    auto turn = [&](int value) {
+        Events events;
+        OutEvents out;
+        events.param(0,pitch,value);
+        a.params->flush(a.plugin,&events.in,&out.out);
+    };
+    double offset = 0;
+    for (const int value : {-127,0,127})
+    {
+        turn(value);
+        a.plugin->on_main_thread(a.plugin);
+        CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset == value);
+    }
+    turn(7);
+    for (int i=0;i<128;++i)
+        CHECK(a.loadPreset("default"));
+    a.plugin->on_main_thread(a.plugin);
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset == 0);
+}
+
+// Controls requested before a recall belong to the old pattern. A fresh press in the new one still works.
+void testSp16RecallActions()
+{
+    for (bool afterRecall : {false,true})
+    {
+        Instance a(44100);
+        const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+        uint16_t w=0,h=0;
+        CHECK(ui && ui->preferred_size(a.plugin,&w,&h));
+        if (!w || !h) return;
+        ui->on_open(a.plugin,w,h);
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,655,264)); // Pattern
+        const auto press = [&] {
+            CHECK(ui->selector_push(a.plugin)); // stopped audition
+            CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,745,67)); // Regen
+        };
+        if (!afterRecall) press();
+        CHECK(a.loadPreset("root-pulse"));
+        if (afterRecall) press();
+        std::vector<float> l,r;
+        a.render(2048,128,l,r,stoppedTransport,[&](uint64_t at,uint32_t,Events& e){
+            if (at) return;
+            // Random-mode automation on the first block makes a queued Regen observable.
+            a.set(e,"Seed Mode",0);
+            a.set(e,"Seed",65535); // random seeds are 0..65534
+        });
+        const bool audible=std::any_of(l.begin(),l.end(),[](float s){return std::abs(s)>.001f;});
+        CHECK(audible==afterRecall);
+        CHECK((a.value("Seed")!=65535)==afterRecall);
+        ui->on_close(a.plugin);
+    }
+}
+
+void testSp16LocalClockRest()
+{
+    Instance a(44100,64);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width=0,height=0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    ui->on_open(a.plugin,width,height);
+    a.setup({{"Volume",0}});
+    CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,660,82)); // local Play
+    int quietBlocks=0, before=processRequests;
+    std::vector<float> left,right;
+    for (int block=0; block<4200 && quietBlocks<3450; ++block)
+    {
+        a.render(64,64,left,right,stoppedTransport);
+        const bool silent = std::all_of(left.begin(),left.end(),[](float v){return std::abs(v)<1e-5f;});
+        quietBlocks = silent && processRequests==before ? quietBlocks+1 : 0;
+        before = processRequests;
+    }
+    CHECK(quietBlocks<3450); // hdslaveOS-SP16 suspends a quiet instrument after this many 64-frame blocks
+    CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,660,82)); // local Stop
+    before = processRequests;
+    a.render(1024,64,left,right,stoppedTransport);
+    CHECK(processRequests==before);
+    ui->on_close(a.plugin);
+}
+
+void testSp16PlayheadDamage()
+{
+    Instance a(48000);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width = 0, height = 0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    std::vector<uint32_t> pixels(size_t(width)*height);
+    sixteen_screen_surface_t surface{};
+    surface.struct_size=sizeof(surface); surface.version=SIXTEEN_SCREEN_VERSION;
+    surface.pixels=pixels.data(); surface.width=width; surface.height=height; surface.stride=width;
+    sixteen_screen_rect_t damage[SIXTEEN_SCREEN_MAX_DIRTY]{};
+    ui->on_open(a.plugin,width,height);
+    a.setup({{"Seed Mode",1},{"Seed",12345},{"Steps",32}});
+    ui->render(a.plugin,&surface,true,damage,SIXTEEN_SCREEN_MAX_DIRTY);
+    std::vector<float> left,right;
+    for (int step=0;step<9;++step)
+    {
+        if (step==4) ui->selector_turn(a.plugin,16);
+        if (step==6) ui->selector_turn(a.plugin,-16);
+        a.render(6000,128,left,right,[step](uint64_t at) { return playingFrom(0,120,48000,at+6000*step); });
+        const auto count = ui->render(a.plugin,&surface,false,damage,SIXTEEN_SCREEN_MAX_DIRTY);
+        if (step==2 || step==3)
+        {
+            int markers=0;
+            for (uint32_t i=0;i<count;++i)
+                markers += damage[i].width==32 && damage[i].height==2;
+            CHECK(markers==2);
+        }
+    }
+    const auto incremental = pixels;
+    CHECK(ui->render(a.plugin,&surface,true,damage,SIXTEEN_SCREEN_MAX_DIRTY)==1);
+    CHECK(pixels==incremental);
+    ui->on_close(a.plugin);
+}
+
 void testSp16LfoShapes()
 {
     auto render = [](bool pitch, double shape, uint32_t block) {
@@ -4397,9 +4814,17 @@ int main (int argc, char** argv)
         testParameters();
         testState();
         testPresets();
+        testSeedOutputRetry();
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
+        testSp16DeferredGestures();
         testSp16LfoShapes();
+        testSp16PlayheadDamage();
+        testSp16RecallActions();
+        testSp16LocalClockRest();
+        testSp16ClosedStepControls();
+        testSp16StepEditRecall();
+        testNoteAddresses();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;
@@ -4427,12 +4852,14 @@ int main (int argc, char** argv)
     testScreen (argv[2]);
     testReviewFixes();
     testRepeatedNotes();
+    testNoteAddresses();
     testAccentDecayAcrossSlides();
     testStepPads();
     testPadMap (argv[1]);
     testToneLfos();
     testTempoLimits();
     testBendAndWheel();
+    testSeedOutputRetry();
     testMasterFixes();
     testCleanAttackAndShortNotes();
     testExtremes();

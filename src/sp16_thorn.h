@@ -36,6 +36,11 @@ public:
         }
         return -1;
     }
+    static constexpr int markerWidth = 32, markerHeight = 2;
+    static ActionButton markerRect(int col)
+    {
+        return {columnX(col)+5,thorn::scoreRow::pitch-markerHeight,markerWidth,markerHeight};
+    }
     static void pitchLabel(const Raster& r, int cv, int x, int y)
     {
         image(r,thorn::pitch,pitchFrame(cv),x,y);
@@ -54,7 +59,7 @@ public:
     struct DrawFlags
     {
         bool header = false, stepHeader = false, score = false, crest = false, face = false, storm = false;
-        uint16_t columns = 0;
+        uint16_t columns = 0, markers = 0;
     };
 
     bool draw(const Raster& r,const PatternView& v,uint32_t now,bool full,bool updateHeader,bool updateStepHeader,
@@ -91,7 +96,11 @@ public:
                 r.box(72+i*98/20,59,((seed>>(i%16))&1)?4:1,26,i%6?0xff919fbe:0xffced7ff);
         }
         else if (updateStepHeader)
-            restore(r,518,0,199,bodyTop);
+        {
+            // The counter and title are opaque. Only the overlaid length and trace need their plate.
+            restore(r,599,78,controls::length.w,controls::length.h);
+            restore(r,624,15,80,26);
+        }
         if (updateHeader || updateStepHeader)
         {
             const int offset=first(v), count=std::clamp(int(v.steps)-offset,0,16);
@@ -100,7 +109,7 @@ public:
             r.tile(controls::counter,std::clamp(focus,0,31),528,20);
             r.tile(controls::stepTitle,0,533,10);
             r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),599,78);
-            drawTransport(r,button,focus,v.steps);
+            drawTransport(r,button,focus,v.steps,updateHeader);
             if (count)
             {
                 auto trace=[&](int x,int y,int w,int h) {
@@ -117,12 +126,25 @@ public:
                 trace(625,17,77,23);
             }
         }
-        uint16_t columns = 0;
+        uint16_t columns = 0, markers = 0;
         if (scoreVisible)
         {
             const int offset = first(v), count = std::clamp(int(v.steps)-offset,0,16);
             const int selection = selectedStep(v), playhead = v.running ? v.current : -1;
             fullScore |= offset != lastScoreOffset;
+            const auto visibleBit = [offset,count](int step) -> uint16_t {
+                return step >= offset && step < offset+count ? uint16_t(1u << (step-offset)) : 0;
+            };
+            const auto oldMark = visibleBit(lastPlayhead), newMark = visibleBit(playhead);
+            if (!fullScore && lastSelection != selection)
+                columns = visibleBit(lastSelection) | visibleBit(selection);
+            const bool paintMarker = fullScore || playhead != lastPlayhead || (columns & newMark);
+            if (!fullScore && paintMarker && oldMark)
+            {
+                const auto area = markerRect(lastPlayhead-offset);
+                for (int y=0; y<area.h; ++y)
+                    std::copy_n(markerUnderlay[y].begin(),area.w,r.px+(area.y+y)*r.w+area.x);
+            }
             if (fullScore)
             {
                 r.box(0,bodyTop,scoreShift,tabTop-bodyTop,bg);
@@ -132,14 +154,6 @@ public:
             }
             else
             {
-                const auto changed = [&](int previous, int next) {
-                    if (previous != next)
-                        for (int step : {previous,next})
-                            if (step >= offset && step < offset+count)
-                                columns |= uint16_t(1u << (step-offset));
-                };
-                changed(lastSelection,selection);
-                changed(lastPlayhead,playhead);
                 for (int col=0; col<16; ++col)
                     if (columns & (1u<<col))
                     {
@@ -147,6 +161,15 @@ public:
                         drawScore(r,v,offset,count,selection-offset,col,col+1);
                     }
             }
+            if (paintMarker && newMark)
+            {
+                const auto area = markerRect(playhead-offset);
+                for (int y=0; y<area.h; ++y)
+                    std::copy_n(r.px+(area.y+y)*r.w+area.x,area.w,markerUnderlay[y].begin());
+                r.box(area.x,area.y,area.w,area.h,paper);
+            }
+            if (!fullScore && playhead != lastPlayhead)
+                markers = (oldMark | newMark) & ~columns;
             lastScoreOffset=offset;
             lastSelection=selection;
             lastPlayhead=playhead;
@@ -164,31 +187,45 @@ public:
             r.tile(controls::stormRim,0,stormX,footerTop,controls::stormRimClear);
         }
         lastCamera=camera; lastFace=face; lastStorm=storm;
-        flags = { updateHeader, updateStepHeader, scoreVisible && fullScore, crestChanged, faceChanged, stormChanged, columns };
-        return updateHeader || updateStepHeader || flags.score || columns != 0 || crestChanged || faceChanged || stormChanged;
+        flags = { updateHeader, updateStepHeader, scoreVisible && fullScore, crestChanged, faceChanged, stormChanged, columns, markers };
+        return updateHeader || updateStepHeader || flags.score || columns != 0 || markers != 0 || crestChanged || faceChanged || stormChanged;
     }
 
 private:
     static int pitchFrame(int cv)
     {
-        return std::clamp(int(std::lround(cv / 128.0)) + 256, 0, thorn::pitch.count-1);
+        return std::clamp(pitchSemitone(cv) + 256, 0, thorn::pitch.count-1);
     }
 
     uint32_t lastMs = 0;
     uint64_t cameraMs = 0;
     bool initialized = false;
     int lastCamera=-1, lastFace=-1, lastStorm=-1;
+    std::array<std::array<Ink,markerWidth>,markerHeight> markerUnderlay{};
     int lastScoreOffset=-1, lastSelection=-1, lastPlayhead=-1;
 
-    static void drawTransport(const Raster& r,int mode,int focus,int steps)
+    int lastTransport = -1;
+    std::array<std::array<Ink,transportButton.w>,2> transportUnderlay{};
+
+    void drawTransport(const Raster& r,int mode,int focus,int steps,bool freshPlate)
     {
         const auto& t=transportButton;
-        r.tile(controls::transport,mode,t.x,t.y);
+        if (freshPlate || lastTransport != mode)
+        {
+            if (!freshPlate) restore(r,t.x,t.y,t.w,t.h);
+            r.tile(controls::transport,mode,t.x,t.y);
+            for (int y=0; y<2; ++y)
+                std::copy_n(r.px+(t.y+22+y)*r.w+t.x,t.w,transportUnderlay[y].begin());
+            lastTransport = mode;
+        }
+        else
+            for (int y=0; y<2; ++y)
+                std::copy_n(transportUnderlay[y].begin(),t.w,r.px+(t.y+22+y)*r.w+t.x);
         const int slot=focus%16;
         const int visible=std::min(16,steps-(focus/16)*16);
         for (int i=0; i<visible; ++i)
         {
-            const int x=t.x+14+int(std::lround(i*3.72+(i/4)*.92));
+            const int x=t.x+14+(i*372+(i/4)*92+50)/100;
             if (i==slot) r.box(x,t.y+22,3,2,0xffd6ddff);
             else if (i<slot && (mode==1 || mode==2)) r.box(x,t.y+23,3,1,0xff8f9edc);
         }
@@ -300,7 +337,6 @@ private:
             drawSwitches(r,x,i<count ? (1u<<index) : 0u,v,active);
             if (i>=count) continue;
             r.tile(controls::stepNumber,index,x,row::step);
-            if (v.running && v.current == index) r.box(x+5,row::pitch-2,32,2,paper);
             pitchLabel(r,v.pitch[index],x,(row::note+row::gate-thorn::pitch.h)/2);
         }
     }

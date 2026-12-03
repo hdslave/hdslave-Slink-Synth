@@ -63,7 +63,7 @@ struct ActionButton
 constexpr ActionButton transportButton{624,60,81,29}, regenButton{gridLeft+gridWidth-controls::regen.w,55,controls::regen.w,controls::regen.h},
                        patternSetupButton{regenButton.x,82,regenButton.w,17};
 
-inline int pitchSemitone(int cv) { return int(std::lround(cv/128.0)); }
+inline int pitchSemitone(int cv) { return (cv + (cv < 0 ? -64 : 64)) / 128; }
 inline void formatStepNote(int cv, char* text, unsigned size)
 {
     const int note = pitchSemitone(cv) + 36;
@@ -426,9 +426,11 @@ public:
             return 0;
         if (dirtyOut == nullptr || maxDirty == 0)
         {
-            if (full) dirty = true;
+            pendingFull |= full;
             return 0;
         }
+        full |= pendingFull;
+        pendingFull = false;
         const bool layoutChanged = full || dirty;
         const bool sequenceChanged = !(shown == next);
         const int oldPerformColumns = performColumns();
@@ -547,7 +549,7 @@ public:
                 rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)bodyTop};
             else
             {
-                if (tf.stepHeader) rects[count++] = {518, 0, 199, (uint16_t)bodyTop};
+                if (tf.stepHeader) rects[count++] = {528,10,177,81};
                 if (tf.crest) rects[count++] = {186, 6, thorn::crest.w, thorn::crest.h};
                 if (tf.face) rects[count++] = {ThornPage::faceX, 0, thorn::face.w, ThornPage::faceBottom};
             }
@@ -568,9 +570,14 @@ public:
             else if (bodyChanged || tf.score)
                 rects[count++] = {0, (int16_t)bodyTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(tabTop - bodyTop)};
             else
-                for (int col=0; col<16; ++col)
+                for (uint32_t cells = tf.columns | tf.markers; cells; cells &= cells-1)
+                {
+                    const int col = __builtin_ctz(cells);
                     if (tf.columns & (1u<<col))
                         rects[count++] = {(int16_t)ThornPage::columnX(col), (int16_t)bodyTop, 42, (uint16_t)(tabTop-bodyTop)};
+                    else
+                        rects[count++] = screenRect(ThornPage::markerRect(col));
+                }
             if (footerChanged)
                 rects[count++] = {0, (int16_t)tabTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(SIXTEEN_SCREEN_DEFAULT_HEIGHT - tabTop)};
             else if (tf.storm)
@@ -613,6 +620,7 @@ public:
     bool envelopeAnimating() const { return bank == performPage && envelopeInMotion; }
 
 private:
+    bool pendingFull = false;
     int shownSelection = -1;
     unsigned shownEnvelope = 0;
     uint32_t envelopeMs = 0;
@@ -854,24 +862,26 @@ private:
     {
         const int kind;
         const double nominal;
-        const float feedback, spread;
+        const float feedback;
+        const double spreadRatio;
         double minHz, span, reference, floorGain, ceilingGain;
 
         FilterResponse(float cutoff, const TextContext& context)
             : kind(int(context.filter)), nominal(nominalHz(kind,cutoff)),
-              feedback(feedbackOf(kind,context.resonance)), spread(context.spread)
+              feedback(feedbackOf(kind,context.resonance)),
+              spreadRatio(kind == filterTwinPeak ? std::exp2(double(context.spread)) : 1.0)
         {
             constexpr int lowerOctaves[] = {4, 2, 2};
             constexpr int upperOctaves[] = {2, 5, 3};
             minHz = std::ldexp(nominalHz(kind,0),-lowerOctaves[kind]);
             span = cutoffOctaves + lowerOctaves[kind] + upperOctaves[kind];
-            reference = filterGain2(kind,feedback,spread,kind == filterTwinPeak ? std::exp2(spread*.5) : 1e-3);
+            reference = filterGain2AtRatio(kind,feedback,spreadRatio,kind == filterTwinPeak ? std::exp2(context.spread*.5) : 1e-3);
             floorGain = reference*std::pow(10.,-3.6);
             ceilingGain = reference*std::pow(10.,3.6);
         }
         double y(double relativeHz, int top, int bottom) const
         {
-            const double gain = filterGain2(kind,feedback,spread,relativeHz);
+            const double gain = filterGain2AtRatio(kind,feedback,spreadRatio,relativeHz);
             if (gain<=floorGain) return bottom;
             if (gain>=ceilingGain) return top;
             const double db = std::clamp(10*std::log10(gain/reference),-36.,36.);

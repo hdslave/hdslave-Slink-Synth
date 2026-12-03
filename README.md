@@ -234,8 +234,8 @@ Melodee's notes (its roll, its pads, a keyboard) play the voice, the way MIDI-pl
 - Letting go of the newest note glides back to the newest one still held; letting go of the last closes the gate.
 - A note let go on the frame it started (hdslaveOS sends a note shorter than its 128-frame block that way, its on and
   off together), struck or slid to over a held one, sounds for 128 frames, as a note one block long; then the voice
-  glides back to the newest key still held, or the gate closes. A choke of it ends it at once; All Notes Off, All
-  Sound Off or a Mode switch close the gate. (Before 0.8.1 it played nothing.)
+  glides back to the newest key still held, or the gate closes. A choke ends the short note at once. All Notes Off
+  and All Sound Off release the notes on their MIDI channel. Switching Mode closes the gate. (Before 0.8.1 it played nothing.)
 - The host stopping does not stop a held note. Switching Mode stops the note sounding.
 
 Tuning, the voice's knobs and Accent work as in TB-3PO mode; Transpose, Octave and the pattern's settings do not.
@@ -370,6 +370,20 @@ docker --context colima run --rm --ulimit stack=268435456 -v "$PWD:/work" -w /wo
 ```
 
 The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU. The freesp16 Linux app also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
+
+### SP-16 performance
+
+At 48 kHz and 128 frames per block, Cortex-A9 QEMU counted the following average ARM instructions inside Slink’s audio callback. Each run used 375 blocks. The baseline is `5e2d831`.
+
+| Patch | Baseline | Optimized |
+| --- | ---: | ---: |
+| Typical sequence | 46,486 | 28,051 |
+| Dense 303 sequence | 102,675 | 59,792 |
+| Driven Twin Peak | 154,471 | 73,629 |
+| Driven Twin Peak with both LFOs | 246,500 | 137,280 |
+| Stopped and silent | 923 | 1,012 |
+
+A separate Pattern test advanced through 160 steps at 120 BPM and switched between the two banks of a 32-step sequence. With artwork time held fixed to isolate the playhead and selection, the average render fell from 244,372 to 85,088 instructions. The baseline and optimized framebuffers matched. Physical SP-16 timing remains unmeasured.
 
 ## Install
 

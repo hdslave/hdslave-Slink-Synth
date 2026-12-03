@@ -46,7 +46,12 @@ inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax 
 // A cubic soft clip: x - 4/27 x^3 up to +-1.5, where it reaches +-1 with a flat slope, then +-1. No division.
 inline float softClip (float x)
 {
+#ifdef TBMPC_SP16
+    const float bounded = x > -1.5f ? x : -1.5f;
+    x = bounded < 1.5f ? bounded : 1.5f;
+#else
     x = clampf (x, -1.5f, 1.5f);
+#endif
     return x * (1.0f - (4.0f / 27.0f) * x * x);
 }
 
@@ -83,6 +88,17 @@ constexpr float driveMakeup = 0.45f;         // Drive's level made up by 1 / (1 
 // The ladder's angle a sample (pi fc / rate): from 20 Hz at 48 kHz to fc = rate / pi (15 kHz at 48 kHz).
 constexpr float minAngle = 0.0013f, maxAngle = 1.0f;
 
+inline float clampAngle (float angle, float upper)
+{
+#ifdef TBMPC_SP16
+    // The bounds are positive and finite. Like fmax, select the lower bound for NaN.
+    const float bounded = angle > minAngle ? angle : minAngle;
+    return bounded < upper ? bounded : upper;
+#else
+    return clampf (angle, minAngle, upper);
+#endif
+}
+
 class Voice
 {
 public:
@@ -107,14 +123,17 @@ public:
         meg = veg = sweep = 0.0f;
         clipIn = 0.0f;
         driving = false;
+#ifdef TBMPC_SP16
+        clipIntegralValid = false;
+        dirtyKnobs = ~uint64_t {0};
+#endif
         megAttacking = vegAttacking = gateOpen = accentOn = false;
         sliding = noteGlide = false;
         slideFrames = 0;
         pitchOct = targetOct = 0.0f;
         tick = 0;
         lfoClock = {};
-        pitchLfo.sync();
-        cutoffLfo.sync();
+        resetLfoPhase();
         dirty = true;
         retarget();
         for (int i = 0; i < smoothed; ++i)
@@ -142,28 +161,36 @@ public:
         if (id >= ParamId::count || knob[id] == v)
             return;
         knob[id] = v;
-        if (id == ParamId::pitchLfoSpeed)
-            pitchLfo.setRate (v, lfoClock.beatAt (frame));
-        else if (id == ParamId::cutoffLfoSpeed)
-            cutoffLfo.setRate (v, lfoClock.beatAt (frame));
+        if (id == ParamId::pitchLfoSpeed || id == ParamId::cutoffLfoSpeed)
+        {
+            auto& lfo = id == ParamId::pitchLfoSpeed ? pitchLfo : cutoffLfo;
+            lfo.setRate (v, lfoClock.beatAt (frame));
 #ifdef TBMPC_SP16
-        else if (id == ParamId::pitchLfoShape)
-            pitchLfo.setShape (static_cast<LfoShape>(v));
-        else if (id == ParamId::cutoffLfoShape)
-            cutoffLfo.setShape (static_cast<LfoShape>(v));
+            sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
+#endif
+        }
+#ifdef TBMPC_SP16
+        else if (id == ParamId::pitchLfoShape || id == ParamId::cutoffLfoShape)
+        {
+            auto& lfo = id == ParamId::pitchLfoShape ? pitchLfo : cutoffLfo;
+            lfo.setShape(static_cast<LfoShape>(v));
+            sharedLfoWave = pitchLfo.sameWave(cutoffLfo);
+        }
 #endif
         else
+        {
             dirty = true;
+#ifdef TBMPC_SP16
+            dirtyKnobs |= uint64_t {1} << id;
+#endif
+        }
     }
 
     void syncLfos (uint64_t frame, double beatsPerFrame, bool locate, double beat, bool playing)
     {
         lfoClock.set (frame, beatsPerFrame, locate, beat, playing);
         if (locate)
-        {
-            pitchLfo.sync();
-            cutoffLfo.sync();
-        }
+            resetLfoPhase();
     }
 
     // A step from the sequencer: the pitch CV the step starts at and the one it slides to (equal: no slide), in
@@ -209,8 +236,8 @@ public:
         accentOn = open && accent;
     }
 
-    bool silent() const { return ! gateOpen && veg == 0.0f; }
     float filterEnvelope() const { return meg; }
+    bool silent() const { return ! gateOpen && veg == 0.0f; }
 
     // A state was loaded: every smoothed knob is at its new value now (and a note's glide arrived), rather than
     // easing there over the next hundred samples. The sequencer's own slide is timing, not a knob: it goes on.
@@ -268,6 +295,25 @@ public:
 private:
     bool glide303() const { return knob[ParamId::glide] >= 0.5f; }
 
+    void resetLfoPhase()
+    {
+        pitchLfo.sync();
+        cutoffLfo.sync();
+#ifdef TBMPC_SP16
+        sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
+#endif
+    }
+
+    bool knobChanged (uint32_t id) const
+    {
+#ifdef TBMPC_SP16
+        return (dirtyKnobs & (uint64_t {1} << id)) != 0;
+#else
+        (void) id;
+        return true;
+#endif
+    }
+
     // A silent sample: the filter starts clean at the next gate; the MEG, the accent sweep and the slide go on.
     void idle()
     {
@@ -286,6 +332,9 @@ private:
     {
         if (! sliding)
             return;
+#ifdef TBMPC_SP16
+        const float previousPitch = pitchOct;
+#endif
         if (noteGlide || glide303())
         {
             pitchOct += (targetOct - pitchOct) * glideCoeff;
@@ -297,7 +346,11 @@ private:
             slideToFrame(); // this sample's place on the applet's slide, then the next
             ++slideFrames;
         }
+#ifdef TBMPC_SP16
+        tuneMoved |= pitchOct != previousPitch;
+#else
         tuneMoved = true;
+#endif
     }
 
     // The applet's slide at frame slideFrames after the step: one tick at the step, one more each 1/16666.7 s.
@@ -332,39 +385,54 @@ private:
         target[cutBase] = centre + knob[ParamId::cutoff] * cutoffOctaves - envMod * envModFloorOctaves + logPiOverRate
                         + modWheel * modWheelOctaves;
         target[envDepth] = envMod * envModOctaves;
-        target[spreadMul] = std::exp2 (knob[ParamId::peakSpread]);
+        if (knobChanged (ParamId::peakSpread))
+            target[spreadMul] = std::exp2 (knob[ParamId::peakSpread]);
         // Resonance's taper: a ladder's peak rises over its passband only near the top of its feedback (the diode
         // ladder's by (1 + k) / (18.4 - k)); a square root spreads that over the knob (the diode ladder: +9 dB at
         // 60 %, +14 dB at 80 %, +22 dB full).
-        const float k = feedbackOf (kind, knob[ParamId::resonance]);
-        target[reso] = k;
-        if (switched)
-            smooth[reso] = k;
-        // The ladder's feedback lowers its passband by 1 + k; most of that is made up, so the sound thins as a 303's
-        // does at high resonance without dropping away.
-        target[makeup] = std::pow (1.0f + k, makeupShare);
+        if (switched || knobChanged (ParamId::resonance))
+        {
+            const float k = feedbackOf (kind, knob[ParamId::resonance]);
+            target[reso] = k;
+            if (switched)
+                smooth[reso] = k;
+            // Make up most of the passband loss due to feedback.
+            target[makeup] = std::pow (1.0f + k, makeupShare);
+        }
         target[gain] = knob[ParamId::volume] * knob[ParamId::volume] * outputGain;
         target[accentAmount] = knob[ParamId::accent];
         target[pitchDepth] = knob[ParamId::pitchLfoAmount] * pitchLfoOctaves;
         target[cutoffDepth] = knob[ParamId::cutoffLfoAmount] * cutoffLfoOctaves;
         // Drive: the clipper's gain in, the level made up after it, and how much of it is heard (all of it from an
         // eighth of the turn; at 0 none, and the voice skips it).
-        const float driveKnob = knob[ParamId::drive];
-        target[drivePre] = std::exp2 (driveKnob * driveOctaves);
-        target[drivePost] = 1.0f / (1.0f + driveMakeup * driveKnob * driveOctaves);
-        target[driveWet] = std::fmin (driveKnob * 8.0f, 1.0f);
+        if (knobChanged (ParamId::drive))
+        {
+            const float driveKnob = knob[ParamId::drive];
+            target[drivePre] = std::exp2 (driveKnob * driveOctaves);
+            target[drivePost] = 1.0f / (1.0f + driveMakeup * driveKnob * driveOctaves);
+            target[driveWet] = std::fmin (driveKnob * 8.0f, 1.0f);
+        }
         // The 303 glide's time (Slide Time) and an accented step's MEG decay (Accent Decay), worked out as they were
         // when they were fixed, so their defaults give the same numbers.
         auto pole = [this] (double seconds) { return (float) std::exp (-1.0 / (seconds * rate)); };
-        glideCoeff = 1.0f - pole (slideSeconds (knob[ParamId::slideTime]));
-        accentDecay = pole (decaySeconds (knob[ParamId::accentDecay]) / std::log (100.0));
-        decayKnob = (float) std::exp (-std::log (100.0) / ((double) decaySeconds (knob[ParamId::decay]) * rate));
+        if (knobChanged (ParamId::slideTime))
+            glideCoeff = 1.0f - pole (slideSeconds (knob[ParamId::slideTime]));
+        if (knobChanged (ParamId::accentDecay))
+            accentDecay = pole (decaySeconds (knob[ParamId::accentDecay]) / std::log (100.0));
+        if (knobChanged (ParamId::decay))
+            decayKnob = (float) std::exp (-std::log (100.0) / ((double) decaySeconds (knob[ParamId::decay]) * rate));
         if (gateOpen) // the step's own, accented or not: a knob turned in it cannot switch it
             megDecay = accentOn ? accentDecay : decayKnob;
         // The accent sweep's smoothing: quick at no resonance, slow at full.
-        const double sweepSeconds = sweepFastest + sweepSlowest * knob[ParamId::resonance];
-        sweepCoeff = 1.0f - (float) std::exp (-1.0 / (sweepSeconds * rate));
+        if (knobChanged (ParamId::resonance))
+        {
+            const double sweepSeconds = sweepFastest + sweepSlowest * knob[ParamId::resonance];
+            sweepCoeff = 1.0f - (float) std::exp (-1.0 / (sweepSeconds * rate));
+        }
         square = knob[ParamId::waveform] >= 0.5f;
+#ifdef TBMPC_SP16
+        dirtyKnobs = 0;
+#endif
         dirty = false;
         moving = true;
     }
@@ -375,11 +443,21 @@ private:
             retarget();
         if (! moving)
             return;
+#ifdef TBMPC_SP16
+        const float previousTune = smooth[tune];
+#endif
         float far = 0.0f;
         for (int k = 0; k < smoothed; ++k)
         {
             smooth[k] += (target[k] - smooth[k]) * 0.25f;
-            far = std::fmax (far, std::fabs (target[k] - smooth[k]));
+            const float distance = std::fabs (target[k] - smooth[k]);
+#ifdef TBMPC_SP16
+            // The running maximum starts at +0. An unordered input leaves it unchanged.
+            if (distance > far)
+                far = distance;
+#else
+            far = std::fmax (far, distance);
+#endif
         }
         if (far < 1.0e-5f)
         {
@@ -387,7 +465,11 @@ private:
                 smooth[k] = target[k];
             moving = false;
         }
+#ifdef TBMPC_SP16
+        tuneMoved |= smooth[tune] != previousTune;
+#else
         tuneMoved = true;
+#endif
     }
 
     [[gnu::always_inline]] float sample (uint64_t frame)
@@ -438,9 +520,11 @@ private:
         const bool cutoffMod = smooth[cutoffDepth] > 0.0f;
         const double beat = pitchMod || cutoffMod ? lfoClock.beatAt (frame) : 0.0;
         float oscDt = dt;
+        float pitchLfoSample = 0.0f;
         if (pitchMod)
         {
-            const float bendOctaves = smooth[pitchDepth] * pitchLfo.valueAt (beat);
+            pitchLfoSample = pitchLfo.valueAt (beat);
+            const float bendOctaves = smooth[pitchDepth] * pitchLfoSample;
             oscDt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
         }
         float p = phase + oscDt;
@@ -460,9 +544,16 @@ private:
         // (its series to x^7: under 2.5 % low at the top of the range).
         float cutoff = smooth[cutBase] + meg * smooth[envDepth] + sweep * accentOctaves;
         if (cutoffMod)
-            cutoff += smooth[cutoffDepth] * cutoffLfo.valueAt (beat);
+        {
+#ifdef TBMPC_SP16
+            const float modulation = pitchMod && sharedLfoWave ? pitchLfoSample : cutoffLfo.valueAt (beat);
+#else
+            const float modulation = cutoffLfo.valueAt (beat);
+#endif
+            cutoff += smooth[cutoffDepth] * modulation;
+        }
         const float angle = exp2Fast (cutoff);
-        const float x = clampf (angle, minAngle, maxAngle);
+        const float x = clampAngle (angle, maxAngle);
         const float x2 = x * x;
         const float g = x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
         float y4;
@@ -474,8 +565,8 @@ private:
         {
             // The lower ladder stops half an octave under the upper's top, so the band never closes up there (the
             // two at the same clamp would cancel).
-            const float lower = clampf (angle, minAngle, maxAngle * 0.70710678f);
-            y4 = twinPeak (osc, tanOf (lower), tanOf (clampf (angle * smooth[spreadMul], minAngle, maxAngle)), smooth[reso]);
+            const float lower = clampAngle (angle, maxAngle * 0.70710678f);
+            y4 = twinPeak (osc, tanOf (lower), tanOf (clampAngle (angle * smooth[spreadMul], maxAngle)), smooth[reso]);
         }
 
         // The VCA: its envelope, and the accent on top; then Drive, if it is on.
@@ -588,7 +679,24 @@ private:
         clipIn = x;
         driving = true;
         const float d = x - last;
+#ifdef TBMPC_SP16
+        float clipped;
+        if (std::fabs (d) > 1.0e-4f)
+        {
+            const float integral = clipIntegral (x);
+            const float previous = clipIntegralValid ? lastClipIntegral : clipIntegral (last);
+            clipped = (integral - previous) / d;
+            lastClipIntegral = integral;
+            clipIntegralValid = true;
+        }
+        else
+        {
+            clipped = softClip (0.5f * (x + last));
+            clipIntegralValid = false;
+        }
+#else
         const float clipped = std::fabs (d) > 1.0e-4f ? (clipIntegral (x) - clipIntegral (last)) / d : softClip (0.5f * (x + last));
+#endif
         return v + smooth[driveWet] * (clipped * smooth[drivePost] - v);
     }
 
@@ -624,5 +732,11 @@ private:
     bool sliding = false, square = false, dirty = true, moving = false, tuneMoved = true;
     bool noteGlide = false; // this slide is a note's glide (Mode: Notes)
     bool driving = false;   // Drive was on last sample (clipIn holds its input)
+#ifdef TBMPC_SP16
+    uint64_t dirtyKnobs = ~uint64_t {0};
+    float lastClipIntegral = 0.0f;
+    bool clipIntegralValid = false;
+    bool sharedLfoWave = true;
+#endif
 };
 } // namespace tbmpc

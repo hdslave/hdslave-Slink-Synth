@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace tbmpc
 {
@@ -92,10 +93,17 @@ public:
 #ifdef TBMPC_SP16
     void setShape (LfoShape next) { shape = next; }
 
+    bool sameWave(const ToneLfo& other) const
+    {
+        return shape == other.shape && std::memcmp(&phase,&other.phase,sizeof(phase)) == 0
+            && std::memcmp(&beat,&other.beat,sizeof(beat)) == 0
+            && std::memcmp(&cycles,&other.cycles,sizeof(cycles)) == 0;
+    }
+
     static float waveValue (double phase, LfoShape wave)
     {
         if (wave == LfoShape::sine) return sineValue(phase);
-        const float cycle = float(phase - std::floor(phase));
+        const float cycle = float(phase - wholeCycle(phase));
         switch (wave)
         {
             case LfoShape::triangle: return cycle < .25f ? 4 * cycle : cycle < .75f ? 2 - 4 * cycle : 4 * cycle - 4;
@@ -111,9 +119,22 @@ public:
 #endif
 
 private:
+    static double wholeCycle(double value)
+    {
+#if defined(TBMPC_SP16) && defined(__arm__)
+        // ARMv7 can truncate a bounded phase inline. Preserve floor for negative and large positions.
+        if (std::fabs(value) < 0x1p31)
+        {
+            const double truncated = static_cast<int32_t>(value);
+            return truncated - (truncated > value ? 1.0 : 0.0);
+        }
+#endif
+        return std::floor(value);
+    }
+
     static float sineValue (double p)
     {
-        const float cycle = (float) (p - std::floor (p + 0.5));
+        const float cycle = (float) (p - wholeCycle(p + 0.5));
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
         const float x = 6.283185307179586f * std::copysign (std::fmin (half, 0.5f - half), cycle);
