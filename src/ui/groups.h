@@ -1,4 +1,4 @@
-// Parameter order and hardware labels for the five pages.
+// Parameter order and hardware labels for the MPC pages.
 #pragma once
 #include "../params.h"
 #include "page.h"
@@ -15,11 +15,13 @@ inline constexpr hdui::Field voice[] = {
     { ParamId::waveform, "WAVEFORM" },
     { ParamId::tuning, "TUNING" }, { ParamId::volume, "VOLUME" },
     { ParamId::cutoffLfoAmount, "LFO AMOUNT" }, { ParamId::cutoffLfoSpeed, "LFO SPEED" },
+    { ParamId::cutoffLfoShape, "LFO SHAPE" },
 };
 inline constexpr hdui::Field tone[] = {
     { ParamId::glide, "SLIDE" }, { ParamId::slideTime, "303 TIME" },
     { ParamId::filter, "FILTER" }, { ParamId::peakSpread, "PEAK SPREAD" }, { ParamId::drive, "DRIVE" },
     { ParamId::pitchLfoAmount, "LFO AMOUNT" }, { ParamId::pitchLfoSpeed, "LFO SPEED" },
+    { ParamId::pitchLfoShape, "LFO SHAPE" },
 };
 inline constexpr hdui::Field sequencer[] = {
     { ParamId::mode, "MODE" }, { ParamId::seedMode, "SEED MODE" }, { ParamId::seed, "SEED" }, { ParamId::regen, "REGEN" },
@@ -33,5 +35,6 @@ inline constexpr hdui::Field clock[] = {
 };
 inline constexpr hdui::Group groups[] = {
     { "PATTERN", nullptr, 0 }, { "VOICE", voice, int (std::size (voice)) }, { "TONE", tone, int (std::size (tone)) }, { "SEQUENCER", sequencer, 13 }, { "CLOCK", clock, int (std::size (clock)) },
+    { "STEP EDIT", nullptr, 0 },
 };
 } // namespace tbmpc::layout

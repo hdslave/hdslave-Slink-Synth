@@ -66,11 +66,9 @@ private:
     double held = -1.0e300; // the beat it holds at until the song is past it (none: -1e300)
 };
 
-#ifdef TBMPC_SP16
 enum class LfoShape : uint8_t { sine, triangle, square, rampUp, rampDown, count };
 inline constexpr const char* lfoShapeNames[] = {"Sine", "Triangle", "Square", "Ramp Up", "Ramp Down"};
 static_assert(sizeof(lfoShapeNames) / sizeof(lfoShapeNames[0]) == unsigned(LfoShape::count));
-#endif
 
 class ToneLfo
 {
@@ -90,7 +88,6 @@ public:
         }
     }
 
-#ifdef TBMPC_SP16
     void setShape (LfoShape next) { shape = next; }
 
     bool sameWave(const ToneLfo& other) const
@@ -100,6 +97,10 @@ public:
             && std::memcmp(&cycles,&other.cycles,sizeof(cycles)) == 0;
     }
 
+#if defined(__aarch64__) && !defined(TBMPC_SP16)
+    // Keep the MPC's sine polynomial on its original fused-arithmetic path.
+    [[gnu::noinline]]
+#endif
     static float waveValue (double phase, LfoShape wave)
     {
         if (wave == LfoShape::sine) return sineValue(phase);
@@ -113,10 +114,12 @@ public:
             default: return sineValue(phase);
         }
     }
-    float valueAt (double at) const { return waveValue(phaseAt(at), shape); }
-#else
-    float valueAt (double at) const { return sineValue(phaseAt(at)); }
-#endif
+    float valueAt (double at) const
+    {
+        const double p = phaseAt(at);
+        if (shape == LfoShape::sine) return sineValue(p);
+        return waveValue(p,shape);
+    }
 
 private:
     static double wholeCycle(double value)
@@ -145,8 +148,6 @@ private:
     double phaseAt (double at) const { return phase + (at - beat) * cycles; }
 
     double phase = 0.0, beat = 0.0, cycles = lfoDefaultRate;
-#ifdef TBMPC_SP16
     LfoShape shape = LfoShape::sine;
-#endif
 };
 } // namespace tbmpc

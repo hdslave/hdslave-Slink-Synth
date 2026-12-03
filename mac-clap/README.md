@@ -1,40 +1,97 @@
 # hdslave Slink desktop CLAP and VST3 plug-in
 
-Separate desktop build of **hdslave Slink**, as a CLAP and a VST3 instrument, for **FL Studio** (2024+) and any other CLAP or VST3 host on macOS (Apple Silicon / Intel) and Windows (x64).
+This checkout builds desktop Slink 0.9.21 for macOS and Windows. The existing plug-in identifiers and saved parameter ranges carry forward from 0.9.14. Loading a project during playback switches its synth settings and saved step edits together at the next audio block. Release the pointer and start a fresh drag to edit the recalled pattern.
 
-The current desktop release is **0.9.12**, on tag `desktop-v0.9.12`. It adds the VST3 and tightens MIDI. Read its [source, controls, VST3 and MIDI notes](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.12/mac-clap), or [download the CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.12). This folder on `main` is the older 0.8.1 copy described below.
+Separate desktop build of **hdslave Slink**, as a CLAP and a VST3 instrument, for **FL Studio** (2024+) and any other CLAP or VST3 host on macOS (Apple Silicon / Intel) and Windows (x64). Both formats hold the same synth and editor and can be installed side by side.
 
-![Slink 0.9.11 playing Acid Line in the Thorn Crown desktop editor](../docs/slink-desktop-0.9.11.webp)
+![Slink playing a 16-step pattern on macOS, with the chrome crest, turning smiley and six control groups](assets/thorn-crown-desktop.png)
 
-[Desktop 0.9.12 source and controls](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.12/mac-clap) · [Watch playback with audio](https://github.com/hdslave/hdslave-Slink-Synth/blob/desktop-v0.9.11/mac-clap/assets/slink-desktop-playback.mp4?raw=1) · [View all 32 steps](https://github.com/hdslave/hdslave-Slink-Synth/blob/desktop-v0.9.11/mac-clap/assets/thorn-crown-desktop-32.png) · [See the turning chrome smiley](https://github.com/hdslave/hdslave-Slink-Synth/blob/desktop-v0.9.11/mac-clap/assets/chrome-smiley.webp)
+[Watch 20 seconds with audio](assets/slink-desktop-playback.mp4?raw=1) · [See the turning chrome smiley at Retina resolution](assets/chrome-smiley.webp) · [View the 32-step pattern](assets/thorn-crown-desktop-32.png) · [View the silent playback GIF](assets/desktop-preview.gif) · [Watch the full-width storm at 60 fps](assets/footer-storm.mp4) · [Preview the footer as a GIF](assets/footer-detail.gif) · [View the Windows editor under CrossOver](assets/windows-preview.png)
+
+The desktop editor uses the Thorn Crown faceplate. The chrome logo sits above the seed and barcode, the thorn camera fills the center, and the glass step counter shares its panel with a blue-violet transport key bearing a heart and a moving step contact. Above **Regen**, the chrome smiley turns through 33 poses rebuilt from the original 600-pixel painting. The desktop blends adjacent poses at display resolution. The crest is rendered from its mesh at 1328 × 360 inside its bezel. The glass counter and transport use four-times-resolution artwork, and the control labels use Barlow masks sized for the display. All 36 parameters in this checkout fit in one resizable window, down to 960 × 540.
+
+The pitch ribbon and chrome note keys line up with the Gate, Accent and Slide rows. One cobalt column follows the current step. The active steps fill the score at every length, from a single step to all 32 in one row. Beside the editable key and scale, the original SP-16 whip shapes lead into new curls and staggered lightning forks. The chrome rim lines up with the scale key. Widening the window reveals more of the animation at the same proportions. The eight-second desktop loop uses 480 frames rendered at 2240 × 80.
+
+| Section | Controls |
+| --- | --- |
+| Perform | Cutoff/resonance and envelope modulation/decay XY pads, individual controls, accent and volume |
+| Voice | Waveform, tuning, drive, filter, peak spread and the filter-response XY pad |
+| Glide | TB-3PO or 303 slide mode, 303 slide time, gate length and accent decay |
+| LFO | Pitch and cutoff LFOs, each with five waveform indicators, an XY pad, axis locks, depth and rate |
+| Pattern | Seed mode, mutation, density, root, scale and transposition |
+| Clock | Sequence or Notes mode, clock division, swing, reset interval, step count and octave |
+
+- **Edit steps.** Click or scrub numbered headers to audition. Drag a pitch vertically or scroll over it to tune in semitones. Right-click anywhere in a step to select it and audition it while stopped. The pitch trace uses a fixed C0–C5 scale so other steps stay in place. Click a Gate, Accent or Slide cell to toggle it, or drag along its row to paint several steps. The first edit to a random pattern locks its displayed seed. Each seed remembers its own edits. A fresh seed starts with its generated notes. Returning to a seed restores its edits, including after reopening the project.
+- **Select a bank.** Click a section heading to bring its two editable readouts above the score. Editing a control also focuses its bank. The full score and all six banks stay visible. Click the root or scale at the left of the footer to change it. With a longer pattern stopped, click the step counter to jump between steps 1 and 17.
+- **Play and recall.** Click **Play** to preview while the DAW is stopped. **Stop** ends the preview. The DAW takes over on transport start and the button reads **Sync**. Shift-click requests DAW transport in hosts that support it. Drag the barcode to set the seed, click **Regen** for a fresh pattern, or click the seed number to recall a previously played seed.
+- **Shape the sound.** In Perform, drag across the filter pad for cutoff and up for resonance. The second pad controls envelope modulation horizontally and decay vertically. Its ring follows the filter envelope, and the crosshair shows the exact setting. Voice also has a filter-response pad. Each LFO pad sits above its depth and rate controls. Click a single-cycle indicator above a pad to select sine, triangle, square, rising ramp or falling ramp. Drag across for rate and up for depth. Click **X** or **Y** beside the pad title to hold that axis while adjusting the other. Pitch depth reads in semitones and cutoff depth in octaves. Peak Spread is editable with Twin Peak. The 303 Time control is editable for 303 slides and for legato playing in Notes mode. Inactive controls show their stored values in grey.
+- **Use desktop controls.** Drag or scroll any value. Hold Shift or enable **Fine** for smaller adjustments. Click a choice to open its menu, double-click to reset, or right-click for reset and MIDI mapping. Left and Right select a step while stopped. Up and Down adjust the last touched parameter.
+- **Control the artwork.** Click the crest to hold its camera, or Shift-click it to cut to the next angle. **Motion off** freezes the crest, smiley and storm while the counter and playhead follow the pattern.
+
+During internal Play, browsing through Note Bass suspends the sequence and displays **PLAY MIDI**. A sequenced preset resumes the preview. Starting the DAW takes over playback.
+
+The CLAP ID, parameter IDs and choice order, factory preset keys, MIDI note behavior, and desktop state envelope stay compatible with previous builds. Older projects load without manual step edits. A raw state from the hdslaveOS-SP16 build can also carry the shared step-edit records.
+
+[Download Slink 0.9.21 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) (each ZIP holds the CLAP and the VST3), or build this checkout. On upgrade, keep the installed filename if the host stores plug-ins by path. Install one copy per host.
 
 ## hdslave plug-in license
 
 You may use these plug-ins to make, perform, record and sell music, including paid client work, without royalties or credit to hdslave. You may share complete, unchanged official releases for free with their notices intact. Selling the software, including it in a paid product or subscription, or distributing a modified version requires prior written permission from hdslave. Third-party components keep their own licenses. [Full plug-in license](../LICENSE.txt).
 
-## Desktop 0.8.1 on main
+## VST3
 
-[Earlier playback GIF](assets/desktop-preview.gif) · [Earlier Windows capture](assets/windows-preview.png)
+The VST3 is the same instrument and editor as the CLAP, built from the same code. It sounds the same to the sample at every buffer size, and a project saved with either format opens in the other with the same sound and settings.
 
-This desktop copy is versioned 0.8.1 with the MPC build, but its engine is older than the MPC's. From 0.8.1 it has the clean filter after a long note. It lacks the MPC build's Mode: Notes fix for a note whose on and off come on one frame, as it lacks the step pads and the MPC build's handling of chokes (a choke here is a note off) and All Sound Off. Desktop hosts send note offs at their own frames, so such a note is rare there.
+- **Presets.** The six factory presets are the host's program list, in Slink's own order: Default, Acid Line, Root Pulse, Square Lead, Dub Steps, Note Bass. A new instance plays Default. Picking a preset on the panel moves the host's program display with it, and the pick holds while the display catches up. Reopening a project keeps the sound it was saved with, whatever program the host shows.
+- **MIDI.** Notes arrive as notes. Pitch bend, the mod wheel and the channel-mode messages arrive through the host's MIDI controller mapping, on any channel. A controller or automation point and a note on the same sample arrive in that order, so automation drawn at a note's start applies to that note. See [MIDI](#midi).
+- **Automation.** Every automation point arrives at its own sample. Panel edits are recorded as user edits. Values the synth sets itself, and values from a CC learned on the panel, reach the host as plain values, not as user edits. A VST3 host would hand a user edit back to the plug-in a few blocks later, over newer values. In the CLAP, a learned CC's values are reported as edits, as FL Studio needs to record them.
+- **Transport.** The sequencer follows the host's song position, tempo, loop and time signature. VST3 has no way for a plug-in to start the host's transport, so the Play button previews Slink alone and shows **Sync** while the host plays.
 
-Slink 0.8.1 on macOS and Windows uses the SP-16 Razor Choir score. Each note has its own chrome letter with a separate sharp and octave. The plate beside the seed enlarges the current note. Click a step to inspect it there. Key and scale sit below the score beside the animated chrome whips, pitch contour and position rail. The counter offers **Play** and **Stop** in hosts that support CLAP transport requests. Other hosts show their transport state there.
+The class id is fixed, so projects keep finding the plug-in. The VST3 bundle is `Slink.vst3`.
 
-All 34 host parameters fit on one resizable panel down to 960 × 540. In **Tone**, click **TB-3PO** or **303** to select the slide mode and drag **303 Time** to set the glide speed. The pitch and cutoff LFO pairs sit together below the filter settings. **Voice** groups Accent with Accent Decay. **Sequencer** puts Gate Length beside Octave and Transpose.
+## MIDI
 
-- Start playback in the host to advance the cobalt playhead. The chrome face turns on its own 4.8-second cycle. The lower strip loops two metal whips and forked lightning. Click a step to inspect it. New instances start with a locked seed. Click Regen to roll another seed and keep it for the next Play. Patterns longer than 16 steps have two banks and a **Follow** switch.
-- Click the enamel **Regen** button for a new pattern. Drag the seed under the Slink wordmark to set a seed. Click **Key** or **Scale** to choose from a list.
-- Drag or scroll a control to edit it. Hold Shift or enable **Fine** for small adjustments. Clicking a choice opens its menu. Double-click a control to reset it, or right-click for reset and MIDI mapping.
-- Drag the filter response horizontally for cutoff and vertically for resonance. Drag across the score for transpose and vertically for density. These gestures send both parameters to the host for automation.
-- Click the crest to jump to a different camera angle. Shift-click it to pause or resume the camera independently. **Motion off** holds the artwork while playback and parameter displays continue to update.
+The same in the CLAP and the VST3:
 
-[Download Slink 0.9.12 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.12), CLAP and VST3.
+- **Mode: Sequence.** Every key transposes the pattern from its next step, held until another key (C4 plays it as it is). The desktop build has no step pads, unlike the MPC Sample build.
+- **Mode: Notes.** The keys play the voice: one key strikes, a key over a held one slides to it, and letting go returns to the newest key still held, up to 16. Velocity 100 or more accents. Notes on different channels or with distinct host note IDs can overlap on the same key. Releasing the newest returns to the previous held note. A note played and released on the same sample gets a 128-sample gate. A matching choke ends that gate immediately.
+- **Pitch bend** is ±2 semitones. **The mod wheel** opens the cutoff by up to 3 octaves. **Reset All Controllers** (CC 121) centres both.
+- **All Notes Off** (CC 123) and **All Sound Off** (CC 120) release the held keys on their MIDI channel in Mode: Notes. In Mode: Sequence, All Sound Off, or a host's choke of every key, shuts the sequencer's sounding step until the next one. A choke of one key acts as its note-off.
+- **MIDI Learn.** Right-click a control, or use Learn, then move a controller: that CC now sets the control, and only the control (a learned CC 1 no longer moves the mod wheel). Learn never takes CC 120–127, and a saved map ignores their command values. The map is saved with the project. A state from the MPC or SP-16 build has none, and loading one clears it.
+- **Not used:** the sustain pedal, channel and polyphonic aftertouch, program changes, note expressions and SysEx.
 
-Slink 0.6.0 is the new name of TB-MPC-3-P-0. Existing projects use the same CLAP ID and factory preset keys. On upgrade, replace the previous plug-in in place, keeping its installed filename if the host stores paths. Install one copy per host.
+## Build VST3 (macOS)
 
-The pitch and cutoff LFOs are separate sine modulators. Both speed controls follow the host BPM and snap to 1/1, 3/4, 1/2, and 1/3 beat per cycle.
+Requires Xcode Command Line Tools, CMake 3.27+ and Git. The first configure fetches clap-wrapper 0.18.0 and the VST 3 SDK 3.8.0 at pinned commits. Both are MIT-licensed.
 
-## Build & Install (macOS)
+```bash
+cd mac-clap
+./build-vst3-macos.sh
+```
+
+The script builds `build/vst3-universal/vst3/Slink.vst3` and `build/vst3-universal/clap/Slink.clap` for Apple Silicon and Intel, then ad-hoc signs both. It then checks the following:
+
+- The VST3 exports only its entry points.
+- `vst3_test` plays the VST3 against the CLAP sample for sample at six buffer sizes. It also checks states, presets, MIDI, zero-sample calls and both editors.
+- `host_test` passes for the CLAP.
+- These tests run on both architectures when Rosetta is installed.
+- Steinberg's validator runs as well when `VST3_VALIDATOR` names its executable.
+
+Copy `Slink.vst3` to `~/Library/Audio/Plug-Ins/VST3/` (or `/Library/Audio/Plug-Ins/VST3/`), then quit and reopen the host.
+
+## Build VST3 (Windows x64)
+
+With CMake 3.27+, Ninja and MinGW-w64 GCC on the path (or a cross-compiler from macOS or Linux):
+
+```bash
+cd mac-clap
+cmake -S . -B build/vst3-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DSLINK_BUILD_VST3=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_MODULE_LINKER_FLAGS=-static -DCMAKE_EXE_LINKER_FLAGS=-static
+cmake --build build/vst3-win
+```
+
+From macOS, use `x86_64-w64-mingw32-gcc` / `-g++` as the compilers and add `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres`. Copy the whole `build\vst3-win\vst3\Slink.vst3` folder to `C:\Program Files\Common Files\VST3\`. The build also produces `Slink.clap` and `vst3_test.exe`. Run `vst3_test.exe Slink.clap Slink.vst3\Contents\x86_64-win\Slink.vst3` on Windows to check it.
+
+## Build & Install CLAP (macOS)
 
 Requires Xcode Command Line Tools and CMake 3.20+ (Ninja optional):
 
@@ -46,7 +103,7 @@ cd mac-clap
 
 `install-macos.sh` builds, ad-hoc signs, tests, and installs `Slink.clap` to `/Library/Audio/Plug-Ins/CLAP/` (pass `--user` to install to `~/Library/Audio/Plug-Ins/CLAP/`). When upgrading an existing installation, the installer keeps the old bundle filename for project recall. Quit and reopen the host after installing.
 
-## Build (Windows x64)
+## Build CLAP (Windows x64)
 
 ```powershell
 cd mac-clap
@@ -56,10 +113,10 @@ cd mac-clap
 Copy `build\windows\clap\Release\Slink.clap` to `C:\Program Files\Common Files\CLAP\`.
 
 
-## Desktop artwork
+## Shared artwork and validation
 
-Both builds embed the same SP-16 artwork bank, including 600 crest frames, 240 whip-storm frames and 33 poses of the chrome Regen face. The crest and storm blend their 30 fps source frames at up to 60 Hz. The face blends adjacent poses independently. macOS 14 and later use the view’s display link. The score, filter curve and controls follow the instrument.
+Both desktop targets embed the original Thorn Crown artwork bank in `assets/native-panel/`. The desktop editor draws the score, parameter sections and XY plots at the window’s device scale. Cocoa and Win32 present the same editor and send pointer events through the same hit targets. The step editor shares the hardware version’s audition and saved-edit logic.
 
-Normal builds use the committed bank. To repack the desktop artwork, run `mac-clap/tools/bake_razor.py` with the SP-16 checkout containing `assets/sp16-thorn/panel.bank` and `tools/sp16_thorn`, followed by a Chromium executable. The baker uses Python, Pillow and Playwright.
+Normal builds use the committed artwork. Run `python3 mac-clap/tools/bake_header.py --chromium PATH` with Pillow and Playwright to regenerate the desktop header and type masks. The desktop panel bank and its matching index are versioned together. The desktop wordmark keeps the full resolution of the original lettering. To refresh it, run `python3 mac-clap/tools/bake_wordmark.py` with Pillow installed. Run `python3 mac-clap/tools/bake_footer.py` with Pillow and Playwright to render the desktop storm from the original artwork. Pass `--chromium PATH` to use a local Chromium executable. The silver engraving, folding checkerboard and fluorescent stencil are available as [reusable animated panels](tools/footer-art/). Artwork and font credits are in [THIRD_PARTY.md](../THIRD_PARTY.md).
 
-The interface uses Barlow SemiBold and Barlow Condensed Bold Italic under the SIL Open Font License. Artwork and font credits are in [THIRD_PARTY.md](../THIRD_PARTY.md). The embedded PNG and JPEG decoder is Sean Barrett’s stb_image 2.30 under the MIT license. [Source and license](third_party/stb/stb_image.h)
+The desktop host test exercises all 36 parameter targets, editing at both ends of a 32-step score, project recall, MIDI learn, filter and LFO gestures, transport takeover, motion holds and native window resizing. Run `host_test --snap <directory> <plugin>` to capture the 16-step editor, the minimum window at Retina scale and a 32-step pattern. `--film <directory>` also captures five seconds of playback at 25 fps.

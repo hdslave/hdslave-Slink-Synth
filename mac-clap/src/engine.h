@@ -26,7 +26,7 @@
 #include "voice.h"
 
 #include <algorithm>
-#include <chrono>
+#include <limits>
 #include <cmath>
 #include <cstdint>
 
@@ -41,21 +41,31 @@ namespace tbmpc
 // at 48 kHz is about 1e-5 frames: a clock that falls on a block's first frame could otherwise come a frame late, by
 // how the host's rounding fell for that block, so the sound would depend on the block size.
 constexpr double clockSlack = 1.0e-3;
-// A place moved by up to a 64th note (in quarters: hdslaveOS's own jump tolerance) is not a jump. hdslaveOS works the
-// place out from its ticks, so it is not quite a straight line from block to block (a swung tick, a tick on a block's
-// edge, MTC's trim: up to 0.0021 of a quarter), and a plug-in two tracks play is run twice a block (its second call
-// told a block on, the next block's first a block back).
-constexpr double jumpBeats = 1.0 / 16.0;
-// CLAP rounds the place to 2^-31 beats: a move told as exactly a 64th note can read a hair over it.
-constexpr double jumpSlack = 1.0e-9;
+
+constexpr uint32_t shortGateFrames = 128;
+
+struct NoteAddress
+{
+    int key = -1;
+    int channel = -1;
+    int32_t id = -1;
+
+    bool matches (NoteAddress filter) const
+    {
+        return (filter.key < 0 || filter.key == key)
+            && (filter.channel < 0 || filter.channel == channel)
+            && (filter.id < 0 || filter.id == id);
+    }
+};
 
 class Engine
 {
 public:
     void prepare (double hostRate, uint32_t)
     {
-        rate = hostRate;
-        voice.prepare (hostRate);
+        rate = hostRate > 0.0 && std::isfinite(hostRate) ? hostRate : 48000.0;
+        convertedBpm = std::numeric_limits<double>::quiet_NaN();
+        voice.prepare (rate);
         reset();
     }
 
@@ -66,13 +76,15 @@ public:
         voice.gate (false, false);
         playing = false;
         lastClock = -1;
-        reached = -1.0e300;
         gateOffPending = false;
         regenPressed = false;
         frameCount = 0;
         clockedAt = -(int64_t (1) << 40); // no clock played yet
         clockedReset = false;
         held = 0;
+        shortOffPending = false;
+        auditionStep = -1;
+        auditionHasVoice = auditionOffPending = false;
     }
 
     // First values, before anything plays: the applet's Start(), then every parameter.
@@ -107,8 +119,11 @@ public:
                     // Either way the note sounding stops: a held key or a sequencer's gate belongs to the other mode.
                     notesMode = v >= 0.5f;
                     held = 0;
+                    shortOffPending = false;
                     seq.stop();
                     gateOffPending = false;
+                    auditionStep = -1;
+                    auditionHasVoice = auditionOffPending = false;
                     voice.gate (false, false);
                 }
                 break;
@@ -131,28 +146,37 @@ public:
     }
 
     // For the screen: the pattern, and whether the host's clock is moving it (TB-3PO mode, the host playing).
+    void useStepEdits(const sp16::SeedEdits& bank) { seq.useStepEdits(bank); }
+    void refreshStepEdits() { seq.refreshStepEdits(); }
+    void clearPendingActions() { regenPressed=false; auditionStep=-1; changed=0; }
+    void settle() { voice.settle(); }
+    float filterEnvelopeLevel() const { return voice.filterEnvelopeLevel(); }
+    void audition(int step) { if (!notesMode) auditionStep=step; }
     const Tb3po& sequencer() const { return seq; }
     bool running() const { return playing && ! notesMode; }
 
     // A MIDI note. TB-3PO: it transposes the pattern from the next step, and holds (as a CV keyboard's last note
     // does). Notes: it plays.
-    void note (int key, float velocity)
+    void note (int key, float velocity, int channel, int32_t noteId = -1)
     {
+        const NoteAddress address { key, channel, noteId };
         if (! notesMode)
         {
             midiTranspose = key - 60;
             updateTranspose();
             return;
         }
-        // A key played again while held (a host retriggering it before its note off: Melodee then sends one off for
-        // both) counts as let go first: on its own it strikes again, over another held key it glides as any note.
-        release (key);
+        // An unaddressed retrigger replaces the prior unaddressed event. Distinct IDs stay in
+        // the mono voice's last-note priority stack so either can be released independently.
+        release (address, true);
+        shortOffPending = false;
         const bool legato = held > 0;
         if (held == maxHeld)
-            std::copy (heldKeys + 1, heldKeys + maxHeld, heldKeys), std::copy (heldAccent + 1, heldAccent + maxHeld, heldAccent), --held;
-        heldKeys[held] = (int8_t) key;
-        heldAccent[held] = velocity >= accentVelocity - 1.0e-6f;
-        ++held;
+        {
+            std::copy (heldNotes + 1, heldNotes + maxHeld, heldNotes);
+            --held;
+        }
+        heldNotes[held++] = { address, velocity >= accentVelocity - 1.0e-6f, (int64_t) frameCount };
         const int32_t cv = (key - noteAtZeroVolts) * 128;
         if (legato)
             voice.glide (cv); // the gate stays open: no new envelope
@@ -161,36 +185,92 @@ public:
             voice.pitch (cv, cv);
             voice.gate (false, false); // still open (the key played again): shut on this frame, so both envelopes start over
         }
-        voice.gate (true, heldAccent[held - 1]);
+        voice.gate (true, heldNotes[held - 1].accent);
     }
 
-    // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), all notes off (CC 120, 123).
-    void midi (int status, int data1, int data2)
+    // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), reset all controllers
+    // (CC 121: bend and the wheel centred), All Sound Off (CC 120: panic in sequencer mode, below; in Notes
+    // mode CC 120 and All Notes Off (CC 123) release the notes on their channel).
+    void midi (int status, int data1, int data2, int channel)
     {
         if (status == 0xe0)
             voice.bendTo ((float) (((data2 << 7) | data1) - 8192) * (bendSemitones / 8192.0f));
         else if (status == 0xb0 && data1 == 1)
             voice.modWheelTo ((float) data2 / 127.0f);
-        else if (status == 0xb0 && (data1 == 120 || data1 == 123) && notesMode && held > 0)
-        {
-            held = 0;
-            voice.gate (false, false);
-        }
+        else if (status == 0xb0 && data1 == 121)
+            voice.bendTo (0.0f), voice.modWheelTo (0.0f);
+        else if (status == 0xb0 && (data1 == 120 || data1 == 123) && notesMode)
+            choke (-1, channel);
+        else if (status == 0xb0 && data1 == 120 && ! notesMode)
+            panic(); // All Sound Off only: All Notes Off leaves the sequencer step to its own gate
     }
 
-    void noteOff (int key)
+    // A choke (key -1: every key). Notes: as the key's note off. TB-3PO: a choke of every key shuts the sequencer's
+    // gate (one key's choke does nothing: keys only transpose the pattern).
+    void choke (int key, int channel = -1, int32_t noteId = -1)
+    {
+        const NoteAddress filter { key, channel, noteId };
+        if (notesMode)
+        {
+            noteOff (key, channel, noteId);
+            if (shortOffPending && shortAddress.matches (filter))
+            {
+                shortOffPending = false;
+                toNewestHeld();
+            }
+            return;
+        }
+        if (key < 0 && channel < 0 && noteId < 0)
+            panic();
+    }
+
+    // All Sound Off in sequencer mode: the gate the sequencer holds (a slid step can hold it past its timer) and a
+    // step the panel auditions shut now. The sequence goes on: the next clock plays its step as it would.
+    void panic()
+    {
+        seq.stop();
+        gateOffPending = false;
+        auditionStep = -1;
+        auditionHasVoice = auditionOffPending = false;
+        voice.gate (false, false);
+    }
+
+    // A key let go. With a note id (hosts other than hdslaveOS send them), only the note that id names: when a key
+    // was played again under a new id, the first note's off leaves the second sounding. Key -1 with an id: that note,
+    // whatever its key.
+    void noteOff (int key, int channel = -1, int32_t noteId = -1)
     {
         if (! notesMode || held == 0)
             return;
-        const bool wasTop = heldKeys[held - 1] == key;
-        release (key);
+        const NoteAddress filter { key, channel, noteId };
+        const HeldNote sounding = heldNotes[held - 1];
+        const bool wasTop = sounding.address.matches (filter);
+        const int before = held;
+        release (filter);
+        if (held == before || shortOffPending)
+            return;
+        if (wasTop && sounding.frame == (int64_t) frameCount)
+        {
+            // A note released before its first sample gets a minimum gate.
+            shortOffPending = true, shortOffIn = shortGateFrames, shortAddress = sounding.address;
+            return;
+        }
         if (held == 0)
             voice.gate (false, false);
         else if (wasTop)
+            toNewestHeld();
+    }
+
+    // The voice to the newest key still held (a glide, the gate open with its accent), or the gate shut if none is.
+    void toNewestHeld()
+    {
+        if (held == 0)
         {
-            voice.glide ((heldKeys[held - 1] - noteAtZeroVolts) * 128);
-            voice.gate (true, heldAccent[held - 1]);
+            voice.gate (false, false);
+            return;
         }
+        voice.glide ((heldNotes[held - 1].address.key - noteAtZeroVolts) * 128);
+        voice.gate (true, heldNotes[held - 1].accent);
     }
 
     // A value the engine set itself (a new seed from a reset, the seed and Seed Mode from Seed Back), once each: the
@@ -218,40 +298,36 @@ public:
     // The host's transport at the start of a process call of `frames`. barBeats: quarter notes in a bar.
     void transport (bool isPlaying, double beats, double bpm, double barBeats, uint32_t frames)
     {
-        perFrame = bpm / 60.0 / rate;
+        if (bpm != convertedBpm)
+        {
+            convertedBpm = bpm;
+            perFrame = (std::isnan(bpm) ? 120.0 : std::clamp(bpm,1.0,1000.0)) / 60.0 / rate;
+        }
         bar = barBeats > 0.0 ? barBeats : 4.0;
         const double window = (double) std::max (frames, lastBlock);
         lastBlock = frames;
         const bool started = ! playing;
         const double moved = std::fabs (beats - position);
-        // A place moved by up to a 64th note is not a jump either (jumpBeats): drift, followed as it is; unless it goes on
-        // past two clocks (Swing 75 at 1/64: a locate on, a MIDI clock catching up), which a jump lines up.
-        const bool relocateClock = started
-                                   || (moved > 0.5 * perFrame && moved >= window * perFrame
-                                       && (moved > jumpBeats + jumpSlack || (beats > position && clockAtOrBefore (beats) > lastClock + 1)));
-        voice.syncLfos (frameCount, (std::isnan (bpm) ? 120.0 : std::clamp (bpm, 1.0, 1000.0)) / 60.0 / rate, isPlaying && relocateClock, beats,
-                        isPlaying);
+        const bool relocateClock = started || (moved > 0.5 * perFrame && moved >= window * perFrame);
+        voice.syncLfos (frameCount, (std::isnan (bpm) ? 120.0 : std::clamp (bpm, 1.0, 1000.0)) / 60.0 / rate, isPlaying && relocateClock, beats);
         if (! isPlaying)
         {
             if (playing)
             {
                 // Stopped: the sequencer's gate shuts (the note releases); notes played by hand go on.
                 seq.stop();
-                if (! notesMode)
+                if (! notesMode && !auditionHasVoice)
                     voice.gate (false, false);
                 gateOffPending = false;
             }
             playing = false;
             return;
         }
-        // A Play, or a place other than where the last block ended by more than a block and a 64th note (a jump, a
-        // loop going round): line up again. Less than that is drift (a tempo change inside the last block, the host's
-        // place off its line), followed as it is: the clocks already played are not played again (a step back holds
-        // them until the song is past them again), one passed is played at once.
+        // A Play, or a place other than where the last block ended by more than a block (a jump, a loop going
+        // round): line up again. Less than that is drift (a tempo change inside the last block), followed as it is:
+        // the clocks already played are not played again, one passed is played at once.
         if (relocateClock)
             relocate (beats, window, started);
-        else if (beats < position)
-            reached = std::max (reached, position); // held: where the clocks got to, for a Clock Div change meanwhile
         playing = true;
         position = beats;
     }
@@ -280,9 +356,14 @@ public:
                     clock (lastClock);
                     continue;
                 }
-                const double untilClock = std::ceil (ahead - clockSlack);
-                if (untilClock < (double) run)
-                    run = (uint32_t) untilClock;
+                const double untilClock = ahead - clockSlack;
+                if (untilClock <= (double) (run - 1))
+                    run = (uint32_t) std::ceil (untilClock);
+            }
+            if (auditionStep >= 0)
+            {
+                playAudition(auditionStep);
+                auditionStep = -1;
             }
             if (gateOffPending)
             {
@@ -290,13 +371,35 @@ public:
                 {
                     gateOffPending = false;
                     seq.halfStepPassed();
-                    voice.gate (seq.gateCv > 0, seq.gateCv == Tb3po::gateAccent);
+                    if (!auditionHasVoice) voice.gate (seq.gateCv > 0, seq.gateCv == Tb3po::gateAccent);
                     TBMPC_TRACE (1);
                     continue;
                 }
                 run = std::min (run, gateOffIn);
             }
+            if (auditionOffPending)
+            {
+                if (auditionOffIn == 0)
+                {
+                    auditionOffPending = false;
+                    voice.gate(false,false);
+                    continue;
+                }
+                run = std::min(run,auditionOffIn);
+            }
+            if (shortOffPending)
+            {
+                if (shortOffIn == 0)
+                {
+                    shortOffPending = false;
+                    toNewestHeld();
+                    continue;
+                }
+                run = std::min (run, shortOffIn);
+            }
             voice.render (left, right, run, frameCount);
+            if (shortOffPending) shortOffIn -= run;
+            if (auditionOffPending) auditionOffIn -= run;
             frameCount += run;
             if (gateOffPending)
                 gateOffIn -= run;
@@ -350,19 +453,21 @@ private:
         return resetEvery() > 0 && lineOf (clockBeat (k)) != lineOf (clockBeat (k - 1));
     }
 
-    void relocate (double beats, double window, bool started)
+    void relocate (double beats, double, bool started)
     {
         const int64_t b = clockAtOrBefore (beats);
         const double late = (beats - clockBeat (b)) / perFrame; // frames since the host's clock b
         // A jump whose clock b came on the very frame a clock played here: a loop gone round inside a block (the host
         // tells only at the next one, so the clocks ran on past the loop's end; its end is its start). That clock was
         // b: it is not played again (the pattern would step twice); a bar reset that b would have made, it makes now.
-        // Otherwise, just past a clock (less than a block: a Play landing a hair late, a wrap seen early enough):
-        // that clock comes at once; further in, the next is the first.
+        // Otherwise, just past a clock (a Play landing a hair late, a wrap seen early enough): that clock comes at
+        // once; further in, the next is the first. "Just past" is a fixed window, not the host's block (as the MPC
+        // engine): at 4096-frame blocks a Play well into a step used to replay it, at 1-frame blocks a hair-late Play
+        // skipped it, so the same Play sounded different at different buffer sizes.
+        constexpr double playWindow = 128.0;
         const bool played = ! started && std::fabs ((double) ((int64_t) frameCount - clockedAt) - late) <= 2.0;
-        lastClock = played ? b : b - (late < window ? 1 : 0);
+        lastClock = played ? b : b - (late < playWindow ? 1 : 0);
         position = beats;
-        reached = -1.0e300;
         regridWanted = false;
         if (played && resetClock (b) && ! clockedReset)
             resetPulse();
@@ -384,11 +489,10 @@ private:
     }
 
     // Clock Div changed: count clocks on the new grid from here, without a burst of them. A clock of the new grid due
-    // on this frame (in the last frame's time) still comes. Here is where the clocks got to: while the place is held
-    // behind them, not the place.
+    // on this frame (in the last frame's time) still comes.
     void regrid()
     {
-        lastClock = clockAtOrBefore (std::max (position, reached) - perFrame * (1.0 - clockSlack));
+        lastClock = clockAtOrBefore (position - perFrame * (1.0 - clockSlack));
         regridWanted = false;
     }
 
@@ -406,10 +510,17 @@ private:
         clockedReset = resetClock (k);
         if (clockedReset)
             resetPulse();
+        const int32_t gateBefore = seq.gateCv;
         seq.clock();
         remember();
+        auditionStep = -1; // an actual clock takes priority at the same sample
         if (notesMode)
             return; // the count goes on; the notes play the voice
+        if (auditionHasVoice)
+        {
+            auditionHasVoice = auditionOffPending = false;
+            voice.gate(gateBefore>0,gateBefore==Tb3po::gateAccent);
+        }
         voice.pitch (seq.slideStart, seq.slideEnd);
         voice.gate (seq.gateCv > 0, seq.gateCv == Tb3po::gateAccent);
         if (seq.opened)
@@ -417,9 +528,30 @@ private:
             gateOffPending = true;
             // Half the step: at Swing 50 % half a grid, as before Swing; swung, half of this step's own length.
             const double length = swung() ? clockBeat (k + 1) - clockBeat (k) : stepBeats();
-            gateOffIn = (uint32_t) std::max (1.0, std::floor ((double) knob[ParamId::gate] * length / perFrame));
+            gateOffIn = (uint32_t) std::clamp (std::floor ((double) knob[ParamId::gate] * length / perFrame), 1.0, 4.0e9);
         }
         TBMPC_TRACE (0);
+    }
+
+    // One-shot UI audition uses the displayed step without moving the playhead or the MIDI transpose.
+    void playAudition(int step)
+    {
+        if (step >= seq.stepCount()) return;
+        const Tb3po* from=&seq;
+        Tb3po next;
+        if (!playing && seq.patternWaiting())
+        {
+            next=seq;
+            next.regenerate();
+            from=&next;
+        }
+        const int32_t cv=from->pitchOfStep(step);
+        voice.pitch(cv,cv);
+        voice.gate(false,false);
+        voice.gate(true,from->accented(step));
+        const double beatsPerFrame=perFrame>0.0 ? perFrame : 2.0/rate;
+        auditionOffIn=uint32_t(std::clamp(std::floor(knob[ParamId::gate]*stepBeats()/beatsPerFrame),1.0,4.0e9));
+        auditionOffPending=auditionHasVoice=true;
     }
 
     // Seed Back's memory: when a clock plays a pattern from a new seed, the seed before goes in, if its pattern played.
@@ -457,14 +589,16 @@ private:
         changed |= (1u << 0) | (1u << 1);
     }
 
-    // A key let go (or played again): out of the held list.
-    void release (int key)
+    void release (NoteAddress filter, bool retrigger = false)
     {
-        int n = 0;
+        int remaining = 0;
         for (int i = 0; i < held; ++i)
-            if (heldKeys[i] != key)
-                heldKeys[n] = heldKeys[i], heldAccent[n] = heldAccent[i], ++n;
-        held = n;
+        {
+            const auto& address = heldNotes[i].address;
+            if (! address.matches (filter) || (retrigger && address.id != filter.id))
+                heldNotes[remaining++] = heldNotes[i];
+        }
+        held = remaining;
     }
 
     void updateTranspose()
@@ -473,11 +607,11 @@ private:
         seq.setTransposeInput (semitones * 128);
     }
 
-    // The module seeds random() from micros() for a new seed; here, the time and a count of the seeds asked for.
+    // The module seeds random() from micros() for a new seed; here, no clock on the audio thread: the frames
+    // rendered, a count of the seeds asked for, and this engine's own address (so two instances differ).
     uint32_t entropy()
     {
-        const auto now = std::chrono::steady_clock::now().time_since_epoch();
-        const uint64_t us = (uint64_t) std::chrono::duration_cast<std::chrono::microseconds> (now).count();
+        const uint64_t us = frameCount ^ ((uint64_t) (uintptr_t) this >> 4);
         uint32_t x = (uint32_t) (us ^ (us >> 32)) ^ (0x9e3779b9u * ++draws);
         x ^= x >> 16, x *= 0x7feb352du, x ^= x >> 15;
         return x;
@@ -486,16 +620,23 @@ private:
     Tb3po seq;
     Voice voice;
     double rate = 48000.0, perFrame = 0.0, position = 0.0, bar = 4.0;
-    double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
+    double convertedBpm = std::numeric_limits<double>::quiet_NaN();
     float knob[ParamId::count] {};
     int transposeKnob = 0, midiTranspose = 0;
     bool playing = false, regridWanted = false, gateOffPending = false, regenPressed = false, notesMode = false;
     uint32_t changed = 0; // values to tell the host: bit 0 the seed, bit 1 Seed Mode
     // Mode: Notes: the keys held, oldest first.
     static constexpr int maxHeld = 16;
-    int8_t heldKeys[maxHeld] {};
-    bool heldAccent[maxHeld] {};
+    struct HeldNote
+    {
+        NoteAddress address;
+        bool accent = false;
+        int64_t frame = 0;
+    } heldNotes[maxHeld];
     int held = 0;
+    bool shortOffPending = false; // the note sounding let go on that frame: it keeps the voice until shortOffIn ends
+    uint32_t shortOffIn = 0;
+    NoteAddress shortAddress;
     // Seed Back: the seeds whose patterns played, oldest first.
     static constexpr int historySize = 16;
     uint16_t history[historySize] {};
@@ -503,6 +644,9 @@ private:
     uint16_t shownSeed = 0;
     bool shownPlayed = false, goingBack = false;
     int64_t lastClock = -1;
+    int auditionStep = -1;
+    bool auditionHasVoice = false, auditionOffPending = false;
+    uint32_t auditionOffIn = 0;
     uint32_t gateOffIn = 0, lastBlock = 0, draws = 0;
     uint64_t frameCount = 0; // frames rendered since prepare()
     int64_t clockedAt = 0;   // the frame the last clock came on

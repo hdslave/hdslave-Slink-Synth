@@ -17,7 +17,7 @@
   </tr>
 </table>
 
-[See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See all five silver MPC pages](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
+[See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
 
 ## hdslave plug-in license
 
@@ -27,20 +27,20 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 
 | Platform | Packaged build |
 | --- | --- |
-| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.0 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.0/Slink-0.9.0-MPC-Sample.zip) |
-| SP-16 with hdslaveOS-SP16 | [Slink 0.9.20 for hdslaveOS-SP16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.20/Slink-0.9.20-SP-16.zip) |
-| macOS, Apple Silicon and Intel | [Slink 0.9.14 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.14/Slink-0.9.14-macOS-universal.zip) |
-| Windows x64 | [Slink 0.9.14 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.14/Slink-0.9.14-Windows-x64.zip) |
+| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.21 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-MPC-Sample.zip) |
+| SP-16 with hdslaveOS-SP16 | [Slink 0.9.21 for hdslaveOS-SP16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-SP-16.zip) |
+| macOS, Apple Silicon and Intel | [Slink 0.9.21 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-macOS-universal.zip) |
+| Windows x64 | [Slink 0.9.21 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-Windows-x64.zip) |
 
-[0.9.14 desktop release notes and checksums](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.14) · [0.9.20 SP-16 release notes](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.20) · [Build the SP-16 panel](#hdslaveos-sp16)
+[Release notes](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · [SHA-256 checksums](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
 
-Slink **0.9.14** for desktop fixes a 64-bit Windows VST3 host crash (`SetWindowLongPtrW`), adds shared bounded artwork caching and stripped Windows binaries, fixes Win32 partial-paint, HiDPI, drag-capture and key-forwarding issues, and hardens VST3 preset-selector and flush handling. Both formats hold the same synth and editor and sound the same, sample for sample, at every buffer size. A project saved with either opens in the other. It has not yet been tried in a DAW, and the Windows build has not been run on Windows.
+Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
-The desktop gallery shows Slink playing Acid Line. The panel is unchanged from 0.9.11. The desktop transport has a heart and a step indicator. The framed whip animation lines up with the scale readout below the score. All 34 controls fit in the same window. [Full-resolution desktop still](docs/slink-desktop-0.9.11.png) · [Watch 20 seconds with audio](https://github.com/hdslave/hdslave-Slink-Synth/blob/desktop-v0.9.14/mac-clap/assets/slink-desktop-playback.mp4?raw=1) · [Desktop 0.9.14 source, controls, VST3 and MIDI](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.14/mac-clap)
+On MPC, open **Step Edit** to select and audition steps. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. [Desktop controls and installation](mac-clap/README.md)
 
-Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.0).
+Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.21).
 
-On hdslaveOS 0.8.3, select **Stage → Panel** to open Slink’s custom screen. Edit opens the host parameter list. On hdslaveOS 0.7.1, the custom screen also opens directly in Edit. Both use the `melodee.screen/1` extension. An MPC instance that has never received a screen callback uses 413,832 fewer bytes than in 0.5.3. It creates the page on first use.
+On hdslaveOS 0.11.0, select **Stage → PANEL** to open Slink’s custom screen. Edit opens the host parameter list. On hdslaveOS 0.7.1, the custom screen also opens directly in Edit. Both use the `melodee.screen/1` extension. An MPC instance that has never received a screen callback uses 413,832 fewer bytes than in 0.5.3. It creates the page on first use.
 
 TB-3PO's pattern generator, RNG, quantizer, and step/gate/accent/slide logic are ported line-for-line from Ornament & Crime's Hemisphere firmware (as in the Benisphere Suite): the same seed, density, and scale produce the exact same acid line as on the Eurorack module, verified tick-by-tick in the test suite (see [Tests](#tests)). The host transport drives clock and reset; the pads play the pattern's steps one at a time, on any bank an octave apart (see [MIDI notes and pads](#midi-notes-and-pads)). Under **hdslaveOS**, its **Press Plate** screen displays every step's note, gate, accent, and slide — with a **Blacklight Transfer** theme one press away (see [The screen](#the-screen)).
 
@@ -87,7 +87,7 @@ In the order Melodee's Edit page lists them, three to a page.
 The VCA's own envelope is fixed, as on the 303: it opens in 1 ms, decays slowly while the gate is held and closes
 in a few ms when the gate shuts.
 
-### Sine LFOs
+### Pitch and cutoff LFOs
 
 **TONE** has a pitch LFO for vibrato. **Amount** sets the depth from zero to ±2 semitones. At the bottom of
 **VOICE**, a separate LFO sweeps filter cutoff by up to ±3 octaves. In VOICE, Tuning sits directly above Volume.
@@ -95,6 +95,7 @@ in a few ms when the gate shuts.
 Each **Speed** knob goes from four beats per cycle to an eighth of a beat per cycle and follows the host BPM.
 Virtual detents lock the cycle to **1/1**, **3/4**, **1/2**, or **1/3** of a beat, with continuous speeds in between.
 Both LFOs run when playing notes with transport stopped. Each Amount starts at zero.
+On MPC 0.9.21, each LFO also has a Shape row. Select it with the wheel or turn the assigned pot to choose sine, triangle, square, rising ramp or falling ramp. The panel shows one cycle of the selected wave. Older projects open with both shapes set to sine.
 
 While the song plays they keep to its place: a Play or a jump sets them on it, and so does the place drifting more
 than 0.0025 of a quarter from their own count (MTC's speed trim adds up; before 0.8.2 they drifted off the song
@@ -285,8 +286,10 @@ These come from the applet's code and are kept so the plug-in plays what the mod
 
 ## The screen
 
+The controls below apply to Slink 0.9.21 for MPC Sample.
+
 Slink’s MPC panel opens in **Press Plate**: a stamped cobalt and aluminium panel with a lime melting smiley, whose drips jump on a
-four-step downbeat or an accented gate. A wide blue-chrome Slink wordmark fills the header. The silver surfaces have a fine horizontal grain, with antialiased labels and readouts. The three satin-chrome dials have a white pointer and a cobalt value arc. **Blacklight Transfer** pairs the chrome title with a navy header, a glossy lime smiley ticket and a recessed pitch roll. Antialiased type and shaded control panels carry through all five dark pages.
+four-step downbeat or an accented gate. A wide blue-chrome Slink wordmark fills the header. The silver surfaces have a fine horizontal grain, with antialiased labels and readouts. The three satin-chrome dials have a white pointer and a cobalt value arc. **Blacklight Transfer** pairs the chrome title with a navy header, a glossy lime smiley ticket and a recessed pitch roll. Antialiased type and shaded control panels carry across the dark pages.
 On CLOCK, select THEME and Push to switch. Push again to go back. The theme holds for this
 instance on every page, in Edit and Stage, until Melodee restarts; projects and presets keep only the sound.
 
@@ -295,6 +298,7 @@ instance on every page, in Edit and Stage, until Melodee restarts; projects and 
   filled block; a rest is hollow), accent (a diamond) and outgoing slide (an arrow), the playing column lit. A
   32-step pattern stacks two banks of 16. The wheel dials the seed and locks it, so the pattern you dial is kept; a stopped edit updates the score immediately. During playback the window reads PENDING until the next clock; Push is Regen;
   Shift + Push is Seed Back. K1-K3: Cutoff, Resonance, Env Mod. [docs/screen.md](docs/screen.md) has the details.
+- **STEP EDIT** opens with Minus from Pattern. Turn the wheel to select any active step, including steps 17–32. K1 sets pitch, K2 sets accent and K3 sets slide. Shift + Minus or Plus changes pitch by one semitone. Push toggles the gate. Shift + Push auditions the selected step while stopped in Sequence mode. Plus returns to Pattern. The first edit locks a random pattern to its seed. Projects save these edits, and the physical pads keep their bank and octave assignments.
 - **VOICE** and **TONE**: the voice's knobs, beside the filter's response (Cutoff's reading marked). VOICE ends with the cutoff LFO. TONE ends with the pitch LFO.
 - **SEQUENCER** and **CLOCK**: SEQUENCER pairs its settings with the score. On the silver CLOCK page, Clock Div, Swing, Reset and Theme sit above a full-width score.
 
@@ -340,11 +344,11 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 ## hdslaveOS-SP16
 
-**Slink 0.9.20** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Projects saved with 0.9.19 keep their notes, manual step edits and preset settings. The two new waveform parameters default to Sine.
+**Slink 0.9.21** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
 
-**Pattern** opens first. Turn SELECT or tap a numbered header to select a step. The first four bottom encoders edit its pitch, gate, accent and slide. Pitch reads as a note and octave. Press SELECT while stopped in Sequence mode to audition it. Drag a pitch mark or note key vertically to change pitch, or paint across a Gate, Accent or Slide row. The first manual edit locks a random pattern to its displayed seed. For a long pattern, tap the large step counter to switch halves.
+**Pattern** opens first. Turn SELECT or tap a numbered header to select a step. The first four bottom encoders edit its pitch, gate, accent and slide. Pitch reads as a note and octave. Press SELECT while stopped in Sequence mode to audition it. Drag a pitch mark or note key vertically to change pitch, or paint across a Gate, Accent or Slide row. The first manual edit locks a random pattern to its displayed seed. Pattern and Perform share each seed’s step edits. A fresh seed starts at its generated pitches. Returning to an edited seed restores its notes, including after a project reload. For a long pattern, tap the large step counter to switch halves.
 
-**Perform** has two touch pads above the sequence. Drag the left pad to change cutoff and resonance against the filter response. The right pad controls Env Mod and Decay. Its glow follows the filter envelope, and a faint crosshair marks the touch position. The sequence uses one row for up to 16 steps and a second for longer patterns. Tap a step or turn SELECT to choose it. Press SELECT to frame the step in blue, turn to change pitch by semitones, then press again to leave pitch editing. The fixed pitch scale makes each edit visible against its neighbours.
+**Perform** has two touch pads above the sequence. Drag the left pad to change cutoff and resonance against the filter response. The right pad controls Env Mod and Decay. Its glow follows the filter envelope, and a faint crosshair marks the touch position. The sequence uses one row for up to 16 steps and a second for longer patterns. Turn SELECT to browse. Tap a step, or press SELECT on the highlighted step, to frame it in blue. Turn to change its pitch by semitones. Press SELECT again to browse. The fixed pitch scale makes each edit visible against its neighbours.
 
 **Pattern Generation** is available from every page. Tap **Edit** beneath **Regen** to put Seed Mode, Seed, Mutate, Density, Scale and Root on the bottom encoders. Edit starts off whenever the screen opens. Tap it again to return to the page’s encoders. **Play** starts a local preview at the host tempo. **Stop** ends it. Starting the host transport takes over and the button reads **Sync**. Tap the seed value to go back, drag its barcode to adjust it, or tap **Regen** for a fresh seed.
 
@@ -370,7 +374,7 @@ The panel supports the sp16plugins 0.2 screen and remote-control extensions and 
 
 While stopped, turning **Density** updates the displayed steps immediately. Press SELECT on Pattern to audition the note shown. During playback, the grid follows the sequencer as it applies Density on the next clock.
 
-In **Sequence** mode, tap a step number or slide across the numbered headers to audition individual steps. The physical pads do the same in the host’s **Scale** pad mode with the chromatic scale, centre window and zero key shift. MIDI notes 60–75 address the first sixteen steps. A pattern longer than sixteen extends that range, up to note 91. Other notes transpose the sequence. In **Notes** mode the pads play chromatic pitches. **Regen** resets the generator and **Seed back** recalls a previous seed. The six factory patches are under the host’s **Presets** menu.
+In **Sequence** mode on Pattern, tap a numbered header to select a step. Press SELECT while stopped to hear it, or scrub across the headers to hear successive steps. The physical pads do the same in the host’s **Scale** pad mode with the chromatic scale, centre window and zero key shift. MIDI notes 60–75 address the first sixteen steps. A pattern longer than sixteen extends that range, up to note 91. Other notes transpose the sequence. In **Notes** mode the pads play chromatic pitches. **Regen** resets the generator and **Seed back** recalls a previous seed. The six factory patches are under the host’s **Presets** menu.
 
 The freesp16 toolchain builds and tests the device plug-in with this command.
 
@@ -383,7 +387,9 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 
 ### SP-16 performance
 
-At 48 kHz and 128 frames per block, Cortex-A9 QEMU counted the following average ARM instructions inside Slink’s audio callback. Each run used 375 blocks. The baseline is `5e2d831`.
+On Cortex-A9 QEMU, reading all 128 step controls took about 12,452 ARM instructions in 0.9.21, down from 58,626 in the preceding per-seed preview. Reading the 32 pitches took 1,730 instructions, down from 14,402. The host read all controls 100 times across a project containing 16 edited seeds and received identical values on both builds.
+
+For the earlier 0.9.20 audio optimization, Cortex-A9 QEMU counted the following average ARM instructions inside Slink’s audio callback at 48 kHz and 128 frames per block. Each run used 375 blocks. The baseline is `5e2d831`.
 
 | Patch | Baseline | Optimized |
 | --- | ---: | ---: |
@@ -413,7 +419,7 @@ tools/bench.sh                  # instruction counts (needs Melodee's melodee-pr
 make scales                     # remakes src/scales.h from tools/oc-source/ (any machine with Python 3)
 ```
 
-The desktop CLAP and VST3 build from `mac-clap/` on the desktop release line, tag [desktop-v0.9.14](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.14/mac-clap#build-vst3-macos). This branch's `mac-clap/` is an older desktop copy.
+The macOS and Windows CLAP and VST3 builds share the desktop source in this checkout. [Desktop build guide](mac-clap/README.md#build-vst3-macos)
 
 `build.sh` runs `make` in Melodee's arm64 build image (Debian bookworm, g++ 12): the plug-in links libstdc++ and libgcc
 statically and needs only the MPC's libc and libm.

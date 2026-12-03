@@ -77,3 +77,9 @@ step-pads-playing 5bd8474f1c282ea9
 step-pads-playing-block-37 5bd8474f1c282ea9
 step-pads-banks 1aaddb95ec1c0f35
 notes-banks ad6884f64d4e681d
+sine-1-0 6d84e1470d812f15
+sine-1-1 6d84e1470d812f15
+sine-2-0 a137c25cdbc201f5
+sine-2-1 b066aae38e67d0c1
+sine-3-0 e6100da8478f6ae5
+sine-3-1 f8b455a392507b35

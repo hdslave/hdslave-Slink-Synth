@@ -3,10 +3,10 @@ b5bbf87d5ffbe75a pattern-32
 3caeac3dbf0b7e61 pending
 4293db38bdf591cc random
 c945f9f319b5b92f notes
-86916e703a30a778 voice-303
-be9466cb97f82293 voice-twin
-2bf9969075661d31 voice-18db
-50a546257d59478e tone-drive
+b7c99c38ff47b459 voice-303
+49e7f3804493ac2a voice-twin
+a3a19fbabacffe78 voice-18db
+12d3bc096a3422a3 tone-drive
 3721c7c235bb9962 tb3po-scale
 cc4b7133cc5ef7d2 clock-swing
 afab5cb3928294fd shift

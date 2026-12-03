@@ -39,7 +39,7 @@ void check (bool ok, const char* message)
 
 struct Rig
 {
-    std::atomic<float> values[paramCount] {};
+    ParameterValue values[paramCount] {};
     PatternState mailbox;
     PatternView v {};
     Screen screen { values, mailbox };
@@ -48,7 +48,7 @@ struct Rig
 
     explicit Rig (bool blacklight = false)
     {
-        for (unsigned i = 0; i < paramCount; ++i) values[i].store (paramTable[i].def);
+        for (unsigned i = 0; i < paramCount; ++i) values[i].recall(paramTable[i].def,0);
         set (P::seed, 0xA7F2);
         set (P::seedMode, 1);
         set (P::scale, 2);
@@ -64,7 +64,7 @@ struct Rig
         v.slides = 0x912220a2u;
         constexpr int phrase[] = { 0, 7, 3, 5, 12, 10, 7, 3, 0, 2, 3, 7, 14, 12, 7, 5,
                                    0, 3, 5, 10, 7, 14, 12, 10, -2, 2, 5, 7, 3, 0, -2, 0 };
-        for (int i = 0; i < 32; ++i) v.pitch[i] = (phrase[i] + 12) * 128;
+        for (int i = 0; i < 32; ++i) v.generatedPitch[i] = v.pitch[i] = (phrase[i] + 12) * 128;
         h.playing = true;
         h.accent = 0xff7a5c;
         h.nowMs = 1000;
@@ -78,7 +78,7 @@ struct Rig
         check (i >= 0, "fixture parameter id");
         return i;
     }
-    void set (uint32_t id, float val) { values[index (id)].store (val); }
+    void set (uint32_t id, float val) { values[index(id)].exchange(val,std::memory_order_relaxed); }
     float get (uint32_t id) const { return values[index (id)].load(); }
     hdui::Edits key (Key key, int amount = 0, bool shift = false)
     {
@@ -150,7 +150,7 @@ void configure (Rig& r, int i)
         r.v.steps = 32;
         r.v.current = 31;
         r.set (P::steps, 32);
-        for (int step = 0; step < 32; ++step) r.v.pitch[step] = int16_t ((step * 7 % 24) * 128 + step % 3 * 32);
+        for (int step = 0; step < 32; ++step) r.v.generatedPitch[step] = r.v.pitch[step] = int16_t ((step * 7 % 24) * 128 + step % 3 * 32);
     }
     if (i == 18)
     {
@@ -262,8 +262,8 @@ void controls()
     check (r.get (P::cutoff) == .5f + 1.f/128 - 1.f/1024 + 1.f/16, "plain, fine and coarse");
     r.key (Key::push);
     r.key (Key::wheel, INT32_MAX);
-    bindings (r, P::cutoffLfoSpeed, hdui::noParam, hdui::noParam);
-    r.key (Key::wheel, -3);
+    bindings (r, P::cutoffLfoShape, hdui::noParam, hdui::noParam);
+    r.key (Key::wheel, -4);
     bindings (r, P::tuning, P::volume, P::cutoffLfoAmount);
     r.go (1);
     bindings (r, P::glide, P::slideTime, P::filter);
@@ -288,7 +288,8 @@ void controls()
     bindings (r, P::cutoff, P::resonance, P::envMod);
     r.key (Key::nudge, -1);
     hdui::Edits e;
-    check (!r.screen.input (Key::nudge, -1, false, e), "first group boundary");
+    check (r.screen.input(Key::nudge,-1,false,e), "Pattern shortcut to Step Edit");
+    r.key(Key::nudge,1);
     for (int n = 0; n <= 32; ++n)
     {
         r.v.steps = n;
@@ -302,7 +303,9 @@ void controls()
     r.paint();
     check (!r.screen.animating (r.h), "stopped sleeps");
     r.go (4);
-    check (!r.screen.input (Key::nudge, 1, false, e), "last group boundary");
+    check (r.screen.input(Key::nudge,1,false,e), "Clock opens Step Edit");
+    bindings(r,tbmpc::sp16::stepParamBase,tbmpc::sp16::stepParamBase+2,tbmpc::sp16::stepParamBase+3);
+    check (r.screen.input(Key::nudge,1,false,e), "Step Edit returns to Pattern");
     check (before == allocations, "allocation-free input, update, paint and knobs");
 }
 

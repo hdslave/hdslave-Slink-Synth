@@ -2,6 +2,7 @@
 #pragma once
 
 #include "params.h"
+#include "parameter_value.h"
 #include "ui/groups.h"
 
 #include <atomic>
@@ -16,16 +17,10 @@ struct PatternView
     int32_t steps, current, seed, running;
     uint32_t gates, slides, accents;  // a bit a step
     int16_t pitch[32];                // each step's pitch CV, 1/128 semitone
-#ifdef TBMPC_SP16
     int16_t generatedPitch[32];       // same ruler, before manual edits
-#endif
     bool operator== (const PatternView& o) const { return std::memcmp (this, &o, sizeof (*this)) == 0; }
 };
-#ifdef TBMPC_SP16
 static_assert (sizeof (PatternView) == 156, "no padding: compared and copied as bytes");
-#else
-static_assert (sizeof (PatternView) == 92, "no padding: compared and copied as bytes");
-#endif
 
 class PatternState
 {
@@ -43,12 +38,19 @@ public:
     }
     PatternView read() const
     {
-        PatternView v;
+        uint32_t last=1;
+        PatternView result{};
+        readIfChanged(last,result);
+        return result;
+    }
+    void readIfChanged(uint32_t& last,PatternView& v) const
+    {
         for (;;)
         {
             const uint32_t before = version.load (std::memory_order_acquire);
             if (before & 1u)
                 continue;
+            if (before==last) return;
             uint64_t words[words64];
             for (int i = 0; i < words64; ++i)
                 words[i] = data[i].load (std::memory_order_relaxed);
@@ -56,7 +58,8 @@ public:
             if (version.load (std::memory_order_relaxed) == before)
             {
                 std::memcpy (&v, words, sizeof (v));
-                return v;
+                last=before;
+                return;
             }
         }
     }
@@ -69,6 +72,7 @@ private:
 
 } // namespace tbmpc
 
+#include "step_controls.h"
 #include "ui/plots.h"
 #include "ui/pitch_roll.h"
 
@@ -89,15 +93,23 @@ class Screen final
     static uint64_t bit (uint32_t id) { return uint64_t (1) << id; }
 
 public:
-    Screen (const std::atomic<float>* values, const PatternState& pattern) : values (values), pattern (pattern) {}
+    Screen (const ParameterValue* values, const PatternState& pattern) : values (values), pattern (pattern) {}
 
     void update (uint64_t) { view = pattern.read(); }
+    void setView (const PatternView& score) { view = score; }
+    bool editingSteps() const { return group == stepPage; }
 
     // Keep sampling a moving score, including when Melodee suspends processing between clocks.
     bool animating (const Host& h) const { return h.playing && view.running && plots::stepCount (view) > 0; }
 
     void knobs (uint32_t ids[3]) const
     {
+        if (group == stepPage)
+        {
+            const uint32_t pitch = sp16::stepParamBase + selectedStep() * sp16::stepParamSlots;
+            ids[0] = pitch; ids[1] = pitch + 2; ids[2] = pitch + 3;
+            return;
+        }
         for (int k = 0; k < 3; ++k)
         {
             const auto id = cardField (k);
@@ -108,12 +120,31 @@ public:
     bool input (hdui::Key key, int amount, bool shift, hdui::Edits& out)
     {
         using hdui::Key;
+        if (editingSteps() && shift && (key == Key::wheel || key == Key::nudge))
+        {
+            out.pitchStep = selectedStep();
+            out.pitchDelta = amount;
+            return true;
+        }
         if (key == Key::nudge && !editing)
         {
-            const int next = std::clamp (group + (amount > 0) - (amount < 0), 0, 4);
+            if (!amount) return false;
+            const int next = (group + (amount > 0 ? 1 : -1) + pageCount) % pageCount;
             if (next == group) return false;
             group = next;
             row = 0;
+            return true;
+        }
+        if (group == stepPage)
+        {
+            if (key == Key::wheel)
+                step = int(std::clamp<int64_t>(int64_t(selectedStep()) + amount, 0, activeSteps() - 1));
+            else if (key == Key::push)
+            {
+                if (shift) out.audition = selectedStep();
+                else out.toggleGate = selectedStep();
+            }
+            else return false;
             return true;
         }
         if (group == 0)
@@ -161,7 +192,8 @@ public:
         picture.background = theme == Theme::blacklight ? hdui::ticketInk.bg : hdui::pressInk.bg;
         picture.smoothType = true;
         const bool page = whole || group != lastGroup;
-        const bool selection = page || row != lastRow || editing != lastEditing;
+        const bool selection = page || row != lastRow || editing != lastEditing || selectedStep() != lastStep;
+        step = selectedStep();
         const bool patternChanged = !(lastView == view);
         const bool transport = lastHost.playing != h.playing;
         uint64_t parameters = 0;
@@ -185,9 +217,11 @@ public:
         const bool panel = group < 3 ? (parameters & bit (ParamId::cutoff)) != 0
                                      : (parameters || patternChanged || transport);
         const Changes changed { page, selection, page || transport || patternChanged, publication, position, panel, parameters };
-        bool drew = theme == Theme::blacklight ? paintBlacklight (pixels, stride, whole, h, slip, changed)
+        bool drew;
+        if (group == stepPage) drew = paintStepPage(pixels,stride,whole,h,changed);
+        else drew = theme == Theme::blacklight ? paintBlacklight (pixels, stride, whole, h, slip, changed)
                                                : paintPressPlate (pixels, stride, whole, h, slip, changed);
-        if (selection || parameters || pots || h.shift != lastHost.shift || h.accent != lastHost.accent)
+        if (group != stepPage && (selection || parameters || pots || h.shift != lastHost.shift || h.accent != lastHost.accent))
             drew |= picture.region<320,33> (pixels, stride, whole, 0, 185, [&](Raster& r) {
                 if (theme == Theme::blacklight) ticketCardBase (r);
                 if (h.shift) legend (r);
@@ -195,6 +229,7 @@ public:
                 else if (theme == Theme::blacklight) ticketCards (r, h);
                 else cards (r, h);
             });
+        lastStep = step;
         lastSlip = slip;
         paintedTheme = theme;
         lastGroup = group;
@@ -206,14 +241,17 @@ public:
     }
 
 private:
-    const std::atomic<float>* values;
+    const ParameterValue* values;
     const PatternState& pattern;
     hdui::Picture picture;
     float sampled[paramCount] {};
     PatternView view {}, lastView {};
     Host lastHost {};
     Theme theme = Theme::pressPlate, paintedTheme = Theme::pressPlate;
-    int group = 0, row = 0, lastGroup = -1, lastRow = 0;
+    static constexpr int pageCount = int(std::size(layout::groups)), stepPage = pageCount - 1;
+    int group = 0, row = 0, lastGroup = -1, lastRow = 0, step = 0, lastStep = -1;
+    int activeSteps() const { return std::clamp(int(liveValue(ParamId::steps)),1,32); }
+    int selectedStep() const { return std::min(step,activeSteps()-1); }
     bool editing = false, lastEditing = false;
     bool pulse = false;
     uint64_t pulseStart = 0;
@@ -223,6 +261,22 @@ private:
     float val (uint32_t id) const { return sampled[paramIndex (id)]; }
     const hdui::Group& fields() const { return layout::groups[group]; }
     TextContext context() const { return { val (ParamId::resonance), val (ParamId::filter), val (ParamId::peakSpread) }; }
+
+    bool waveIndicator(const Raster& r, uint32_t id, int x, int y, int w, int h, Ink color) const
+    {
+        if (id != ParamId::pitchLfoShape && id != ParamId::cutoffLfoShape) return false;
+        const auto shape = LfoShape(int(val(id)));
+        int last = 0;
+        for (int col=0; col<w; ++col)
+        {
+            const float value = ToneLfo::waveValue(double(col)/w,shape);
+            const int at = int(std::lround((1-value)*.5f*(h-1)));
+            if (!col) last = at;
+            r.box(x+col,y+std::min(at,last),1,std::abs(at-last)+1,color);
+            last = at;
+        }
+        return true;
+    }
 
     template<size_t N> void formatted (uint32_t id, char (&text)[N]) const
     {
@@ -327,7 +381,7 @@ private:
                         {
                             char s[32];
                             formatted (ParamId::cutoff, s);
-                            plots::response (r, context(), val (ParamId::cutoff), s);
+                            plots::response<320-listW,true> (r, context(), val (ParamId::cutoff), s);
                         }
                         else mini (r, h);
                     });
@@ -429,6 +483,11 @@ private:
         formatted (f.id, value);
         constexpr int left = 16, end = 257;
         const int labelEnd = r.text (left, 3, f.label, ink::live);
+        if (waveIndicator(r,f.id,end-38,2,38,10,ink::paper))
+        {
+            if (editing) r.box(left,12,labelEnd-left-1,1,ink::violet);
+            return;
+        }
         const bool large = r.readingWidth (value, true) <= end-labelEnd-10;
         const int valueX = end - r.readingWidth (value, large);
         r.reading (valueX, large ? -1 : 0, end, value, ink::paper, large);
@@ -460,6 +519,7 @@ private:
             formatted (f.id, value);
             const int labelEnd = r.text (7, y+3, f.label, ink::bg);
             const int right = r.w-7;
+            if (waveIndicator(r,f.id,right-30,y+3,30,8,ink::bg)) continue;
             const auto& face = r.faceWidth (value, pressType::label) <= right-labelEnd-3
                              ? pressType::label : pressType::caption;
             const int valueX = right-r.faceWidth (value, face);
@@ -580,7 +640,8 @@ private:
                 r.reading (x+3, 14, cx-14, k == 0 ? "Push" : "Button", ink::bg);
                 continue;
             }
-            r.fittedValue (x+3, 14, textEnd, s, ink::bg);
+            if (!waveIndicator(r,id,x+5,16,34,10,ink::bg))
+                r.fittedValue (x+3, 14, textEnd, s, ink::bg);
             const int angle = std::clamp (int (std::lround (48*(val (id)-p.min)/(p.max-p.min))), 0, 48);
             constexpr int dialSize = int (sizeof silver::mpcDialRows[0]);
             for (int j = 0; j < dialSize; ++j)
@@ -601,6 +662,55 @@ private:
                 r.frame (mx-2, my-2, 5, 5, ink::paper);
             }
         }
+    }
+
+    bool paintStepPage(uint32_t* pixels, int stride, bool whole, const Host& h, const Changes& changed)
+    {
+        using namespace hdui;
+        const auto& pal = theme == Theme::blacklight ? ticketInk : pressInk;
+        bool drew = false;
+        if (changed.page)
+            drew |= picture.region<320,34>(pixels,stride,whole,0,0,[&](Raster& r) {
+                r.box(0,0,320,34,pal.field);
+                r.reading(8,8,200,"STEP EDIT",pal.paper);
+                r.right(312,12,"PLUS  PATTERN",pal.muted);
+            });
+        if (changed.score || changed.selection || (changed.parameters & bit(ParamId::steps)))
+            drew |= picture.region<320,100>(pixels,stride,whole,0,34,[&](Raster& r) {
+                const int count = activeSteps(), bankSize = std::min(count,16);
+                for (int i=0; i<count; ++i)
+                {
+                    const int x = (i%16)*320/bankSize, end = (i%16+1)*320/bankSize;
+                    const int height = count>16 ? 49 : 98, y = (i/16)*50;
+                    const bool gated = (view.gates >> i) & 1u;
+                    r.box(x+1,y+1,end-x-2,height-1,pal.field);
+                    char number[4];
+                    std::snprintf(number,sizeof(number),"%d",i+1);
+                    r.faceText(x+3,y+5,end-1,number,pal.muted,pressType::compact);
+                    char note[12];
+                    sp16::formatStepNote(view.pitch[i],note,sizeof(note));
+                    r.faceText(x+2,y+height/2,end-1,note,gated ? pal.paper : pal.muted,pressType::compact);
+                    if (gated) r.box(x+3,y+height-7,end-x-6,2,pal.live);
+                    if (h.playing && view.running && i==view.current) r.box(x+2,y+2,end-x-4,2,pal.pink);
+                    if (i==step) r.frame(x,y,end-x,height,pal.violet);
+                }
+            });
+        if (changed.score || changed.selection || changed.page || h.shift!=lastHost.shift)
+            drew |= picture.region<320,84>(pixels,stride,whole,0,134,[&](Raster& r) {
+                char title[40], note[12];
+                sp16::formatStepNote(view.pitch[step],note,sizeof(note));
+                std::snprintf(title,sizeof(title),"STEP %02d   %s",step+1,note);
+                r.reading(7,4,205,title,pal.paper);
+                r.right(314,8,(view.gates >> step)&1u ? "GATE ON" : "GATE OFF",pal.live);
+                r.text(7,32,"WHEEL  STEP       PUSH  GATE",pal.muted);
+                r.text(7,45,"SHIFT +/-  PITCH   SHIFT PUSH  AUDITION",pal.muted);
+                const bool accent=(view.accents>>step)&1u, slide=(view.slides>>step)&1u;
+                r.box(0,63,320,1,pal.rule);
+                r.text(6,71,"K1 PITCH",pal.paper);
+                r.text(108,71,"K2 ACCENT",accent ? pal.live : pal.muted);
+                r.text(219,71,"K3 SLIDE",slide ? pal.live : pal.muted);
+            });
+        return drew;
     }
 
     bool paintBlacklight (uint32_t* pixels, int stride, bool whole, const Host& h, int slip, const Changes& d);

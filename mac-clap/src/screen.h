@@ -1,5 +1,6 @@
 // Slink instrument screen. See docs/screen.md for its score and controls.
 #pragma once
+#include "parameter_value.h"
 
 #include "params.h"
 #include "pattern_view.h"
@@ -77,7 +78,7 @@ class Screen final
     static uint64_t bit (uint32_t id) { return uint64_t (1) << id; }
 
 public:
-    Screen (const std::atomic<float>* values, const PatternState& pattern) : values (values), pattern (pattern) {}
+    Screen (const ParameterValue* values, const PatternState& pattern) : values (values), pattern (pattern) {}
 
     void update (uint64_t) { view = pattern.read(); }
 
@@ -192,7 +193,7 @@ public:
     }
 
 private:
-    const std::atomic<float>* values;
+    const ParameterValue* values;
     const PatternState& pattern;
     hdui::Picture picture;
     float sampled[paramCount] {};

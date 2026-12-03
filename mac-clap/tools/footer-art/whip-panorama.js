@@ -1,6 +1,6 @@
 // Model space matches the 167 × 24 compact study. The heavy roots come in over
 // the top or bottom edge; free tips overlap the neighbouring whips in one depth buffer.
-function makeFooterPanorama(viewWidth=672){
+function makeFooterPanorama(){
   const width=672;
   const ribbons=[
     {x:0,width:1,hand:1,phase:0,points:[
@@ -40,12 +40,12 @@ function makeFooterPanorama(viewWidth=672){
     return marks.flatMap(mark=>{
       const [lo,hi]=extent(mark);
       return [0,-width,width].map(shift=>mark.x+shift)
-        .filter(x=>x+hi>=0 && x+lo<viewWidth)
+        .filter(x=>x+hi>=0 && x+lo<width)
         .map(x=>({...mark,x}));
     });
   }
   return {
-    width:viewWidth,
+    width,
     ribbons:wrap(ribbons,r=>{
       const xs=r.points.map(p=>p[0]);
       // Include the oscillating tips, swept quills and glints at their full reach.

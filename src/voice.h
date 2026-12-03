@@ -123,10 +123,8 @@ public:
         meg = veg = sweep = 0.0f;
         clipIn = 0.0f;
         driving = false;
-#ifdef TBMPC_SP16
         clipIntegralValid = false;
         dirtyKnobs = ~uint64_t {0};
-#endif
         megAttacking = vegAttacking = gateOpen = accentOn = false;
         sliding = noteGlide = false;
         slideFrames = 0;
@@ -165,24 +163,18 @@ public:
         {
             auto& lfo = id == ParamId::pitchLfoSpeed ? pitchLfo : cutoffLfo;
             lfo.setRate (v, lfoClock.beatAt (frame));
-#ifdef TBMPC_SP16
             sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
-#endif
         }
-#ifdef TBMPC_SP16
         else if (id == ParamId::pitchLfoShape || id == ParamId::cutoffLfoShape)
         {
             auto& lfo = id == ParamId::pitchLfoShape ? pitchLfo : cutoffLfo;
             lfo.setShape(static_cast<LfoShape>(v));
             sharedLfoWave = pitchLfo.sameWave(cutoffLfo);
         }
-#endif
         else
         {
             dirty = true;
-#ifdef TBMPC_SP16
             dirtyKnobs |= uint64_t {1} << id;
-#endif
         }
     }
 
@@ -299,19 +291,12 @@ private:
     {
         pitchLfo.sync();
         cutoffLfo.sync();
-#ifdef TBMPC_SP16
         sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
-#endif
     }
 
     bool knobChanged (uint32_t id) const
     {
-#ifdef TBMPC_SP16
         return (dirtyKnobs & (uint64_t {1} << id)) != 0;
-#else
-        (void) id;
-        return true;
-#endif
     }
 
     // A silent sample: the filter starts clean at the next gate; the MEG, the accent sweep and the slide go on.
@@ -332,9 +317,7 @@ private:
     {
         if (! sliding)
             return;
-#ifdef TBMPC_SP16
         const float previousPitch = pitchOct;
-#endif
         if (noteGlide || glide303())
         {
             pitchOct += (targetOct - pitchOct) * glideCoeff;
@@ -346,11 +329,7 @@ private:
             slideToFrame(); // this sample's place on the applet's slide, then the next
             ++slideFrames;
         }
-#ifdef TBMPC_SP16
         tuneMoved |= pitchOct != previousPitch;
-#else
-        tuneMoved = true;
-#endif
     }
 
     // The applet's slide at frame slideFrames after the step: one tick at the step, one more each 1/16666.7 s.
@@ -430,9 +409,7 @@ private:
             sweepCoeff = 1.0f - (float) std::exp (-1.0 / (sweepSeconds * rate));
         }
         square = knob[ParamId::waveform] >= 0.5f;
-#ifdef TBMPC_SP16
         dirtyKnobs = 0;
-#endif
         dirty = false;
         moving = true;
     }
@@ -443,9 +420,7 @@ private:
             retarget();
         if (! moving)
             return;
-#ifdef TBMPC_SP16
         const float previousTune = smooth[tune];
-#endif
         float far = 0.0f;
         for (int k = 0; k < smoothed; ++k)
         {
@@ -465,11 +440,7 @@ private:
                 smooth[k] = target[k];
             moving = false;
         }
-#ifdef TBMPC_SP16
         tuneMoved |= smooth[tune] != previousTune;
-#else
-        tuneMoved = true;
-#endif
     }
 
     [[gnu::always_inline]] float sample (uint64_t frame)
@@ -545,11 +516,7 @@ private:
         float cutoff = smooth[cutBase] + meg * smooth[envDepth] + sweep * accentOctaves;
         if (cutoffMod)
         {
-#ifdef TBMPC_SP16
             const float modulation = pitchMod && sharedLfoWave ? pitchLfoSample : cutoffLfo.valueAt (beat);
-#else
-            const float modulation = cutoffLfo.valueAt (beat);
-#endif
             cutoff += smooth[cutoffDepth] * modulation;
         }
         const float angle = exp2Fast (cutoff);
@@ -679,7 +646,6 @@ private:
         clipIn = x;
         driving = true;
         const float d = x - last;
-#ifdef TBMPC_SP16
         float clipped;
         if (std::fabs (d) > 1.0e-4f)
         {
@@ -694,9 +660,6 @@ private:
             clipped = softClip (0.5f * (x + last));
             clipIntegralValid = false;
         }
-#else
-        const float clipped = std::fabs (d) > 1.0e-4f ? (clipIntegral (x) - clipIntegral (last)) / d : softClip (0.5f * (x + last));
-#endif
         return v + smooth[driveWet] * (clipped * smooth[drivePost] - v);
     }
 
@@ -732,11 +695,9 @@ private:
     bool sliding = false, square = false, dirty = true, moving = false, tuneMoved = true;
     bool noteGlide = false; // this slide is a note's glide (Mode: Notes)
     bool driving = false;   // Drive was on last sample (clipIn holds its input)
-#ifdef TBMPC_SP16
     uint64_t dirtyKnobs = ~uint64_t {0};
     float lastClipIntegral = 0.0f;
     bool clipIntegralValid = false;
     bool sharedLfoWave = true;
-#endif
 };
 } // namespace tbmpc

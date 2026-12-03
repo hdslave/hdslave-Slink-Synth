@@ -427,7 +427,7 @@ void testParameters()
 {
     Instance a;
     const uint32_t count = a.params->count (a.plugin);
-    CHECK (count == (freescreenHost ? 36 + 32 * 4 : 34));
+    CHECK (count == 36 + 32 * 4);
     std::map<clap_id, int> seen;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -482,6 +482,19 @@ void testParameters()
     CHECK (a.value ("Seed Mode") == a.valueOf ("Seed Mode", "Locked") && a.value ("Reset") == a.valueOf ("Reset", "Play"));
 }
 
+std::vector<uint8_t> writeState(Instance& a)
+{
+    std::vector<uint8_t> data;
+    clap_ostream out{&data,[](const clap_ostream* stream,const void* src,uint64_t n)->int64_t{
+        auto& bytes=*static_cast<std::vector<uint8_t>*>(stream->ctx);
+        const auto* ptr=static_cast<const uint8_t*>(src);
+        bytes.insert(bytes.end(),ptr,ptr+n);
+        return n;
+    }};
+    CHECK(a.state->save(a.plugin,&out));
+    return data;
+}
+
 void testState()
 {
     std::vector<float> l1, r1, l2, r2;
@@ -489,8 +502,7 @@ void testState()
     a.setup ({ { "Seed Mode", 1.0 }, { "Seed", 0x1234 }, { "Cutoff", 0.31 }, { "Resonance", 0.9 }, { "Density", -2 }, { "Scale", 3 },
                { "Waveform", 1.0 }, { "Steps", 11 }, { "Transpose", 4 }, { "Slide", 1.0 },
                { "Pitch LFO Amount", 0.3 }, { "Pitch LFO Speed", 2 }, { "Cutoff LFO Amt", 0.7 }, { "Cutoff LFO Speed", 3 } });
-    if (freescreenHost)
-        a.setup({{"Pitch LFO Shape", 2}, {"Cutoff LFO Shape", 4}});
+    a.setup({{"Pitch LFO Shape", 2}, {"Cutoff LFO Shape", 4}});
     std::vector<uint8_t> saved;
     clap_ostream os { &saved, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
         auto* v = static_cast<std::vector<uint8_t>*> (s->ctx);
@@ -515,9 +527,8 @@ void testState()
     a.render (48000 * 2, 128, l1, r1, t);
     b.render (48000 * 2, 128, l2, r2, t);
     CHECK (l1 == l2 && r1 == r2);
-    if (freescreenHost)
     {
-        // The two appended shape records are absent in SP-16 projects saved before waveform selection.
+        // The two appended shape records are absent in projects saved before waveform selection.
         auto old = saved;
         old.resize(old.size() - 16);
         const uint32_t oldCount = 34;
@@ -1718,7 +1729,7 @@ void testExtremes()
     for (int round = 0; round < 60; ++round)
     {
         Instance a;
-        std::vector<std::pair<std::string, double>> values;
+        Events values;
         for (uint32_t i = 0; i < a.params->count (a.plugin); ++i)
         {
             clap_param_info info {};
@@ -1729,9 +1740,10 @@ void testExtremes()
             double v = round < 2 ? (round == 0 ? info.min_value : info.max_value) : d (random);
             if (info.flags & CLAP_PARAM_IS_STEPPED)
                 v = std::round (v);
-            values.push_back ({ info.name, v });
+            values.param(0,info.id,v);
         }
-        a.setup (values);
+        a.params->flush(a.plugin,&values.in,nullptr);
+        a.plugin->on_main_thread(a.plugin);
         a.render (24000, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 170.0, rate48, at); }, [&] (uint64_t at, uint32_t, Events& e) {
             if (at == 128 * 20) e.note (3, CLAP_EVENT_NOTE_ON, (int16_t) (random() % 128), 1.0);
         });
@@ -2086,7 +2098,7 @@ void testScreen (const std::string& folder)
     CHECK (in (MELODEE_SCREEN_WHEEL, 2));
     CHECK ((knobs() == std::vector<uint32_t> { a.id ("Tuning"), a.id ("Volume"), a.id ("Cutoff LFO Amt") }));
     CHECK (in (MELODEE_SCREEN_WHEEL, 2));
-    CHECK ((knobs() == std::vector<uint32_t> { a.id ("Cutoff LFO Amt"), a.id ("Cutoff LFO Speed"), MELODEE_SCREEN_NO_CONTROL }));
+    CHECK ((knobs() == std::vector<uint32_t> { a.id ("Cutoff LFO Amt"), a.id ("Cutoff LFO Speed"), a.id ("Cutoff LFO Shape") }));
     shot ("voice");
     // TONE opens on Slide, with 303 Time beside it.
     CHECK (in (MELODEE_SCREEN_STEP, 1));
@@ -2106,7 +2118,7 @@ void testScreen (const std::string& folder)
     CHECK (in (MELODEE_SCREEN_PUSH, 0));
     shot ("tone-18db");
     CHECK (in (MELODEE_SCREEN_WHEEL, 3));
-    CHECK ((knobs() == std::vector<uint32_t> { a.id ("Pitch LFO Amount"), a.id ("Pitch LFO Speed"), MELODEE_SCREEN_NO_CONTROL }));
+    CHECK ((knobs() == std::vector<uint32_t> { a.id ("Pitch LFO Amount"), a.id ("Pitch LFO Speed"), a.id ("Pitch LFO Shape") }));
     shot ("tone-lfo");
     // TB-3PO: Regen is a button: no pot; Push presses it.
     CHECK (in (MELODEE_SCREEN_STEP, 1));
@@ -2114,8 +2126,143 @@ void testScreen (const std::string& folder)
     CHECK (knobs()[0] == MELODEE_SCREEN_NO_CONTROL);
     shot ("tb-3po");
     CHECK (in (MELODEE_SCREEN_STEP, 1));
-    CHECK (! in (MELODEE_SCREEN_STEP, 1)); // the last group
     shot ("clock");
+}
+
+Transport stoppedTransport (uint64_t) { return { false, 120.0, 0.0 }; }
+
+void testMpcStepPage(const std::string& folder)
+{
+    constexpr uint32_t base = 0x1600;
+    Instance a;
+    auto* screen = static_cast<const melodee_screen_t*>(a.plugin->get_extension(a.plugin,MELODEE_SCREEN_CLAP));
+    auto input = [&](uint32_t kind,int delta,bool shift=false) {
+        melodee_screen_input_t e {kind,delta,uint32_t(shift)};
+        CHECK(screen->input(a.plugin,&e));
+    };
+    auto bindings = [&](int step) {
+        uint32_t ids[3];
+        screen->controls(a.plugin,ids);
+        CHECK(ids[0]==base+4*step && ids[1]==ids[0]+2 && ids[2]==ids[0]+3);
+    };
+    auto read = [&](clap_id id) {
+        double v=0;
+        CHECK(a.params->get_value(a.plugin,id,&v));
+        return v;
+    };
+    a.setup({{"Seed Mode",0},{"Seed",0x1234},{"Steps",32},{"Density",7}});
+    input(MELODEE_SCREEN_STEP,-1);
+    bindings(0);
+    input(MELODEE_SCREEN_WHEEL,INT32_MAX);
+    bindings(31);
+    constexpr uint32_t pitch=base+4*31;
+    const auto gate=read(pitch+1);
+    input(MELODEE_SCREEN_PUSH,0);
+    CHECK(read(pitch+1)==1-gate && a.value("Seed Mode")==1);
+    input(MELODEE_SCREEN_PUSH,0);
+    CHECK(read(pitch+1)==gate);
+    input(MELODEE_SCREEN_STEP,-1,true);
+    CHECK(read(pitch)==-1);
+    input(MELODEE_SCREEN_WHEEL,8,true);
+    CHECK(read(pitch)==7);
+    char note[16]{};
+    CHECK(a.params->value_to_text(a.plugin,pitch,7,note,sizeof(note)) && note[0]>='A' && note[0]<='G');
+
+    Events turns;
+    turns.param(0,pitch+2,1);
+    turns.param(0,pitch+3,1);
+    a.params->flush(a.plugin,&turns.in,nullptr);
+    const auto saved=writeState(a); // save before the queued encoders reach the main thread
+    CHECK(a.loadPreset("default"));
+    bindings(15);
+    struct Reader { const std::vector<uint8_t>& bytes; size_t pos=0; } reader{saved};
+    clap_istream stream {&reader,[](const clap_istream* stream,void* dst,uint64_t n)->int64_t {
+        auto& r=*static_cast<Reader*>(stream->ctx);
+        const size_t count=std::min<size_t>(n,r.bytes.size()-r.pos);
+        std::memcpy(dst,r.bytes.data()+r.pos,count);
+        r.pos+=count;
+        return count;
+    }};
+    CHECK(a.state->load(a.plugin,&stream));
+    input(MELODEE_SCREEN_WHEEL,INT32_MAX);
+    CHECK(read(pitch)==7 && read(pitch+2)==1 && read(pitch+3)==1);
+    auto shot=[&](bool full,std::vector<uint32_t>& pixels) {
+        melodee_screen_frame_t f{};
+        f.width=320; f.height=218; f.stride=320; f.area=MELODEE_SCREEN_PAGE;
+        f.redraw_all=full; f.pixels=pixels.data();
+        return screen->draw(a.plugin,&f);
+    };
+    std::vector<uint32_t> image(320*218);
+    CHECK(shot(true,image));
+    CHECK(writePng((folder+"/screen-step-edit.png").c_str(),image.data(),320,218,320,2));
+    const auto original=image;
+    input(MELODEE_SCREEN_PUSH,0);
+    CHECK(shot(false,image) && original!=image); // edit feedback before an audio callback
+    const auto incremental=image;
+    shot(true,image);
+    CHECK(incremental==image);
+    input(MELODEE_SCREEN_PUSH,0,true);
+    std::vector<float> l,r;
+    a.render(4096,64,l,r,stoppedTransport);
+    CHECK(std::any_of(l.begin(),l.end(),[](float sample) { return std::fabs(sample)>.001f; }));
+    a.setup({{"Steps",1}});
+    bindings(0);
+    input(MELODEE_SCREEN_STEP,1);
+    uint32_t ids[3];
+    screen->controls(a.plugin,ids);
+    CHECK(ids[0]==a.id("Cutoff") && ids[2]==a.id("Env Mod"));
+
+    // Change seed between two clocks. The knobs and their note labels must target the
+    // same new score as the page, even before the next clock generates it for playback.
+    Instance next;
+    next.setup({{"Seed",0x1973},{"Density",3},{"Steps",32}});
+    a.setup({{"Seed",0x303},{"Density",3},{"Steps",32}});
+    a.render(64,64,l,r,[](uint64_t at) { return playingFrom(0,120,rate48,at); },
+        [&](uint64_t,uint32_t,Events& e) { e.param(17,a.id("Seed"),0x1973); });
+    input(MELODEE_SCREEN_STEP,-1);
+    input(MELODEE_SCREEN_WHEEL,INT32_MAX);
+    char expected[16]{};
+    CHECK(next.params->value_to_text(next.plugin,pitch,5,expected,sizeof(expected)));
+    CHECK(a.params->value_to_text(a.plugin,pitch,5,note,sizeof(note)) && std::strcmp(expected,note)==0);
+    input(MELODEE_SCREEN_STEP,5,true);
+    CHECK(read(pitch)==5);
+    double nextGate=0;
+    CHECK(next.params->get_value(next.plugin,pitch+1,&nextGate));
+    input(MELODEE_SCREEN_PUSH,0);
+    CHECK(read(pitch+1)==1-nextGate);
+
+    // Both the physical pitch knob and a shifted panel turn belong to the seed they edited.
+    a.setup({{"Seed",0x1234}});
+    CHECK(read(pitch)==7);
+    a.setup({{"Seed",0x1973}});
+    CHECK(read(pitch)==5 && read(pitch+1)==1-nextGate);
+    a.setup({{"Seed",0x8fa2}});
+    CHECK(read(pitch)==0);
+    Events knob;
+    knob.param(0,pitch,-3);
+    a.params->flush(a.plugin,&knob.in,nullptr);
+    const auto bank=writeState(a);
+    Instance restore;
+    Reader bankReader{bank};
+    clap_istream bankStream{&bankReader,stream.read};
+    CHECK(restore.state->load(restore.plugin,&bankStream));
+    for (const auto& [seed,adjustment] : std::vector<std::pair<int,int>>{{0x1234,7},{0x1973,5},{0x8fa2,-3},{0x1974,0}})
+    {
+        restore.setup({{"Seed",seed}});
+        double semitones=0;
+        CHECK(restore.params->get_value(restore.plugin,pitch,&semitones) && semitones==adjustment);
+    }
+
+    // Reverting the only edit shows the generated pitch even while the audio device is idle.
+    a.setup({{"Seed",0x88cf},{"Steps",16}});
+    input(MELODEE_SCREEN_WHEEL,INT32_MIN);
+    CHECK(shot(true,image));
+    const auto pristine=image;
+    input(MELODEE_SCREEN_STEP,12,true);
+    a.setup({});
+    CHECK(shot(true,image) && image!=pristine);
+    input(MELODEE_SCREEN_STEP,-12,true);
+    CHECK(shot(true,image) && image==pristine);
 }
 
 void testReviewFixes()
@@ -2365,7 +2512,6 @@ Hit chokeAt (uint64_t frame, int key)
     return { frame, CLAP_EVENT_NOTE_CHOKE, key, 0.0, -1, scope, scope };
 }
 Hit midiAt (uint64_t frame, int status, int data1, int data2) { return { frame, CLAP_EVENT_MIDI, (status << 16) | (data1 << 8) | data2, 0.0 }; }
-Transport stoppedTransport (uint64_t) { return { false, 120.0, 0.0 }; }
 
 // The output of a patch (set up in one stopped frame) with these hits, in blocks of `block`.
 std::vector<float> playHits (const Patch& patch, const std::vector<Hit>& hits, uint32_t frames,
@@ -3613,9 +3759,10 @@ void testSp16Panel(const std::string& folder)
             CHECK(pixels[rowTop*stride+59]!=first[rowTop*stride+59]);
             CHECK(std::equal(pixels.begin()+117*stride,pixels.begin()+204*stride,first.begin()+117*stride));
             const auto selected = pixels;
+            CHECK(pixels[rowTop*stride+54] == 0xff79a5ffu); // tap framed the second step
             CHECK(ui->selector_push(keys.plugin));
             CHECK(ui->render(keys.plugin,&surface,false));
-            CHECK(pixels[rowTop*stride+54] == 0xff79a5ffu);
+            CHECK(pixels[rowTop*stride+54] != 0xff79a5ffu);
             const auto interior = steps==16 ? (rowTop+14)*stride+59 : (rowTop+4)*stride+74;
             CHECK(pixels[interior] != selected[interior]);
             CHECK(ui->selector_push(keys.plugin));
@@ -3623,8 +3770,6 @@ void testSp16Panel(const std::string& folder)
             CHECK(pixels == selected);
 
             // Moving a note outside the original range leaves every other pitch line in place.
-            CHECK(ui->selector_push(keys.plugin));
-            CHECK(ui->render(keys.plugin,&surface,false));
             const auto beforePitchEdit = pixels;
             CHECK(ui->selector_turn(keys.plugin,36));
             keys.setup({});
@@ -3788,14 +3933,34 @@ void testSp16Panel(const std::string& folder)
     std::vector<float> left, right, expected, expectedR;
     for (const int step : {0, 15, 16, 31})
     {
-        CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_DOWN, 32+47*(step%16), step < 16 ? 214 : 232));
+        const int x = 32+47*(step%16), y = step < 16 ? 214 : 232;
+        CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,x,y));
+        CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,x,y));
+        CHECK(ui->selector_turn(touch.plugin,1));
+        const clap_id pitchId = 0x1600u+4*step;
+        double offset=0;
+        CHECK(touch.params->get_value(touch.plugin,pitchId,&offset) && offset==1);
+        CHECK(ui->selector_turn(touch.plugin,-1));
+        touch.render(1024,64,left,right,stopped);
+        pad.render(1024,64,expected,expectedR,stopped);
+        CHECK(left==expected && right==expectedR); // tapping and editing add no audition
+
+        openBank(4); // Pattern keeps the step selected on Perform
+        CHECK(ui->knobs(touch.plugin,ids,label) && ids[0]==pitchId);
+        const int headerX = step%16 == 0 ? 85 : 748;
+        CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,headerX,112));
+        CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,headerX,112));
+        touch.render(1024,64,left,right,stopped);
+        pad.render(1024,64,expected,expectedR,stopped);
+        CHECK(left==expected && right==expectedR);
+        CHECK(ui->selector_push(touch.plugin));
         touch.render(1024,64,left,right,stopped);
         pad.render(1024,64,expected,expectedR,stopped,[step](uint64_t at,uint32_t,Events& e){
             if (!at) e.note(0, CLAP_EVENT_NOTE_ON, 60+step, 0.72);
         });
         CHECK(std::any_of(left.begin(), left.end(), [](float v){ return std::fabs(v) > 0.001f; }));
         CHECK(left == expected && right == expectedR);
-        CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_UP,0,0));
+        openBank(0);
     }
     touch.setup({{"Seed Mode",0}});
     auto playing = [](uint64_t at) { return playingFrom(0,120,44100,at); };
@@ -4116,7 +4281,7 @@ void testSp16Panel(const std::string& folder)
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,345,44));
     surface.now_ms+=800;ui->render(touch.plugin,&surface,false);
     CHECK(held!=crestPixels());
-    // A silent note edit, painted switches, project recall and an audible header press.
+    // A silent note edit, painted switches, project recall and an audible SELECT press.
     Instance editor(44100), recalled(44100);
     for (auto* a : {&editor,&recalled})
     {
@@ -4144,20 +4309,8 @@ void testSp16Panel(const std::string& folder)
         CHECK(press(85,y) && drag(213,y) && lift(213,y)); // jump across four columns
     repaint(editor);
     CHECK(std::all_of(left.begin(),left.end(),[](float s){ return s==0; }));
-    auto writeState=[](Instance& a) {
-        std::vector<uint8_t> data;
-        clap_ostream out{&data,[](const clap_ostream* stream,const void* src,uint64_t n)->int64_t{
-            auto& bytes=*static_cast<std::vector<uint8_t>*>(stream->ctx);
-            const auto* ptr=static_cast<const uint8_t*>(src);
-            bytes.insert(bytes.end(),ptr,ptr+n);
-            return n;
-        }};
-        CHECK(a.state->save(a.plugin,&out));
-        return data;
-    };
     CHECK(press(339,264)); // Perform
-    CHECK(press(748,232) && lift(748,232)); // Step 32
-    CHECK(ui->selector_push(editor.plugin));
+    CHECK(press(748,232) && lift(748,232)); // tapping Step 32 enters pitch editing
     CHECK(ui->selector_turn(editor.plugin,-4));
     CHECK(ui->selector_push(editor.plugin));
     CHECK(press(655,264)); // Pattern, with the second half still selected
@@ -4213,6 +4366,159 @@ void testSp16Panel(const std::string& folder)
     CHECK(left==expected && right==expectedR);
     for(int row=0;row<h;++row)
         CHECK(pixels[row*stride+780]==0x12345678);
+    // An inactive host may send the displayed switches back to the plug-in.
+    // These must keep following the generator across future density changes.
+    {
+        Instance idle;
+        idle.setup({{"Seed Mode",0},{"Seed",301}});
+        idle.plugin->stop_processing(idle.plugin);
+        idle.plugin->deactivate(idle.plugin);
+        const auto before=writeState(idle);
+        Events echoed;
+        for (clap_id id=0x1601;id<=0x1603;++id)
+        {
+            double current=0;
+            CHECK(idle.params->get_value(idle.plugin,id,&current));
+            echoed.param(0,id,current);
+        }
+        OutEvents out;
+        idle.params->flush(idle.plugin,&echoed.in,&out.out);
+        idle.plugin->on_main_thread(idle.plugin);
+        CHECK(writeState(idle)==before);
+        CHECK(idle.plugin->activate(idle.plugin,48000,1,4096));
+        CHECK(idle.plugin->start_processing(idle.plugin));
+    }
+    // A Perform edit and a Pattern encoder edit on the same step belong to different seeds.
+    Instance seeds(44100), fresh(44100), reopened(44100);
+    constexpr clap_id firstPitch=0x1600;
+    constexpr int seedA=301, seedB=0xfffe;
+    auto offset=[&](Instance& instance) {
+        double value=0;
+        CHECK(instance.params->get_value(instance.plugin,firstPitch,&value));
+        return value;
+    };
+    auto flush=[&](Instance& instance, Events& events) {
+        OutEvents out;
+        instance.params->flush(instance.plugin,&events.in,&out.out);
+    };
+    seeds.setup({{"Seed Mode",1},{"Seed",seedA}});
+    ui->on_open(seeds.plugin);
+    CHECK(ui->touch(seeds.plugin,SIXTEEN_TOUCH_DOWN,339,264));
+    CHECK(ui->render(seeds.plugin,&surface,true));
+    CHECK(ui->touch(seeds.plugin,SIXTEEN_TOUCH_DOWN,25,217));
+    CHECK(ui->touch(seeds.plugin,SIXTEEN_TOUCH_UP,25,217));
+    CHECK(ui->selector_turn(seeds.plugin,7));
+    CHECK(offset(seeds)==7);
+    CHECK(ui->touch(seeds.plugin,SIXTEEN_TOUCH_DOWN,655,264));
+    Events toB;
+    seeds.set(toB,"Seed",seedB);
+    flush(seeds,toB);
+    CHECK(offset(seeds)==0); // before the next audio block or screen paint
+    Events rapidTurns;
+    rapidTurns.param(0,firstPitch,-4);
+    seeds.set(rapidTurns,"Seed",seedA);
+    rapidTurns.param(0,firstPitch,9);
+    flush(seeds,rapidTurns);
+    seeds.plugin->on_main_thread(seeds.plugin);
+    CHECK(offset(seeds)==9);
+    seeds.setup({{"Seed",seedB}});
+    CHECK(offset(seeds)==-4);
+    CHECK(ui->render(seeds.plugin,&surface,true));
+    CHECK(ui->touch(seeds.plugin,SIXTEEN_TOUCH_DOWN,745,67)); // Regen in Locked mode
+    seeds.setup({});
+    const int newSeed=int(seeds.value("Seed"));
+    CHECK(newSeed!=seedB);
+    if (newSeed==seedA) seeds.setup({{"Seed",12345}}); // possible random revisit
+    const double cleanSeed=seeds.value("Seed");
+    CHECK(offset(seeds)==0);
+    const auto project=writeState(seeds);
+    Cursor projectCursor{project};
+    clap_istream projectIn{&projectCursor,input.read};
+    CHECK(reopened.state->load(reopened.plugin,&projectIn));
+    fresh.setup({{"Seed Mode",1},{"Seed",cleanSeed}});
+    reopened.setup({});
+    auto auditionFirst=[](uint64_t at,uint32_t,Events& e) {
+        if (!at) e.note(0,CLAP_EVENT_NOTE_ON,60,.72);
+    };
+    reopened.render(1024,64,left,right,stopped,auditionFirst);
+    fresh.render(1024,64,expected,expectedR,stopped,auditionFirst);
+    CHECK(left==expected && right==expectedR);
+    for (auto* instrument : {&seeds,&reopened})
+    {
+        instrument->setup({{"Seed",seedA}});
+        CHECK(offset(*instrument)==9);
+        instrument->setup({{"Seed",seedB}});
+        CHECK(offset(*instrument)==-4);
+        instrument->setup({{"Seed",cleanSeed}});
+        CHECK(offset(*instrument)==0);
+    }
+    // A pitch byte of 0x80 decodes to -128, outside the released parameter range.
+    // Check both the original single-seed record and a sparse record for another seed.
+    for (bool sparse : {false,true})
+    {
+        auto malformed=project;
+        bool changedCell=false;
+        for (size_t pos=12;pos+8<=malformed.size();pos+=8)
+        {
+            uint32_t id=0;
+            std::memcpy(&id,malformed.data()+pos,sizeof(id));
+            if (sparse ? (id<0x60000000u || id>=0x60200000u) : id!=0x534c0001u) continue;
+            const float invalidPitch=128.0f;
+            std::memcpy(malformed.data()+pos+sizeof(id),&invalidPitch,sizeof(invalidPitch));
+            changedCell=true;
+            break;
+        }
+        CHECK(changedCell);
+        Cursor badCursor{malformed};
+        clap_istream badStream{&badCursor,input.read};
+        CHECK(!reopened.state->load(reopened.plugin,&badStream));
+        CHECK(writeState(reopened)==project);
+    }
+    // A fresh preset replaces the project's entire edit bank.
+    CHECK(reopened.loadPreset("default"));
+    reopened.setup({{"Seed",seedA}});
+    CHECK(offset(reopened)==0);
+
+    // Save immediately after a host flush that moved through more than sixteen seeds.
+    Events seedSweep;
+    for (int turn=0; turn<24; ++turn)
+    {
+        seeds.set(seedSweep,"Seed",100+turn);
+        seedSweep.param(0,firstPitch,1+turn);
+    }
+    flush(seeds,seedSweep);
+    const auto sweepState=writeState(seeds);
+    Cursor sweepCursor{sweepState};
+    clap_istream sweepIn{&sweepCursor,input.read};
+    CHECK(reopened.state->load(reopened.plugin,&sweepIn));
+    for (int turn=0; turn<24; ++turn)
+    {
+        reopened.setup({{"Seed",100+turn}});
+        CHECK(offset(reopened)==1+turn);
+    }
+    // Reloading the same seed ends a pitch drag that began before the recall.
+    CHECK(reopened.loadPreset("default"));
+    reopened.setup({});
+    ui->on_open(reopened.plugin);
+    CHECK(ui->touch(reopened.plugin,SIXTEEN_TOUCH_DOWN,655,264));
+    CHECK(ui->render(reopened.plugin,&surface,true));
+    auto pitchTouch=[&](int phase,int y) { return ui->touch(reopened.plugin,phase,85,y); };
+    CHECK(pitchTouch(SIXTEEN_TOUCH_DOWN,133));
+    CHECK(pitchTouch(SIXTEEN_TOUCH_MOVE,105));
+    CHECK(pitchTouch(SIXTEEN_TOUCH_UP,105));
+    CHECK(offset(reopened)==4);
+    CHECK(pitchTouch(SIXTEEN_TOUCH_DOWN,133));
+    CHECK(reopened.loadPreset("default"));
+    CHECK(offset(reopened)==0);
+    pitchTouch(SIXTEEN_TOUCH_MOVE,126);
+    pitchTouch(SIXTEEN_TOUCH_UP,126);
+    CHECK(offset(reopened)==0);
+    CHECK(pitchTouch(SIXTEEN_TOUCH_DOWN,133));
+    CHECK(pitchTouch(SIXTEEN_TOUCH_MOVE,126));
+    CHECK(pitchTouch(SIXTEEN_TOUCH_UP,126));
+    CHECK(offset(reopened)==1);
+    ui->on_close(reopened.plugin);
+    ui->on_close(seeds.plugin);
     CHECK(writePng((folder+"/thorn-pattern.png").c_str(),pixels.data(),780,285,stride,1));
     ui->on_close(touch.plugin);
 }
@@ -4359,7 +4665,9 @@ void testSp16V2AndRemoteControls()
     CHECK(v2->selector_turn(a.plugin,1));
     CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] != secondBank.param_ids[0]);
     CHECK(readStep(secondBank.param_ids[0]) == -2);
+    const int beforePatternPage=remoteChangedCount;
     CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 655, 264));
+    CHECK(remoteChangedCount==beforePatternPage+1); // a caching host must rebind before the first turn
     CHECK(v2->render(a.plugin, &s2, true, rects, 4) > 0);
     CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 125, 112)); // select Step 18 by touch
     CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_UP, 125, 112));
@@ -4671,6 +4979,58 @@ void testSp16StepEditRecall()
     CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset == 0);
 }
 
+void testSp16StepEventOrder()
+{
+    constexpr clap_id pitch=0x1600;
+    Instance back(48000);
+    back.setup({{"Seed Mode",1},{"Seed",100}});
+    std::vector<float> left,right;
+    for (int section=0; section<2; ++section)
+    {
+        back.render(24000,128,left,right,[&](uint64_t at) {
+            return playingFrom(0,120,48000,24000*section+at);
+        },[&](uint64_t at,uint32_t,Events& e) {
+            if (!at) back.set(e,"Seed",100+section);
+        });
+    }
+    CHECK(back.value("Seed")==101);
+    Events change;
+    OutEvents out;
+    back.set(change,"Seed Back",1);
+    change.param(0,pitch,7);
+    back.params->flush(back.plugin,&change.in,&out.out);
+    back.plugin->on_main_thread(back.plugin);
+    CHECK(back.value("Seed")==100);
+    double offset=0;
+    CHECK(back.params->get_value(back.plugin,pitch,&offset) && offset==7);
+    back.setup({{"Seed",101}});
+    CHECK(back.params->get_value(back.plugin,pitch,&offset) && offset==0);
+
+    // The pad immediately after a turn must play the edited note in the same audio call.
+    enum class Turn { none, beforeBlock, beforeNote };
+    auto audition=[&](Turn timing) {
+        Instance a(48000);
+        a.setup({{"Seed Mode",1},{"Seed",101}});
+        if (timing==Turn::beforeBlock)
+        {
+            Events turn;
+            turn.param(0,pitch,12);
+            a.params->flush(a.plugin,&turn.in,&out.out);
+            a.plugin->on_main_thread(a.plugin);
+        }
+        std::vector<float> result,other;
+        a.render(4096,64,result,other,stoppedTransport,[&](uint64_t at,uint32_t,Events& e) {
+            if (at) return;
+            if (timing==Turn::beforeNote) e.param(0,pitch,12);
+            e.note(0,CLAP_EVENT_NOTE_ON,60,.72);
+        });
+        return result;
+    };
+    const auto edited=audition(Turn::beforeBlock);
+    CHECK(edited!=audition(Turn::none));
+    CHECK(edited==audition(Turn::beforeNote));
+}
+
 // Controls requested before a recall belong to the old pattern. A fresh press in the new one still works.
 void testSp16RecallActions()
 {
@@ -4814,7 +5174,7 @@ void testSp16PlayheadDamage()
     ui->on_close(a.plugin);
 }
 
-void testSp16LfoShapes()
+void testLfoShapes()
 {
     auto render = [](bool pitch, double shape, uint32_t block) {
         Instance a(44100);
@@ -4838,6 +5198,43 @@ void testSp16LfoShapes()
     }
 }
 
+// Hold an audio callback on the old project while the editor stages the next
+// two recalls. Each publication owns its knob snapshot and edits together.
+void testStepBankPublication()
+{
+    using namespace tbmpc;
+    sp16::StepEditProject project;
+    CHECK(project.initialize(2));
+    const int root=paramIndex(ParamId::root);
+    constexpr uint16_t seed=111;
+    sp16::SeedEdits::Records rows;
+    rows[seed].seed=seed;
+    std::array<float,paramCount> values{};
+    auto stage=[&](uint32_t revision,int note,int rootValue) {
+        rows[seed].cells[0]=uint8_t(note);
+        values[root]=float(rootValue);
+        CHECK(project.stage(rows,revision,values.data()));
+    };
+    auto checkAudio=[&](uint32_t revision,int note,int rootValue) {
+        const auto& bank=project.audio();
+        CHECK(bank.projectRevision==revision);
+        CHECK(sp16::StepEdits::pitch(bank.cell(seed,0))==note);
+        CHECK(bank.recallValues[root]==rootValue);
+    };
+
+    stage(4,12,3);
+    project.receive();
+    checkAudio(2,0,0);
+    project.publish();
+    stage(6,7,5);
+    project.receive();
+    checkAudio(4,12,3);
+    project.publish();
+    checkAudio(4,12,3);
+    project.receive();
+    checkAudio(6,7,5);
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -4858,6 +5255,7 @@ int main (int argc, char** argv)
         return 1;
     }
     factory = static_cast<const clap_plugin_factory*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
+    testStepBankPublication();
     if (argc == 4 && std::strcmp(argv[3], "--sp16") == 0)
     {
         freescreenHost = true;
@@ -4869,13 +5267,14 @@ int main (int argc, char** argv)
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
         testSp16DeferredGestures();
-        testSp16LfoShapes();
+        testLfoShapes();
         testSp16PlayheadDamage();
         testSp16RecallActions();
         testSp16LocalClockRest();
         testSp16IdleNotifications();
         testSp16ClosedStepControls();
         testSp16StepEditRecall();
+        testSp16StepEventOrder();
         testNoteAddresses();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
@@ -4884,6 +5283,7 @@ int main (int argc, char** argv)
     testDescription();
     testParameters();
     testState();
+    testLfoShapes();
     testPresets();
     testTiming();
     testStopRestartJump();
@@ -4902,6 +5302,8 @@ int main (int argc, char** argv)
     testDriveSlideAccentDecay();
     testFilters();
     testScreen (argv[2]);
+    testMpcStepPage(argv[2]);
+    testSp16StepEditRecall();
     testReviewFixes();
     testRepeatedNotes();
     testNoteAddresses();

@@ -75,7 +75,7 @@ inline bool Screen::paintBlacklight (uint32_t* pixels, int stride, bool whole, c
         if (d.page || d.panel)
             drew |= picture.region<236,64> (pixels, stride, whole, 84, 21, [&](Raster& r) {
                 ticket::scope (r);
-                if (group < 3) plots::response (r, context(), val (ParamId::cutoff), nullptr);
+                if (group < 3) plots::response<236,false> (r, context(), val (ParamId::cutoff), nullptr);
                 else ticketMini (r, h);
             });
         if (d.selection || d.parameters)
@@ -166,7 +166,7 @@ inline void Screen::passData (const Raster& r) const
     const auto& f = fields().fields[row];
     r.text (4, 45, f.label, editing ? ticketInk.pink : ticketInk.muted);
     formatted (f.id, s);
-    r.fittedValue (3, 54, 81, s, ticketInk.paper);
+    if (!waveIndicator(r,f.id,5,55,44,12,ticketInk.paper)) r.fittedValue (3, 54, 81, s, ticketInk.paper);
 }
 
 inline void Screen::transportRow (const Raster& r, const Host& h) const
@@ -222,6 +222,7 @@ inline void Screen::ticketList (const Raster& r) const
         formatted (f.id, value);
         const bool edit = focus && editing;
         if (edit) r.box (x+2, y+10, width-4, 11, ticketInk.bg);
+        if (waveIndicator(r,f.id,x+5,y+12,34,8,edit ? ticketInk.live : focus ? ticketInk.bg : ticketInk.paper)) continue;
         const auto& face = r.faceWidth (value, pressType::fieldValue) <= width-7
                          ? pressType::fieldValue : pressType::caption;
         r.faceText (x+4, y+10, x+width-2, value, edit ? ticketInk.live : focus ? ticketInk.bg : ticketInk.paper, face);
@@ -282,9 +283,10 @@ inline void Screen::ticketCards (const Raster& r, const Host& h) const
         }
         char value[32];
         formatted (id, value);
-        const int width = r.readingWidth (value);
-        if (width <= end-x-6) r.reading (x+3, 15, end-2, value, ticketInk.paper);
-        else r.fittedValue (x+3, 12, end-3, value, ticketInk.paper);
+        const bool wave = waveIndicator(r,id,x+5,17,34,10,ticketInk.paper);
+        const int width = wave ? 34 : r.readingWidth(value);
+        if (!wave && width <= end-x-6) r.reading (x+3, 15, end-2, value, ticketInk.paper);
+        else if (!wave) r.fittedValue (x+3, 12, end-3, value, ticketInk.paper);
         const int begin = x+std::max (49, width+8);
         // A long value uses the full card, with its rail below the baseline.
         const bool stacked = begin > end-23;

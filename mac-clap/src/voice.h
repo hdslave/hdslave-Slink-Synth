@@ -16,8 +16,7 @@
 //
 // Cost, a sample, while sounding: one exp2 (cutoff), one division (the filter's solve; Twin Peak's two ladders share
 // it), about 110 other operations (Twin Peak about twice that); a second division while Drive is on; the pitch's exp2
-// only while it slides or the tuning moves. With the VCA shut: the envelopes only, then nothing. Either way the
-// filter is cleared on the way to silence, so every gate after one starts it clean.
+// only while it slides or the tuning moves. With the VCA shut: the envelopes only, then nothing.
 // The knobs are eased every 8 samples.
 #pragma once
 
@@ -41,7 +40,10 @@ inline float exp2Fast (float x)
     return p * scale;
 }
 
-inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax (x, lo), hi); }
+// Ordinary compares. std::fmin and std::fmax are library calls on x64 Windows, inside the sample loop.
+inline float higher (float x, float lo) { return x > lo ? x : lo; }
+inline float lower (float x, float hi) { return x < hi ? x : hi; }
+inline float clampf (float x, float lo, float hi) { return lower (higher (x, lo), hi); }
 
 // A cubic soft clip: x - 4/27 x^3 up to +-1.5, where it reaches +-1 with a flat slope, then +-1. No division.
 inline float softClip (float x)
@@ -107,14 +109,15 @@ public:
         meg = veg = sweep = 0.0f;
         clipIn = 0.0f;
         driving = false;
+        clipIntegralValid = false;
+        dirtyKnobs = ~uint64_t {0};
         megAttacking = vegAttacking = gateOpen = accentOn = false;
         sliding = noteGlide = false;
         slideFrames = 0;
         pitchOct = targetOct = 0.0f;
         tick = 0;
         lfoClock = {};
-        pitchLfo.sync();
-        cutoffLfo.sync();
+        resetLfoPhase();
         dirty = true;
         retarget();
         for (int i = 0; i < smoothed; ++i)
@@ -142,22 +145,30 @@ public:
         if (id >= ParamId::count || knob[id] == v)
             return;
         knob[id] = v;
-        if (id == ParamId::pitchLfoSpeed)
-            pitchLfo.setRate (v, lfoClock.beatAt (frame));
-        else if (id == ParamId::cutoffLfoSpeed)
-            cutoffLfo.setRate (v, lfoClock.beatAt (frame));
+        if (id == ParamId::pitchLfoSpeed || id == ParamId::cutoffLfoSpeed)
+        {
+            auto& lfo = id == ParamId::pitchLfoSpeed ? pitchLfo : cutoffLfo;
+            lfo.setRate (v, lfoClock.beatAt (frame));
+            sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
+        }
+        else if (id == ParamId::pitchLfoShape || id == ParamId::cutoffLfoShape)
+        {
+            auto& lfo = id == ParamId::pitchLfoShape ? pitchLfo : cutoffLfo;
+            lfo.setShape (static_cast<LfoShape> (v));
+            sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
+        }
         else
+        {
             dirty = true;
+            dirtyKnobs |= uint64_t {1} << id;
+        }
     }
 
-    void syncLfos (uint64_t frame, double beatsPerFrame, bool locate, double beat, bool playing)
+    void syncLfos (uint64_t frame, double beatsPerFrame, bool locate, double beat)
     {
-        lfoClock.set (frame, beatsPerFrame, locate, beat, playing);
+        lfoClock.set (frame, beatsPerFrame, locate, beat);
         if (locate)
-        {
-            pitchLfo.sync();
-            cutoffLfo.sync();
-        }
+            resetLfoPhase();
     }
 
     // A step from the sequencer: the pitch CV the step starts at and the one it slides to (equal: no slide), in
@@ -203,7 +214,21 @@ public:
         accentOn = open && accent;
     }
 
+    float filterEnvelopeLevel() const { return meg; }
     bool silent() const { return ! gateOpen && veg == 0.0f; }
+
+    // A restored state starts at its saved knob positions. A sequenced slide keeps its timing.
+    void settle()
+    {
+        if (dirty)
+            retarget();
+        for (int i = 0; i < smoothed; ++i)
+            smooth[i] = target[i];
+        moving = false;
+        if (sliding && (noteGlide || glide303()))
+            pitchOct = targetOct, sliding = false;
+        tuneMoved = true;
+    }
 
     void render (float* __restrict left, float* __restrict right, uint32_t frames, uint64_t firstFrame)
     {
@@ -219,9 +244,7 @@ public:
             else
             {
                 // Nothing moves until the next gate: the rest of this run is silence. The knobs are taken as they are
-                // (eased or not, they end the same, whatever the host's block size). The filter starts clean at the
-                // next gate, as after idle(): a note held until its MEG died comes here straight from sample().
-                s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
+                // (eased or not, they end the same, whatever the host's block size).
                 if (dirty)
                     retarget();
                 if (moving)
@@ -247,6 +270,18 @@ public:
 private:
     bool glide303() const { return knob[ParamId::glide] >= 0.5f; }
 
+    void resetLfoPhase()
+    {
+        pitchLfo.sync();
+        cutoffLfo.sync();
+        sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
+    }
+
+    bool knobChanged (uint32_t id) const
+    {
+        return (dirtyKnobs & (uint64_t {1} << id)) != 0;
+    }
+
     // A silent sample: the filter starts clean at the next gate; the MEG, the accent sweep and the slide go on.
     void idle()
     {
@@ -265,6 +300,7 @@ private:
     {
         if (! sliding)
             return;
+        const float previousPitch = pitchOct;
         if (noteGlide || glide303())
         {
             pitchOct += (targetOct - pitchOct) * glideCoeff;
@@ -276,7 +312,7 @@ private:
             slideToFrame(); // this sample's place on the applet's slide, then the next
             ++slideFrames;
         }
-        tuneMoved = true;
+        tuneMoved |= pitchOct != previousPitch;
     }
 
     // The applet's slide at frame slideFrames after the step: one tick at the step, one more each 1/16666.7 s.
@@ -307,43 +343,56 @@ private:
             s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
         }
         // The cutoff's floor in octaves: the filter's calibrated middle (params.h), the knob, Env Mod's lowering.
-        const float centre = std::log2 (filterCenterHz[kind]) - 0.5f * cutoffOctaves;
+        const float centre = centreLog2[kind] - 0.5f * cutoffOctaves;
         target[cutBase] = centre + knob[ParamId::cutoff] * cutoffOctaves - envMod * envModFloorOctaves + logPiOverRate
                         + modWheel * modWheelOctaves;
         target[envDepth] = envMod * envModOctaves;
-        target[spreadMul] = std::exp2 (knob[ParamId::peakSpread]);
+        if (knobChanged (ParamId::peakSpread))
+            target[spreadMul] = std::exp2 (knob[ParamId::peakSpread]);
         // Resonance's taper: a ladder's peak rises over its passband only near the top of its feedback (the diode
         // ladder's by (1 + k) / (18.4 - k)); a square root spreads that over the knob (the diode ladder: +9 dB at
         // 60 %, +14 dB at 80 %, +22 dB full).
-        const float k = feedbackOf (kind, knob[ParamId::resonance]);
-        target[reso] = k;
-        if (switched)
-            smooth[reso] = k;
-        // The ladder's feedback lowers its passband by 1 + k; most of that is made up, so the sound thins as a 303's
-        // does at high resonance without dropping away.
-        target[makeup] = std::pow (1.0f + k, makeupShare);
+        if (switched || knobChanged (ParamId::resonance))
+        {
+            const float k = feedbackOf (kind, knob[ParamId::resonance]);
+            target[reso] = k;
+            if (switched)
+                smooth[reso] = k;
+            // Make up most of the passband loss due to feedback.
+            target[makeup] = std::pow (1.0f + k, makeupShare);
+        }
         target[gain] = knob[ParamId::volume] * knob[ParamId::volume] * outputGain;
         target[accentAmount] = knob[ParamId::accent];
         target[pitchDepth] = knob[ParamId::pitchLfoAmount] * pitchLfoOctaves;
         target[cutoffDepth] = knob[ParamId::cutoffLfoAmount] * cutoffLfoOctaves;
         // Drive: the clipper's gain in, the level made up after it, and how much of it is heard (all of it from an
         // eighth of the turn; at 0 none, and the voice skips it).
-        const float driveKnob = knob[ParamId::drive];
-        target[drivePre] = std::exp2 (driveKnob * driveOctaves);
-        target[drivePost] = 1.0f / (1.0f + driveMakeup * driveKnob * driveOctaves);
-        target[driveWet] = std::fmin (driveKnob * 8.0f, 1.0f);
+        if (knobChanged (ParamId::drive))
+        {
+            const float driveKnob = knob[ParamId::drive];
+            target[drivePre] = std::exp2 (driveKnob * driveOctaves);
+            target[drivePost] = 1.0f / (1.0f + driveMakeup * driveKnob * driveOctaves);
+            target[driveWet] = lower (driveKnob * 8.0f, 1.0f);
+        }
         // The 303 glide's time (Slide Time) and an accented step's MEG decay (Accent Decay), worked out as they were
         // when they were fixed, so their defaults give the same numbers.
         auto pole = [this] (double seconds) { return (float) std::exp (-1.0 / (seconds * rate)); };
-        glideCoeff = 1.0f - pole (slideSeconds (knob[ParamId::slideTime]));
-        accentDecay = pole (decaySeconds (knob[ParamId::accentDecay]) / std::log (100.0));
-        decayKnob = (float) std::exp (-std::log (100.0) / ((double) decaySeconds (knob[ParamId::decay]) * rate));
+        if (knobChanged (ParamId::slideTime))
+            glideCoeff = 1.0f - pole (slideSeconds (knob[ParamId::slideTime]));
+        if (knobChanged (ParamId::accentDecay))
+            accentDecay = pole (decaySeconds (knob[ParamId::accentDecay]) / std::log (100.0));
+        if (knobChanged (ParamId::decay))
+            decayKnob = (float) std::exp (-std::log (100.0) / ((double) decaySeconds (knob[ParamId::decay]) * rate));
         if (gateOpen) // the step's own, accented or not: a knob turned in it cannot switch it
             megDecay = accentOn ? accentDecay : decayKnob;
         // The accent sweep's smoothing: quick at no resonance, slow at full.
-        const double sweepSeconds = sweepFastest + sweepSlowest * knob[ParamId::resonance];
-        sweepCoeff = 1.0f - (float) std::exp (-1.0 / (sweepSeconds * rate));
+        if (knobChanged (ParamId::resonance))
+        {
+            const double sweepSeconds = sweepFastest + sweepSlowest * knob[ParamId::resonance];
+            sweepCoeff = 1.0f - (float) std::exp (-1.0 / (sweepSeconds * rate));
+        }
         square = knob[ParamId::waveform] >= 0.5f;
+        dirtyKnobs = 0;
         dirty = false;
         moving = true;
     }
@@ -354,11 +403,15 @@ private:
             retarget();
         if (! moving)
             return;
+        const float previousTune = smooth[tune];
         float far = 0.0f;
         for (int k = 0; k < smoothed; ++k)
         {
             smooth[k] += (target[k] - smooth[k]) * 0.25f;
-            far = std::fmax (far, std::fabs (target[k] - smooth[k]));
+            const float distance = std::fabs (target[k] - smooth[k]);
+            // The running maximum starts at +0. An unordered input leaves it unchanged.
+            if (distance > far)
+                far = distance;
         }
         if (far < 1.0e-5f)
         {
@@ -366,7 +419,7 @@ private:
                 smooth[k] = target[k];
             moving = false;
         }
-        tuneMoved = true;
+        tuneMoved |= smooth[tune] != previousTune;
     }
 
     [[gnu::always_inline]] float sample (uint64_t frame)
@@ -375,7 +428,7 @@ private:
         slide();
         if (tuneMoved)
         {
-            dt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
+            dt = lower (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
             tuneMoved = false;
         }
 
@@ -417,10 +470,12 @@ private:
         const bool cutoffMod = smooth[cutoffDepth] > 0.0f;
         const double beat = pitchMod || cutoffMod ? lfoClock.beatAt (frame) : 0.0;
         float oscDt = dt;
+        float pitchLfoSample = 0.0f;
         if (pitchMod)
         {
-            const float bendOctaves = smooth[pitchDepth] * pitchLfo.valueAt (beat);
-            oscDt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
+            pitchLfoSample = pitchLfo.valueAt (beat);
+            const float bendOctaves = smooth[pitchDepth] * pitchLfoSample;
+            oscDt = lower (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
         }
         float p = phase + oscDt;
         p -= p >= 1.0f ? 1.0f : 0.0f;
@@ -439,7 +494,10 @@ private:
         // (its series to x^7: under 2.5 % low at the top of the range).
         float cutoff = smooth[cutBase] + meg * smooth[envDepth] + sweep * accentOctaves;
         if (cutoffMod)
-            cutoff += smooth[cutoffDepth] * cutoffLfo.valueAt (beat);
+        {
+            const float modulation = pitchMod && sharedLfoWave ? pitchLfoSample : cutoffLfo.valueAt (beat);
+            cutoff += smooth[cutoffDepth] * modulation;
+        }
         const float angle = exp2Fast (cutoff);
         const float x = clampf (angle, minAngle, maxAngle);
         const float x2 = x * x;
@@ -567,7 +625,20 @@ private:
         clipIn = x;
         driving = true;
         const float d = x - last;
-        const float clipped = std::fabs (d) > 1.0e-4f ? (clipIntegral (x) - clipIntegral (last)) / d : softClip (0.5f * (x + last));
+        float clipped;
+        if (std::fabs (d) > 1.0e-4f)
+        {
+            const float integral = clipIntegral (x);
+            const float previous = clipIntegralValid ? lastClipIntegral : clipIntegral (last);
+            clipped = (integral - previous) / d;
+            lastClipIntegral = integral;
+            clipIntegralValid = true;
+        }
+        else
+        {
+            clipped = softClip (0.5f * (x + last));
+            clipIntegralValid = false;
+        }
         return v + smooth[driveWet] * (clipped * smooth[drivePost] - v);
     }
 
@@ -582,10 +653,11 @@ private:
     }
 
     float rate = 48000.0f, logPiOverRate = 0.0f, logBaseOverRate = 0.0f;
+    const float centreLog2[3] = { std::log2 (filterCenterHz[0]), std::log2 (filterCenterHz[1]), std::log2 (filterCenterHz[2]) };
     float knob[ParamId::count] {};
     float target[smoothed] {}, smooth[smoothed] {};
     LfoClock lfoClock;
-    SineLfo pitchLfo, cutoffLfo;
+    ToneLfo pitchLfo, cutoffLfo;
     float phase = 0.0f, dt = 0.0f;
     float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f, t4 = 0.0f;
     int filterKind = filter303;
@@ -601,5 +673,10 @@ private:
     bool sliding = false, square = false, dirty = true, moving = false, tuneMoved = true;
     bool noteGlide = false; // this slide is a note's glide (Mode: Notes)
     bool driving = false;   // Drive was on last sample (clipIn holds its input)
+    static_assert (ParamId::count <= 64, "one dirty bit per parameter");
+    uint64_t dirtyKnobs = ~uint64_t {0};
+    float lastClipIntegral = 0.0f;
+    bool clipIntegralValid = false;
+    bool sharedLfoWave = true;
 };
 } // namespace tbmpc

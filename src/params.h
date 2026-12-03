@@ -16,7 +16,7 @@
 #include "lfo.h"
 
 #ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.9.0"
+#define TBMPC_VERSION "0.9.21"
 #endif
 
 namespace tbmpc
@@ -31,9 +31,7 @@ enum : uint32_t
     gate, mutate, // 0.3.0
     drive, slideTime, accentDecay, filter, peakSpread, // 0.4.0
     pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed, // 0.5.5
-#ifdef TBMPC_SP16
     pitchLfoShape, cutoffLfoShape,
-#endif
     count
 };
 }
@@ -132,7 +130,6 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     const float k = feedbackOf (filter, resonance);
     constexpr int points = 480;
     constexpr double from = -2.5, to = 1.5; // log10 of the frequency over the nominal one
-#ifdef TBMPC_SP16
     static const auto frequency = [] {
         std::array<double, points> result {};
         for (int i = 0; i < points; ++i)
@@ -142,10 +139,6 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     auto at = [] (int i) { return frequency[i]; };
     const double spreadRatio = filter == filterTwinPeak ? std::exp2 ((double) spreadOctaves) : 1.0;
     auto gainAt = [=] (double w) { return filterGain2AtRatio (filter, k, spreadRatio, w); };
-#else
-    auto at = [] (int i) { return std::pow (10.0, from + (to - from) * i / (points - 1)); };
-    auto gainAt = [=] (double w) { return filterGain2 (filter, k, spreadOctaves, w); };
-#endif
     // The highest point: for Twin Peak, the lower peak's (below the band's middle), whichever peak is taller.
     const double below = filter == filterTwinPeak ? std::exp2 (0.5 * (double) spreadOctaves) : 1.0e9;
     int top = 0;
@@ -318,10 +311,8 @@ inline constexpr Param paramTable[] = {
     CONT (pitchLfoSpeed, "Pitch LFO Speed", "Tone", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
     CONT (cutoffLfoAmount, "Cutoff LFO Amt", "Voice", 0.0f, 1.0f, 0.0f, percent),
     CONT (cutoffLfoSpeed, "Cutoff LFO Speed", "Voice", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
-#ifdef TBMPC_SP16
     CHOICE (pitchLfoShape, "Pitch LFO Shape", "Tone", lfoShapeNames, 0.0f),
     CHOICE (cutoffLfoShape, "Cutoff LFO Shape", "Voice", lfoShapeNames, 0.0f),
-#endif
 };
 #undef CONT
 #undef INT

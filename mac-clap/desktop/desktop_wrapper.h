@@ -1,9 +1,7 @@
 #pragma once
 
 #include <clap/clap.h>
-#ifdef SLINK_RAZOR_PANEL
 #include <clap/ext/draft/transport-control.h>
-#endif
 
 #include <atomic>
 #include <cstdint>
@@ -12,7 +10,7 @@
 
 #define HDSLAVE_DESKTOP_SHELL 1
 #include "melodee_screen.h"
-#include "../src/pattern_view.h"
+#include "slink_panel_access.h"
 
 namespace hdslave_desktop
 {
@@ -38,7 +36,11 @@ struct UiParamEvent
     UiEventKind kind;
     clap_id paramId;
     double value;
+    uint32_t generation = 0; // DesktopPlugin::editGeneration when the panel made it
 };
+
+// The most parameters the shell tracks with per-parameter bits (Slink has 34).
+constexpr size_t kMaxTrackedParams = 64;
 
 // Single producer (main thread) / single consumer (process or flush, never both at once) queue.
 template <size_t Capacity>
@@ -110,24 +112,26 @@ struct DesktopPlugin
     std::atomic<bool> processing { false };
     std::atomic<bool> inAudioCall { false };
     std::atomic<uint64_t> lastProcessMs { 0 };
+    std::atomic<bool> callbackPending {false};
     std::atomic<uint32_t> pendingRescanFlags { 0 };
+    std::atomic<bool> pendingTextRefresh { false };
     std::atomic<bool> pendingStateDirty { false };
     bool inInternalPresetLoad = false;
-    clap_id openGestureParamId = CLAP_INVALID_ID;
+    uint64_t reportGestures = 0; // CLAP brackets opened for engine-generated values
+    uint32_t reportGeneration = 0;
+    uint64_t openGestures = 0; // one bit per parameter index; an XY drag holds two
 
     const clap_plugin_t* inner = nullptr;
     const clap_plugin_params_t* innerParams = nullptr;
     const clap_plugin_state_t* innerState = nullptr;
     const clap_plugin_preset_load_t* innerPresetLoad = nullptr;
-    const tbmpc::PatternReader* patternReader = nullptr;
+    const tbmpc::DesktopPanelAccess* panel = nullptr;
 
     // The real host's extensions, always called with realHost.
     const clap_host_params_t* hostParams = nullptr;
     const clap_host_preset_load_t* hostPresetLoad = nullptr;
     const clap_host_state_t* hostState = nullptr;
-#ifdef SLINK_RAZOR_PANEL
     const clap_host_transport_control_t* hostTransport = nullptr;
-#endif
     const clap_host_log_t* hostLog = nullptr;
     const clap_host_thread_check_t* hostThreadCheck = nullptr;
     bool hostExtsResolved = false;
@@ -150,12 +154,36 @@ struct DesktopPlugin
 
     SpscQueue<2048> uiToAudio;
 
+    // A loaded state or preset replaces every value: the panel's edits queued before it are dropped, not applied
+    // over it. Bumped on the main thread after each load.
+    std::atomic<uint32_t> editGeneration { 0 };
+
+    // Edits the queue had no room for (the host processing nothing for a while): each parameter's latest value and
+    // its gesture edges, delivered in order after the queue. A gesture end is never lost.
+    std::atomic<bool> uiSpilled { false };
+    std::atomic<uint64_t> spillBegin { 0 }, spillValue { 0 }, spillEnd { 0 };
+    std::atomic<uint32_t> spillGeneration { 0 };
+    std::atomic<double> spillValues[kMaxTrackedParams];
+
+    // Audio thread. Values the plug-in reported while a panel gesture was open on another parameter (CLAP: they
+    // go out bracketed once that gesture ends).
+    uint64_t deferredReports = 0;
+    double deferredValue[kMaxTrackedParams] {};
+
+    // Audio thread, VST3. A panel edit goes to the host as a user edit, and the host hands each one back to the
+    // processor some blocks later. Until the last one comes back (or a second passes), the host's older values
+    // for that parameter are not applied over the newer one the plug-in already has.
+    uint64_t echoPending = 0;
+    double echoValue[kMaxTrackedParams] {};
+    uint64_t echoUntilMs[kMaxTrackedParams] {};
+    uint64_t echoSweepMs = 0; // when the last wait runs out
+    bool isStaleEcho (clap_id id, double value, uint64_t now);
+
     // What the panel shows while the user drags: the value it sent, until the plug-in has caught up. Main thread.
     std::vector<double> uiValue;
     std::vector<uint64_t> uiHoldUntil;
 
     std::atomic<bool> screenRequested { true };
-    std::atomic<bool> transportPlaying { false };
     PanelUI* ui = nullptr;
     PlatformGui* platformGui = nullptr;
     uint32_t guiWidth = kDefaultGuiWidth;
@@ -177,9 +205,12 @@ struct DesktopPlugin
     void clearCcForParam (clap_id id);
     void clearAllCc();
     void markAllDirty();
+    void invalidateQueuedEdits(); // main thread, after a state or preset load
+    void notifyMappingChanged();  // any thread: the MIDI Learn map changed, the project should be saved
 
 private:
     void enqueue (UiEventKind kind, clap_id id, double value);
+    void spill (const UiParamEvent& event);
 };
 
 // Platform GUI (gui_macos.mm / gui_win32.cpp).
@@ -203,7 +234,7 @@ typedef struct hdslave_desktop_debug_api
     void (*ui_close) (const clap_plugin_t* plugin);
     // Renders the whole panel at logical w x h and device scale; returns the physical pixels (owned by the panel).
     const uint32_t* (*ui_render) (const clap_plugin_t* plugin, int w, int h, int scale, int* physW, int* physH);
-    // kind: 0 down, 1 move/drag, 2 up, 3 wheel. mods: bit0 shift, bit1 alt/cmd (fine / reset).
+    // kind: 0 down, 1 move/drag, 2 up, 3 wheel, 4 cancel (lost capture). mods: bit0 shift, bit1 alt/cmd (fine / reset).
     void (*ui_mouse) (const clap_plugin_t* plugin, int kind, float x, float y, int button, uint32_t mods, float delta, int clicks);
     int (*preset_count) (const clap_plugin_t* plugin);
     bool (*preset_load) (const clap_plugin_t* plugin, int index);

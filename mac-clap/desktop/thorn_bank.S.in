@@ -1,6 +1,31 @@
 .section __TEXT,__const
-.globl _slink_panel_bank
-.private_extern _slink_panel_bank
+.globl _slink_sp16_thorn_bank
+.private_extern _slink_sp16_thorn_bank
 .p2align 4
-_slink_panel_bank:
+_slink_sp16_thorn_bank:
 .incbin "@THORN_BANK@"
+.globl _slink_desktop_wordmark
+.private_extern _slink_desktop_wordmark
+.p2align 4
+_slink_desktop_wordmark:
+.incbin "@THORN_WORDMARK@"
+.globl _slink_footer_storm
+.private_extern _slink_footer_storm
+.p2align 4
+_slink_footer_storm:
+.incbin "@FOOTER_BANK@"
+.globl _slink_desktop_header
+.private_extern _slink_desktop_header
+.p2align 4
+_slink_desktop_header:
+.incbin "@HEADER_BANK@"
+.globl _slink_desktop_type
+.private_extern _slink_desktop_type
+.p2align 4
+_slink_desktop_type:
+.incbin "@TYPE_BANK@"
+.globl _slink_desktop_smiley
+.private_extern _slink_desktop_smiley
+.p2align 4
+_slink_desktop_smiley:
+.incbin "@SMILEY_BANK@"

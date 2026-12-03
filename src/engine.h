@@ -92,9 +92,7 @@ public:
     void prepare (double hostRate, uint32_t)
     {
         rate = hostRate > 0.0 && std::isfinite (hostRate) ? hostRate : 48000.0; // a host's no rate at all
-#ifdef TBMPC_SP16
         convertedBpm = std::numeric_limits<double>::quiet_NaN();
-#endif
         voice.prepare (rate);
         reset();
     }
@@ -175,12 +173,21 @@ public:
     }
 
     // For the screen: the pattern, and whether the host's clock is moving it (TB-3PO mode, the host playing).
-#ifdef TBMPC_SP16
-    void setStepEdits(const sp16::StepEdits& edits) { seq.setStepEdits(edits); }
-#endif
+    void useStepEdits(const sp16::SeedEdits& edits) { seq.useStepEdits(edits); }
     const Tb3po& sequencer() const { return seq; }
     float filterEnvelope() const { return voice.filterEnvelope(); }
     bool running() const { return playing && ! notesMode; }
+
+    // A page audition addresses the sequence directly, including the second half on the MPC.
+    void auditionStep(int step)
+    {
+        if (notesMode || step < 0 || step >= seq.stepCount() || (padWanted && wantedVelocity > .72f)) return;
+        padWanted = true;
+        wantedStep = step;
+        wantedShift = 0;
+        wantedAddress = {};
+        wantedVelocity = .72f;
+    }
 
     // A MIDI note. TB-3PO: a step pad plays its step (at the next sound, after this frame's other events, so a knob
     // turned on the same frame applies to it); on SP-16 any other note transposes the pattern from the next step, and
@@ -347,15 +354,11 @@ public:
     void transport (bool isPlaying, double beats, double bpm, double barBeats, uint32_t frames)
     {
         const auto beatRate = [&] { return (std::isnan (bpm) ? 120.0 : std::clamp (bpm, minBpm, maxBpm)) / 60.0 / rate; };
-#ifdef TBMPC_SP16
         if (bpm != convertedBpm)
         {
             convertedBpm = bpm;
             perFrame = beatRate();
         }
-#else
-        perFrame = beatRate();
-#endif
         bar = barBeats > 0.0 ? barBeats : 4.0;
         const double window = (double) std::max (frames, lastBlock);
         lastBlock = frames;
@@ -417,16 +420,10 @@ public:
                     clock (lastClock);
                     continue;
                 }
-#ifdef TBMPC_SP16
                 // The rounded clock offset shortens the run only when it is at most run - 1.
                 const double untilClock = ahead - clockSlack;
                 if (untilClock <= (double) (run - 1))
                     run = (uint32_t) std::ceil (untilClock);
-#else
-                const double untilClock = std::ceil (ahead - clockSlack);
-                if (untilClock < (double) run)
-                    run = (uint32_t) untilClock;
-#endif
             }
             if (padWanted)
             {
@@ -701,9 +698,7 @@ private:
     Tb3po seq;
     Voice voice;
     double rate = 48000.0, perFrame = 0.0, position = 0.0, bar = 4.0;
-#ifdef TBMPC_SP16
     double convertedBpm = std::numeric_limits<double>::quiet_NaN();
-#endif
     double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
     float knob[ParamId::count] {};
     int transposeKnob = 0, midiTranspose = 0;

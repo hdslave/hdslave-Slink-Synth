@@ -328,6 +328,17 @@ std::vector<Scenario> scenarios()
         }
         list.push_back (s);
     }
+    // Historical sine patches, with both modulation depths covered and independent phase rates.
+    for (int lanes=1; lanes<=3; ++lanes)
+        for (int matched=0; matched<=1; ++matched)
+        {
+            auto lfos = worst;
+            lfos.name = "sine-" + std::to_string(lanes) + "-" + std::to_string(matched);
+            lfos.values.insert(lfos.values.end(), {{"Filter",1},{"Drive",1},
+                {"Pitch LFO Amount",double(lanes & 1)},{"Cutoff LFO Amt",double((lanes >> 1) & 1)},
+                {"Pitch LFO Speed",3},{"Cutoff LFO Speed",matched ? 3. : 2.}});
+            list.push_back(lfos);
+        }
     return list;
 }
 } // namespace

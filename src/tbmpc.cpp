@@ -63,10 +63,8 @@ const char* padsJson()
 }
 #endif
 
-#ifdef TBMPC_SP16
 constexpr std::array<uint32_t,7> scoreParameters {ParamId::seed,ParamId::density,ParamId::scale,
     ParamId::root,ParamId::octave,ParamId::transpose,ParamId::steps};
-#endif
 
 struct Plugin
 {
@@ -74,14 +72,14 @@ struct Plugin
     const clap_host* host = nullptr;
     // Every parameter's value. The audio thread writes it from events; the main thread reads it, and writes it when
     // a state is loaded. The engine notices those at the next block.
-    std::atomic<float> values[paramCount];
+    ParameterValue values[paramCount];
     std::atomic<bool> mainChanged { false }; // the main thread wrote values (a state, a preset, a flush): look at them
-    std::atomic<bool> settleWanted { false }; // a state or preset was loaded: settle the glides at the next block
+    uint32_t appliedRecall = 2; // generation whose knob glides have settled on the audio thread
     float applied[paramCount] {};
     // Process and flush own these bits. A preset recall cancels retries from the previous sound.
     uint64_t engineOutgoing = 0;
     uint32_t engineOutgoingRecall = 0;
-    std::atomic<uint32_t> recallSerial {1};
+    std::atomic<uint32_t> recallSerial {2};
     Engine engine;
     bool active = false;
     // Cutoff's text reads by Filter, Resonance and Peak Spread: when one of them moves, the host is asked (from the
@@ -93,6 +91,20 @@ struct Plugin
     // act at the next block (presses).
     const melodee_screen_host_t* hostScreen = nullptr;
     PatternState patternState;
+    std::array<uint32_t,sp16::stepParamSlots> defaultStepBits {};
+    sp16::StepEditProject stepEdits;
+    PatternView uiPattern {};
+    uint32_t uiPatternVersion = 1; // published versions are even
+    // A recalled score can be drawn on the UI thread before the host runs another audio block.
+    std::atomic<uint32_t> publishedRecall {0};
+    bool recallDirty = true; // UI thread
+    PatternView recalledPattern {};
+    std::array<float,scoreParameters.size()> recalledInputs {};
+    std::atomic<bool> stepValuesStale { false };
+    bool processing = false; // audio lifecycle and flush callbacks are serialized
+    int shownPendingDensity = -1; // 0..14 for a stopped audition preview, -1 for the live score
+    std::atomic<int> touchedStep { -1 };
+    std::atomic<uint64_t> touchedAt { 0 };
 #ifdef TBMPC_SP16
     const clap_host_remote_controls_t* hostRemote = nullptr;
     const sixteen_host_screen_t* hostScreen16 = nullptr;
@@ -113,29 +125,12 @@ struct Plugin
     int openGestureCount = 0;
     uint32_t openGestures[2] = { hdui::noParam, hdui::noParam };
     sp16::Panel panel;
-    std::array<uint32_t,sp16::stepParamSlots> defaultStepBits {};
-    sp16::StepEdits manual; // main thread
-    // Host encoder events arrive on the audio thread. Each stable step/lane id has a
-    // mailbox for its latest absolute value, which the main thread merges with touch edits.
-    std::array<std::atomic<uint64_t>, sp16::stepParamCount> stepRequests {};
-    std::atomic<bool> stepRequestsPending { false };
-    sp16::StepEditExchange stepExchange;
-    uint32_t audioEditVersion = 0;
     std::atomic<bool> panelOpen { false };
     std::atomic<bool> showEnvelope { false };
     std::atomic<unsigned> envelopeLevel { 0 };
     std::atomic<bool> previewRequested { false };
-    // A recalled score can be drawn on the UI thread before the host runs another audio block.
-    std::atomic<uint32_t> publishedRecall {0};
-    bool recallDirty = true; // UI thread
-    PatternView recalledPattern {};
-    std::array<float,scoreParameters.size()> recalledInputs {};
-    std::atomic<bool> stepValuesStale { false };
-    bool processing = false; // audio lifecycle and flush callbacks are serialized
     bool previewRunning = false; // audio thread only
-    int shownPendingDensity = -1; // 0..14 for a stopped audition preview, -1 for the live score
-    std::atomic<int> touchedStep { -1 };
-    std::atomic<uint64_t> touchedAt { 0 };
+
 #endif
     // The screen callbacks are serialized by the host. A background instance only publishes its pattern.
     std::unique_ptr<Screen> screen;
@@ -340,10 +335,13 @@ void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, 
     float value = 0;
     while (p.engine.takeChange(id,value))
     {
-        if (p.recallSerial.load(std::memory_order_acquire) != serial) continue;
         const int index = paramIndex(id);
-        p.values[index].store(value,std::memory_order_relaxed);
-        p.applied[index] = value;
+        p.applied[index] = value; // track what the engine did even if recall superseded its host notification
+        if (p.recallSerial.load(std::memory_order_acquire) != serial || !p.values[index].publish(value,serial))
+        {
+            p.mainChanged.store(true,std::memory_order_release);
+            continue;
+        }
         p.engineOutgoing |= 1ull << index;
         p.engineOutgoingRecall = serial;
     }
@@ -370,7 +368,6 @@ void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, 
 
 // Parameters --------------------------------------------------------------------------------------------------
 
-#ifdef TBMPC_SP16
 int stepLane (int index) { return index % sp16::stepParamSlots; }
 int stepNumber (int index) { return index / sp16::stepParamSlots; }
 
@@ -381,55 +378,70 @@ uint32_t stepBits (const PatternView& score, sp16::StepLane lane)
     return score.slides;
 }
 
-PatternView panelPattern(Plugin& p);
+const PatternView& panelPattern(Plugin& p);
+const PatternView& editTargetPattern(Plugin& p);
+PatternView mpcScreenPattern(Plugin& p, const Screen& screen);
 bool refreshPattern(Plugin& p);
 
 int stepParamValue (Plugin& p, int index)
 {
     const int step = stepNumber(index);
-    const auto score = panelPattern(p);
-    const uint16_t cell = p.manual.seed == score.seed ? p.manual.cells[step] : 0;
     const auto lane = sp16::StepLane(int(sp16::StepLane::pitch) + stepLane(index));
-    return lane == sp16::StepLane::pitch ? sp16::StepEdits::pitch(cell)
-        : sp16::StepEdits::flag(cell, lane, (stepBits(score, lane) >> step) & 1u);
+    const auto seed = uint16_t(valueOf(p,ParamId::seed));
+    const uint16_t cell = p.stepEdits.editor().cell(seed,step);
+    if (lane==sp16::StepLane::pitch) return sp16::StepEdits::pitch(cell);
+    const unsigned pair = cell >> sp16::StepEdits::flagShift(lane);
+    if (pair & 2u) return pair & 1u;
+    return (stepBits(editTargetPattern(p),lane) >> step) & 1u;
 }
 
-void queueStepParam (Plugin& p, int index, double value)
+void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudio)
 {
     if (!std::isfinite(value)) return;
-    const bool isPitch = stepLane(index) == 0;
-    const int next = int(std::round(std::clamp(value, isPitch ? -127. : 0., isPitch ? 127. : 1.)));
-    const uint64_t recall = p.recallSerial.load(std::memory_order_acquire);
-    const uint32_t seed = uint16_t(valueOf(p, ParamId::seed));
-    // The low byte is 1..255, leaving zero for an empty mailbox.
-    const uint64_t request = (recall << 32) | (seed << 8) | uint32_t(next + 128);
-    p.stepRequests[index].store(request, std::memory_order_release);
-    if (!p.stepRequestsPending.exchange(true, std::memory_order_acq_rel))
+    auto& bank = fromAudio ? p.stepEdits.audio() : p.stepEdits.editor();
+    if (bank.projectRevision!=recall) return;
+    const auto& seq = p.engine.sequencer();
+    const int step=stepNumber(index);
+    if (step >= (fromAudio ? seq.stepCount() : int(valueOf(p,ParamId::steps)))) return;
+    const auto seed=fromAudio ? seq.currentSeed() : uint16_t(valueOf(p,ParamId::seed));
+    const auto lane=sp16::StepLane(int(sp16::StepLane::pitch)+stepLane(index));
+    const bool pitch=lane==sp16::StepLane::pitch;
+    const int next=int(std::round(std::clamp(value,pitch ? -127. : 0.,pitch ? 127. : 1.)));
+    if (!pitch && (!fromAudio || seed==seq.playingSeed()))
+    {
+        uint32_t flags;
+        if (fromAudio)
+        {
+            const auto generated=seq.pattern();
+            flags=lane==sp16::StepLane::gate ? generated.gates :
+                  lane==sp16::StepLane::accent ? generated.accents : generated.slides;
+        }
+        else
+            flags=stepBits(editTargetPattern(p),lane);
+        if (sp16::StepEdits::flag(bank.cell(seed,step),lane,(flags>>step)&1u)==(next!=0)) return;
+    }
+    if (!bank.set(seed,step,lane,next)) return;
+    if (fromAudio) p.engine.useStepEdits(bank);
+    if (bank.notification.exchange(seed,std::memory_order_acq_rel)<0)
         p.host->request_callback(p.host);
 }
 
-void applyStepRequests (Plugin& p);
+void notifyPendingStepEdit (Plugin& p);
 void rescanStepValues (Plugin& p)
 {
     if (p.hostParams != nullptr && p.hostParams->rescan != nullptr)
         p.hostParams->rescan(p.host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 }
-#endif
 
 uint32_t paramsCount (const clap_plugin*)
 {
-#ifdef TBMPC_SP16
     return paramCount + sp16::stepParamCount;
-#else
-    return paramCount;
-#endif
 }
 
 bool paramsInfo ([[maybe_unused]] const clap_plugin* plugin, uint32_t index, clap_param_info* info)
 {
     if (index >= paramCount)
     {
-#ifdef TBMPC_SP16
         if (index >= paramCount + sp16::stepParamCount) return false;
         const int stepIndex = int(index - paramCount);
         const int lane = stepLane(stepIndex);
@@ -442,9 +454,6 @@ bool paramsInfo ([[maybe_unused]] const clap_plugin* plugin, uint32_t index, cla
         info->max_value = lane == 0 ? 127 : 1;
         info->default_value = (of(plugin).defaultStepBits[lane] >> stepNumber(stepIndex)) & 1u;
         return true;
-#else
-        return false;
-#endif
     }
     const auto& p = paramTable[index];
     *info = {};
@@ -461,13 +470,11 @@ bool paramsInfo ([[maybe_unused]] const clap_plugin* plugin, uint32_t index, cla
 
 bool paramsValue (const clap_plugin* plugin, clap_id id, double* value)
 {
-#ifdef TBMPC_SP16
     if (const int stepIndex = sp16::stepParamIndex(id); stepIndex >= 0)
     {
         *value = stepParamValue(of(plugin), stepIndex);
         return true;
     }
-#endif
     const int index = paramIndex (id);
     if (index < 0)
         return false;
@@ -477,13 +484,12 @@ bool paramsValue (const clap_plugin* plugin, clap_id id, double* value)
 
 bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* text, uint32_t size)
 {
-#ifdef TBMPC_SP16
     if (const int stepIndex = sp16::stepParamIndex(id); stepIndex >= 0)
     {
         if (size == 0 || !std::isfinite(value)) return false;
         if (stepLane(stepIndex) == 0)
         {
-            const int pitch = panelPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
+            const int pitch = editTargetPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
             const int semitones = int(std::round(std::clamp(value,-127.,127.)));
             sp16::formatStepNote(std::clamp(pitch+128*semitones,-32768,32767),text,size);
         }
@@ -491,7 +497,6 @@ bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* te
             std::snprintf(text, size, "%s", value >= 0.5 ? "On" : "Off");
         return true;
     }
-#endif
     const int index = paramIndex (id);
     if (index < 0 || size == 0)
         return false;
@@ -501,7 +506,6 @@ bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* te
 
 bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, double* value)
 {
-#ifdef TBMPC_SP16
     if (const int stepIndex = sp16::stepParamIndex(id); stepIndex >= 0)
     {
         std::string_view input(text);
@@ -522,7 +526,7 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
             if (pc==std::end(rootChoices) || parsed.ec!=std::errc{} || parsed.ptr!=input.data()+input.size()
                 || octave < -20 || octave > 23)
                 return false;
-            const int cv = panelPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
+            const int cv = editTargetPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
             const int target = (octave+1)*12+int(pc-std::begin(rootChoices))-36;
             const int estimate = target-sp16::pitchSemitone(cv);
             // Half-semitone values round away from zero on the same ruler used by the grid.
@@ -544,7 +548,6 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
         *value = semitones;
         return true;
     }
-#endif
     const int index = paramIndex (id);
     if (index < 0)
         return false;
@@ -557,7 +560,7 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
 
 // One event: parameter values go to the engine at once; notes play steps or transpose the pattern. A button's
 // release is sent back stamped no later than `lastFrame` (an event stamped past the block is applied at its end).
-void handle (Plugin& p, const clap_event_header* e, const clap_output_events* out, uint32_t lastFrame)
+void handle (Plugin& p, const clap_event_header* e, const clap_output_events* out, uint32_t lastFrame, uint32_t serial)
 {
     if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
         return;
@@ -566,19 +569,18 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         case CLAP_EVENT_PARAM_VALUE:
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
-#ifdef TBMPC_SP16
             if (const int stepIndex = sp16::stepParamIndex(v->param_id); stepIndex >= 0)
             {
-                queueStepParam(p, stepIndex, v->value);
+                setStepParam(p,stepIndex,v->value,serial,true);
                 break;
             }
-#endif
             const int index = paramIndex (v->param_id);
             if (index < 0)
                 break;
             if (p.engineOutgoing) p.engineOutgoing &= ~(1ull << index); // host input supersedes a retry
             const auto& info = paramTable[index];
             const float value = clampParam (info, (float) v->value);
+            if (!p.values[index].publish(info.kind == Kind::button ? 0.f : value,serial)) break;
             if (info.kind == Kind::button)
             {
                 // A press acts once; the button then reports itself released.
@@ -595,12 +597,10 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                         out->try_push (out, &back.header);
                     }
                 }
-                p.values[index].store (0.0f, std::memory_order_relaxed);
                 p.applied[index] = 0.0f;
                 break;
             }
             const bool moved = p.applied[index] != value;
-            p.values[index].store (value, std::memory_order_relaxed);
             p.applied[index] = value;
             p.engine.set (info.id, value);
             if (moved)
@@ -648,20 +648,35 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
 // Called by process or by a serialized flush. Apply recalls before later events in that call.
 void applyPendingValues(Plugin& p)
 {
-#ifdef TBMPC_SP16
-    sp16::StepEdits edits;
-    if (p.stepExchange.readIfChanged(p.audioEditVersion,edits)) p.engine.setStepEdits(edits);
-#endif
-    // Values the main thread changed (a state loaded while playing): looked through only when it wrote some.
-    if (p.mainChanged.exchange (false, std::memory_order_acquire))
-        for (uint32_t i = 0; i < paramCount; ++i)
+    p.stepEdits.receive();
+    const auto& bank=p.stepEdits.audio();
+    p.engine.useStepEdits(bank);
+    const bool moved=p.mainChanged.exchange(false,std::memory_order_acquire);
+    const uint32_t serial=bank.projectRevision;
+    if (!moved && p.appliedRecall==serial) return;
+    std::array<float,paramCount> snapshot;
+    const bool current=p.recallSerial.load()==serial;
+    if (current)
+        for (uint32_t i=0; i<paramCount; ++i) snapshot[i]=p.values[i].load();
+    if (!current || p.recallSerial.load()!=serial)
+    {
+        p.mainChanged.store(true,std::memory_order_release);
+        if (p.appliedRecall==serial) return;
+        // A second recall can start before this block finishes. The bank carries
+        // its own parameter snapshot so each callback plays one complete project.
+        snapshot=bank.recallValues;
+    }
+    for (uint32_t i=0; i<paramCount; ++i)
+        if (snapshot[i]!=p.applied[i] && paramTable[i].kind!=Kind::button)
         {
-            const float v = p.values[i].load (std::memory_order_relaxed);
-            if (v != p.applied[i] && paramTable[i].kind != Kind::button)
-                p.applied[i] = v, p.engine.set (paramTable[i].id, v);
+            p.applied[i]=snapshot[i];
+            p.engine.set(paramTable[i].id,snapshot[i]);
         }
-    if (p.settleWanted.exchange (false, std::memory_order_acquire))
-        p.engine.settle(); // a state or preset landed over whatever was sounding: no easing sweep
+    if (p.appliedRecall != serial)
+    {
+        p.engine.settle();
+        p.appliedRecall = serial;
+    }
 }
 
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
@@ -679,7 +694,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
         {
             if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
             {
-                handle (p, e, out, 0);
+                handle (p, e, out, 0, serial);
                 if (p.hostScreen != nullptr)
                     p.hostScreen->redraw (p.host, 0);
             }
@@ -689,18 +704,16 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
         if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
-#ifdef TBMPC_SP16
             if (const int stepIndex = sp16::stepParamIndex(v->param_id); stepIndex >= 0)
             {
-                queueStepParam(p, stepIndex, v->value);
+                setStepParam(p,stepIndex,v->value,serial,false);
                 continue;
             }
-#endif
             const int index = paramIndex (v->param_id);
             if (index >= 0 && paramTable[index].kind != Kind::button)
             {
                 if (p.engineOutgoing) p.engineOutgoing &= ~(1ull << index);
-                p.values[index].store(clampParam(paramTable[index],(float)v->value),std::memory_order_relaxed);
+                p.values[index].exchange(clampParam(paramTable[index],(float)v->value),std::memory_order_relaxed);
                 p.mainChanged.store (true, std::memory_order_release);
                 textMoved (p, v->param_id);
                 if (p.hostScreen != nullptr)
@@ -708,13 +721,15 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
             }
         }
     }
-#ifdef TBMPC_SP16
     // A host can flush while stopped or inactive and never submit another audio block.
     // Use the live sequencer so its held MIDI transpose and mutated pattern survive idle edits.
     if (!p.active) applyPendingValues(p);
     const bool updated = refreshPattern(p);
-    p.publishedRecall.store(serial,std::memory_order_release);
+    p.publishedRecall.store(p.appliedRecall,std::memory_order_release);
+#ifdef TBMPC_SP16
     if ((updated || count != 0) && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
+#else
+    if (updated && p.hostScreen) p.hostScreen->redraw(p.host,0);
 #endif
     tellHost (p, out, 0);
     tellEngineChanges(p,out,0,serial);
@@ -727,9 +742,8 @@ const clap_plugin_params paramsExtension { paramsCount, paramsInfo, paramsValue,
 constexpr char stateTag[4] = { 'T', 'B', '3', 'P' };
 // Version 2 (0.4): Cutoff calibrated over 7 octaves; a version 1 state's Cutoff is moved to the same frequency.
 constexpr uint32_t stateVersion = 2;
-#ifdef TBMPC_SP16
+constexpr uint32_t seedCellRecord = 0x60000000; // seed * 32 + step, for additional edited seeds
 constexpr uint32_t stepRecord = 0x534c0000; // private state IDs, skipped by older readers
-#endif
 
 bool writeAll (const clap_ostream* s, const void* data, uint64_t size)
 {
@@ -767,13 +781,9 @@ PatternView scoreOf(const Tb3po& seq)
     score.seed = seq.playingSeed();
     for (int s=0; s<Tb3po::maxSteps; ++s)
     {
-#ifdef TBMPC_SP16
         int32_t generated;
         score.pitch[s] = int16_t(seq.pitchOfStep(s,&generated));
         score.generatedPitch[s] = int16_t(generated);
-#else
-        score.pitch[s] = int16_t(std::clamp<int32_t>(seq.pitchOfStep(s),-32768,32767));
-#endif
         score.gates |= uint32_t(seq.gated(s)) << s;
         score.slides |= uint32_t(seq.slid(s)) << s;
         score.accents |= uint32_t(seq.accented(s)) << s;
@@ -787,25 +797,20 @@ bool refreshPattern(Plugin& p)
 {
     const Tb3po& seq = p.engine.sequencer();
     bool running = p.engine.running();
-#ifdef TBMPC_SP16
     running &= p.processing;
-#endif
     bool rebuild = seq.revision()!=p.shownRevision || seq.stepCount()!=p.shownPattern.steps;
     p.shownRevision = seq.revision();
-#ifdef TBMPC_SP16
     const int pendingDensity = !running && seq.patternWaiting()
         ? int(p.applied[paramIndex(ParamId::density)]) + 7 : -1;
     rebuild |= pendingDensity != p.shownPendingDensity
             || (pendingDensity >= 0 && seq.currentSeed() != p.shownPattern.seed);
     p.shownPendingDensity = pendingDensity;
-#endif
     if (!rebuild && seq.currentStep()==p.shownPattern.current && running==bool(p.shownPattern.running))
         return false;
 
     if (rebuild)
     {
         PatternView next;
-#ifdef TBMPC_SP16
         if (pendingDensity >= 0)
         {
             // Stopped pads audition the pending pattern without advancing the live sequencer.
@@ -814,7 +819,6 @@ bool refreshPattern(Plugin& p)
             next = scoreOf(audition);
         }
         else
-#endif
             next = scoreOf(seq);
         next.current = seq.currentStep();
         next.running = running;
@@ -827,11 +831,12 @@ bool refreshPattern(Plugin& p)
         p.shownPattern.running = running;
     }
     p.patternState.write(p.shownPattern);
+    if (rebuild && p.hostParams
 #ifdef TBMPC_SP16
-    if (rebuild && !p.panelOpen.load(std::memory_order_relaxed) && p.hostParams
+        && !p.panelOpen.load(std::memory_order_relaxed)
+#endif
         && !p.stepValuesStale.exchange(true,std::memory_order_acq_rel))
         p.host->request_callback(p.host);
-#endif
     return true;
 }
 
@@ -841,24 +846,27 @@ void setAll (Plugin& p, const float* values)
     // The screen and recall share the main thread. Retire its old actions before
     // publishing any recalled values to the audio thread; a later press stays queued.
     p.presses.store(0,std::memory_order_release);
-#ifdef TBMPC_SP16
     p.touchedStep.store(-1,std::memory_order_release);
+    p.outgoing.store(0,std::memory_order_release);
+#ifdef TBMPC_SP16
+    if (p.panel.gesture==sp16::Panel::Gesture::steps) p.panel.release();
 #endif
+    const uint32_t revision = p.recallSerial.fetch_add(1) + 2;
     for (uint32_t i = 0; i < paramCount; ++i)
-        p.values[i].store (values[i], std::memory_order_relaxed);
-    p.mainChanged.store (true, std::memory_order_release);
+        p.values[i].recall(values[i],revision);
+    p.stepEdits.publish();
     if (! p.active) // not processing: the engine takes them now, settled; otherwise at the next block
     {
+        p.stepEdits.receive();
+        p.engine.useStepEdits(p.stepEdits.audio());
         for (uint32_t i = 0; i < paramCount; ++i)
             p.applied[i] = values[i], p.engine.set (paramTable[i].id, values[i]);
         p.engine.settle();
+        p.appliedRecall = revision;
     }
-    else
-        p.settleWanted.store (true, std::memory_order_release);
-#ifdef TBMPC_SP16
     p.recallDirty = true;
-#endif
-    p.recallSerial.fetch_add(1,std::memory_order_release);
+    p.recallSerial.store(revision);
+    p.mainChanged.store(true,std::memory_order_release);
 #ifdef TBMPC_SP16
     p.remoteStale.store(true,std::memory_order_release);
     if (p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
@@ -875,11 +883,14 @@ bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
 {
     auto& p = of (plugin);
     uint32_t records = paramCount;
-#ifdef TBMPC_SP16
-    applyStepRequests(p);
-    const bool edited = std::any_of(p.manual.cells.begin(), p.manual.cells.end(), [](uint16_t w){ return w != 0; });
-    if (edited) records += 33;
-#endif
+    notifyPendingStepEdit(p);
+    const auto seeds=p.stepEdits.editor().records();
+    // Keep the original one-seed record readable by previous versions.
+    auto legacy=seeds.find(uint16_t(valueOf(p,ParamId::seed)));
+    if (legacy==seeds.end()) legacy=seeds.begin();
+    for (auto it=seeds.begin(); it!=seeds.end(); ++it)
+        records += it==legacy ? 33u : uint32_t(std::count_if(it->second.cells.begin(),it->second.cells.end(),
+            [](uint16_t cell){ return cell!=0; }));
     const uint32_t header[2] = { stateVersion, records };
     if (! writeAll (stream, stateTag, 4) || ! writeAll (stream, header, sizeof (header)))
         return false;
@@ -889,17 +900,22 @@ bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
         if (! writeAll (stream, &pair, sizeof (pair)))
             return false;
     }
-#ifdef TBMPC_SP16
-    if (edited)
+    for (auto it=seeds.begin(); it!=seeds.end(); ++it)
     {
-        for (int i=-1; i<32; ++i)
+        const auto& edits=it->second;
+        if (it==legacy)
         {
-            const struct { uint32_t id; float value; } pair {
-                stepRecord + uint32_t(i+1), float(i<0 ? p.manual.seed : p.manual.cells[i]) };
+            const struct {uint32_t id; float value;} owner{stepRecord,float(edits.seed)};
+            if (!writeAll(stream,&owner,sizeof(owner))) return false;
+        }
+        for (uint32_t step=0; step<edits.cells.size(); ++step)
+        {
+            if (it!=legacy && edits.cells[step]==0) continue;
+            const uint32_t id=it==legacy ? stepRecord+1+step : seedCellRecord+32u*edits.seed+step;
+            const struct {uint32_t id; float value;} pair{id,float(edits.cells[step])};
             if (!writeAll(stream,&pair,sizeof(pair))) return false;
         }
     }
-#endif
     return true;
 }
 
@@ -909,11 +925,10 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
     char tag[4] = {};
     uint32_t header[2] = {};
     if (! readAll (stream, tag, 4) || std::memcmp (tag, stateTag, 4) != 0 || ! readAll (stream, header, sizeof (header))
-        || header[0] == 0 || header[0] > stateVersion || header[1] > 4096)
+        || header[0] == 0 || header[0] > stateVersion || header[1] > 4096u + 65536u*32u)
         return false;
-#ifdef TBMPC_SP16
     sp16::StepEdits edits;
-#endif
+    sp16::SeedEdits::Records seeds;
     float loaded[paramCount];
     for (uint32_t i = 0; i < paramCount; ++i)
         loaded[i] = paramTable[i].def;
@@ -922,17 +937,27 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
         struct { uint32_t id; float value; } pair {};
         if (! readAll (stream, &pair, sizeof (pair)))
             return false;
-#ifdef TBMPC_SP16
+        if (pair.id>=seedCellRecord && pair.id<seedCellRecord+65536u*32u)
+        {
+            if (!std::isfinite(pair.value) || pair.value!=std::floor(pair.value)
+                || pair.value<1 || pair.value>16383 || !sp16::StepEdits::valid(uint16_t(pair.value))) return false;
+            const uint32_t address=pair.id-seedCellRecord;
+            const auto seed=uint16_t(address/32);
+            auto& row=seeds[seed];
+            row.seed=seed;
+            row.cells[address%32]=uint16_t(pair.value);
+            continue;
+        }
         if (pair.id >= stepRecord && pair.id <= stepRecord+32)
         {
             const bool owner = pair.id == stepRecord;
             if (!std::isfinite(pair.value) || pair.value != std::floor(pair.value)
-                || pair.value < 0 || pair.value > (owner ? 65535 : 16383)) return false;
+                || pair.value < 0 || pair.value > (owner ? 65535 : 16383)
+                || (!owner && !sp16::StepEdits::valid(uint16_t(pair.value)))) return false;
             if (owner) edits.seed = uint16_t(pair.value);
             else edits.cells[pair.id-stepRecord-1] = uint16_t(pair.value);
             continue;
         }
-#endif
         const int index = paramIndex (pair.id);
         if (index < 0 || paramTable[index].kind == Kind::button)
             continue;
@@ -940,10 +965,8 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
             pair.value = cutoffFromVersion1 (pair.value);
         loaded[index] = clampParam (paramTable[index], pair.value);
     }
-#ifdef TBMPC_SP16
-    p.manual = edits;
-    p.stepExchange.publish(edits);
-#endif
+    if (!edits.empty()) seeds[edits.seed]=edits;
+    if (!p.stepEdits.stage(seeds,p.recallSerial.load()+2,loaded)) return false;
     setAll (p, loaded);
     return true;
 }
@@ -965,10 +988,7 @@ bool presetFromLocation (const clap_plugin* plugin, uint32_t kind, const char*, 
     }
     float values[paramCount];
     presetValuesOf (*preset, values);
-#ifdef TBMPC_SP16
-    p.manual = {};
-    p.stepExchange.publish(p.manual);
-#endif
+    if (!p.stepEdits.stage({},p.recallSerial.load()+2,values)) return false;
     setAll (p, values);
     if (const auto* hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS)))
         if (hostParams->rescan != nullptr)
@@ -1022,14 +1042,15 @@ bool pluginInit (const clap_plugin* plugin)
     for (uint32_t i = 0; i < paramCount; ++i)
     {
         defaults[i] = paramTable[i].def;
-        p.values[i].store (paramTable[i].def, std::memory_order_relaxed);
+        p.values[i].recall(paramTable[i].def,p.recallSerial.load(std::memory_order_relaxed));
         p.applied[i] = paramTable[i].def;
     }
+    if (!p.stepEdits.initialize(p.recallSerial.load())) return false;
     p.engine.start (defaults);
-#ifdef TBMPC_SP16
+    p.engine.useStepEdits(p.stepEdits.audio());
     const auto pattern = p.engine.sequencer().pattern();
     p.defaultStepBits = {0,pattern.gates,pattern.accents,pattern.slides};
-#else
+#ifndef TBMPC_SP16
     (void) padsJson();
 #endif
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
@@ -1080,16 +1101,12 @@ void pluginDeactivate (const clap_plugin* plugin)
 }
 bool pluginStart ([[maybe_unused]] const clap_plugin* plugin)
 {
-#ifdef TBMPC_SP16
     of(plugin).processing = true;
-#endif
     return true;
 }
 void pluginStop ([[maybe_unused]] const clap_plugin* plugin)
 {
-#ifdef TBMPC_SP16
     of(plugin).processing = false;
-#endif
 }
 void pluginReset (const clap_plugin* plugin)
 {
@@ -1142,7 +1159,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     uint32_t next = 0;
     const uint32_t lastFrame = frames > 0 ? frames - 1 : 0;
     for (; next < count && in->get (in, next)->time == 0; ++next)
-        handle (p, in->get (in, next), process->out_events, lastFrame);
+        handle (p, in->get (in, next), process->out_events, lastFrame, recallSerial);
     // The screen's buttons (Regen, Seed Back), at the block's first frame (if they are fresh).
     if (p.presses.load (std::memory_order_relaxed) != 0)
     {
@@ -1153,12 +1170,16 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
                     p.engine.press (paramTable[i].id);
     }
 
-#ifdef TBMPC_SP16
     const int audition = p.touchedStep.exchange(-1, std::memory_order_acquire);
     if (audition >= 0 && audition < p.engine.sequencer().stepCount() && p.applied[paramIndex(ParamId::mode)] < 0.5f
         && steadyMs() - p.touchedAt.load(std::memory_order_acquire) <= pressFreshMs)
+    {
+#ifdef TBMPC_SP16
         p.engine.note(firstStepPad + audition, 0.72f);
+#else
+        p.engine.auditionStep(audition);
 #endif
+    }
     // Use the host's beat position when supplied. Otherwise the engine counts from Play.
     const auto* transport = process->transport;
     bool playing = transport && (transport->flags & CLAP_TRANSPORT_IS_PLAYING);
@@ -1198,7 +1219,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
             const auto* e = in->get (in, next);
             if (e->time > done)
                 break;
-            handle (p, e, process->out_events, lastFrame);
+            handle (p, e, process->out_events, lastFrame, recallSerial);
             ++next;
         }
         uint32_t until = frames;
@@ -1208,13 +1229,12 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         done = until;
     }
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end
-        handle (p, in->get (in, next), process->out_events, lastFrame);
+        handle (p, in->get (in, next), process->out_events, lastFrame, recallSerial);
     tellEngineChanges(p,process->out_events,lastFrame,recallSerial);
-    bool patternChanged = false;
+    const bool patternChanged = refreshPattern(p);
+    if (p.publishedRecall.load(std::memory_order_relaxed)!=p.appliedRecall)
+        p.publishedRecall.store(p.appliedRecall,std::memory_order_release);
 #ifdef TBMPC_SP16
-    patternChanged = refreshPattern(p);
-    if (p.publishedRecall.load(std::memory_order_relaxed)!=recallSerial)
-        p.publishedRecall.store(recallSerial,std::memory_order_release);
     if (p.showEnvelope.load(std::memory_order_relaxed))
     {
         const auto level = unsigned(std::clamp(p.engine.filterEnvelope(),0.f,1.f)*63.f + .5f);
@@ -1223,17 +1243,13 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
     if ((patternChanged || p.valuesMoved) && p.panelOpen.load(std::memory_order_relaxed))
         askRedraw16(p);
-#else
-    if (p.hostScreen) patternChanged = refreshPattern(p);
 #endif
     if (p.hostScreen && (patternChanged || p.valuesMoved || p.screenAnimating.load(std::memory_order_relaxed)))
         p.hostScreen->redraw(p.host,0);
     p.valuesMoved = false;
-#ifdef TBMPC_SP16
     // Keep the sequencer clock advancing across long rests under either transport.
-    if (p.engine.running())
+    if (p.engine.running() && p.host->request_process)
         p.host->request_process(p.host);
-#endif
     // Never "sleep": the sequencer must hear the next Play, which is no event. (Melodee puts an idle instrument to
     // sleep itself, and the voice skips its own work while the VCA is closed.)
     return CLAP_PROCESS_CONTINUE;
@@ -1264,7 +1280,7 @@ bool screenDraw (const void* plugin, const melodee_screen_frame_t* f)
     auto* screen = p.openScreen();
     if (!screen) return false;
     const hdui::Host h = hostOf (f);
-    screen->update (h.nowMs);
+    screen->setView(mpcScreenPattern(p,*screen));
     const bool drew = screen->paint (h, f->pixels, (int) f->stride, f->redraw_all != 0);
     const bool moving = screen->animating (h);
     p.screenAnimating.store (moving, std::memory_order_relaxed);
@@ -1327,8 +1343,31 @@ bool screenInput (const void* plugin, const melodee_screen_input_t* e)
     hdui::Edits edits;
     auto* screen = p.openScreen();
     if (!screen) return false;
+    screen->setView(mpcScreenPattern(p,*screen));
     const bool used = screen->input ((hdui::Key) e->kind, e->value, e->shift != 0, edits);
-    const bool active = applyScreenEdits (p, edits);
+    bool active = applyScreenEdits (p, edits);
+    if (edits.toggleGate >= 0 || edits.pitchStep >= 0)
+    {
+        notifyPendingStepEdit(p);
+        const auto serial = p.recallSerial.load(std::memory_order_relaxed);
+        const auto score = mpcScreenPattern(p,*screen);
+        if (edits.toggleGate >= 0)
+            setStepParam(p,edits.toggleGate*sp16::stepParamSlots+1,1-((score.gates>>edits.toggleGate)&1u),serial,false);
+        else
+        {
+            const int offset = sp16::StepEdits::pitch(p.stepEdits.editor().cell(uint16_t(score.seed),edits.pitchStep));
+            setStepParam(p,edits.pitchStep*sp16::stepParamSlots,double(offset)+edits.pitchDelta,serial,false);
+        }
+        notifyPendingStepEdit(p);
+        active = true;
+    }
+    if (edits.audition >= 0 && !panelPattern(p).running && valueOf(p,ParamId::mode) < .5f)
+    {
+        p.touchedAt.store(steadyMs(),std::memory_order_release);
+        p.touchedStep.store(edits.audition,std::memory_order_release);
+        if (p.host->request_process) p.host->request_process(p.host);
+        active = true;
+    }
     if (used && p.hostScreen != nullptr)
         p.hostScreen->redraw (p.host, active ? MELODEE_SCREEN_RUN : 0);
     return used;
@@ -1346,6 +1385,98 @@ void screenControls (const void* plugin, uint32_t ids[3])
 }
 
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
+
+#ifdef TBMPC_SP16
+void syncPanelGestures(Plugin&, const uint32_t[2], int, const hdui::Edits&);
+#endif
+
+// Before the first block of a recalled or pending seed, generate it without advancing the live clock.
+const PatternView& requestedPattern(Plugin& p)
+{
+    std::array<float,scoreParameters.size()> inputs;
+    for (size_t i=0; i<inputs.size(); ++i)
+        inputs[i] = valueOf(p,scoreParameters[i]);
+    if (!p.recallDirty && inputs == p.recalledInputs) return p.recalledPattern;
+
+    float values[paramCount];
+    for (uint32_t i=0; i<paramCount; ++i)
+        values[i] = p.values[i].load(std::memory_order_relaxed);
+    Engine preview;
+    preview.start(values);
+    preview.useStepEdits(p.stepEdits.editor());
+    p.recallDirty = false;
+    p.recalledInputs = inputs;
+    p.recalledPattern = scoreOf(preview.sequencer());
+    return p.recalledPattern;
+}
+const PatternView& panelPattern(Plugin& p)
+{
+    const uint32_t serial = p.recallSerial.load(std::memory_order_relaxed);
+    if (p.publishedRecall.load(std::memory_order_acquire)==serial)
+    {
+        p.patternState.readIfChanged(p.uiPatternVersion,p.uiPattern);
+        return p.uiPattern;
+    }
+    return requestedPattern(p);
+}
+// Between clocks the requested seed or length can be ahead of the sounding score.
+const PatternView& editTargetPattern(Plugin& p)
+{
+    const auto& score=panelPattern(p);
+    if (score.seed!=int(valueOf(p,ParamId::seed)) || score.steps!=int(valueOf(p,ParamId::steps)))
+        return requestedPattern(p);
+    return score;
+}
+
+PatternView mpcScreenPattern(Plugin& p, const Screen& screen)
+{
+    if (!screen.editingSteps()) return panelPattern(p);
+    auto score = editTargetPattern(p);
+    const auto edits=p.stepEdits.editor().forSeed(uint16_t(score.seed));
+    for (int i=0; i<score.steps; ++i)
+    {
+        const uint16_t edit = edits.cells[i];
+        score.pitch[i] = int16_t(std::clamp(score.generatedPitch[i] + 128*sp16::StepEdits::pitch(edit),-32768,32767));
+        if (!edit) continue;
+        const uint32_t mask = 1u<<i;
+        auto apply = [&](uint32_t& flags, sp16::StepLane lane) {
+            if (sp16::StepEdits::flag(edit,lane,(flags & mask)!=0)) flags |= mask;
+            else flags &= ~mask;
+        };
+        apply(score.gates,sp16::StepLane::gate);
+        apply(score.accents,sp16::StepLane::accent);
+        apply(score.slides,sp16::StepLane::slide);
+    }
+    return score;
+}
+
+void notifyStepEdit(Plugin& p,uint16_t seed)
+{
+    // Commit an edited random pattern to its displayed seed, including during playback.
+    if (valueOf(p,ParamId::seedMode)<.5f && uint16_t(valueOf(p,ParamId::seed))==seed)
+    {
+        hdui::Edits lock;
+        lock.set(ParamId::seed,float(seed));
+        lock.set(ParamId::seedMode,1);
+#ifdef TBMPC_SP16
+        uint32_t ids[2] = { hdui::noParam, hdui::noParam };
+        syncPanelGestures(p, ids, p.panel.activeDragParams(ids), lock);
+#else
+        applyScreenEdits(p,lock);
+#endif
+    }
+    p.recallDirty = true;
+    rescanStepValues(p);
+    const auto* state=static_cast<const clap_host_state*>(p.host->get_extension(p.host,CLAP_EXT_STATE));
+    if (state && state->mark_dirty) state->mark_dirty(p.host);
+    if (p.host->request_process) p.host->request_process(p.host);
+}
+
+void notifyPendingStepEdit (Plugin& p)
+{
+    const int seed=p.stepEdits.editor().notification.exchange(-1,std::memory_order_acq_rel);
+    if (seed>=0) notifyStepEdit(p,uint16_t(seed));
+}
 
 #ifdef TBMPC_SP16
 Plugin& panelPlugin(const void* plugin) { return of(static_cast<const clap_plugin*>(plugin)); }
@@ -1457,8 +1588,11 @@ void notifyStepBank (Plugin& p)
 
 void suggestPanelPage (Plugin& p, int previousKnobPage)
 {
-    if (p.panel.knobPage() != previousKnobPage && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
-        p.hostRemote->suggest_page (p.host, (clap_id) p.panel.knobPage());
+    const int page=p.panel.knobPage();
+    if (page==previousKnobPage) return;
+    // The host caches remote pages, including Pattern while a different step is picked on Perform.
+    if (page==sp16::patternPage && !p.panel.patternSetup) notifyStepBank(p);
+    if (p.hostRemote && p.hostRemote->suggest_page) p.hostRemote->suggest_page(p.host,clap_id(page));
 }
 
 void updateStepReadbacks (Plugin& p, const PatternView& previous)
@@ -1510,32 +1644,6 @@ void panelClose(const void* plugin)
 {
     if (plugin == nullptr) return;
     panelCloseCommon(panelPlugin(plugin));
-}
-// Before the first block of a recalled or pending seed, generate it without advancing the live clock.
-PatternView requestedPattern(Plugin& p)
-{
-    std::array<float,scoreParameters.size()> inputs;
-    for (size_t i=0; i<inputs.size(); ++i)
-        inputs[i] = valueOf(p,scoreParameters[i]);
-    if (!p.recallDirty && inputs == p.recalledInputs) return p.recalledPattern;
-
-    float values[paramCount];
-    for (uint32_t i=0; i<paramCount; ++i)
-        values[i] = p.values[i].load(std::memory_order_relaxed);
-    Engine preview;
-    preview.start(values);
-    preview.setStepEdits(p.manual);
-    p.recallDirty = false;
-    p.recalledInputs = inputs;
-    p.recalledPattern = scoreOf(preview.sequencer());
-    return p.recalledPattern;
-}
-PatternView panelPattern(Plugin& p)
-{
-    const uint32_t serial = p.recallSerial.load(std::memory_order_relaxed);
-    if (p.publishedRecall.load(std::memory_order_acquire)==serial)
-        return p.patternState.read();
-    return requestedPattern(p);
 }
 bool panelRender(const void* plugin, const sixteen_screen_surface_v1_t* s, bool full)
 {
@@ -1601,8 +1709,6 @@ void pluginOnTimer (const clap_plugin* plugin, clap_id timerId)
 }
 const clap_plugin_timer_support_t timerExtension { pluginOnTimer };
 
-void publishStepEdit (Plugin& p);
-
 bool panelTurnCommon(const void* plugin, int32_t delta, bool suggest)
 {
     if (plugin == nullptr) return false;
@@ -1610,20 +1716,15 @@ bool panelTurnCommon(const void* plugin, int32_t delta, bool suggest)
     auto& panel = p.panel;
     if (panel.performPitchEdit && delta != 0)
     {
-        const auto& score = panel.shown;
+        const auto score = editTargetPattern(p);
         if (panel.gesture != sp16::Panel::Gesture::none || score.steps == 0) return true;
-        applyStepRequests(p);
+        notifyPendingStepEdit(p);
         const int step = panel.thorn.selectedStep(score);
         const uint16_t seed = uint16_t(score.seed);
-        const int before = p.manual.seed == seed ? sp16::StepEdits::pitch(p.manual.cells[step]) : 0;
+        auto& edits=p.stepEdits.editor();
+        const int before=sp16::StepEdits::pitch(edits.cell(seed,step));
         const int after = int(std::clamp<int64_t>(int64_t(before)+delta,-127,127));
-        if (before != after)
-        {
-            if (p.manual.seed != seed) p.manual = {};
-            p.manual.seed = seed;
-            p.manual.setPitch(step,after);
-            publishStepEdit(p);
-        }
+        if (edits.set(seed,step,sp16::StepLane::pitch,after)) notifyStepEdit(p,seed);
         return true;
     }
     const int selected = panel.thorn.selected;
@@ -1680,65 +1781,10 @@ bool panelPushCommon(const void* plugin, bool suggest, int target = -1)
 }
 bool panelTurn(const void* plugin, int32_t delta) { return panelTurnCommon(plugin, delta, false); }
 bool panelPush(const void* plugin) { return panelPushCommon(plugin, false); }
-void publishStepEdit(Plugin& p)
-{
-    // Commit an edited random pattern to its displayed seed, including during playback.
-    if (valueOf(p,ParamId::seedMode)<.5f)
-    {
-        hdui::Edits lock;
-        lock.set(ParamId::seed,float(p.manual.seed));
-        lock.set(ParamId::seedMode,1);
-        uint32_t ids[2] = { hdui::noParam, hdui::noParam };
-        syncPanelGestures(p, ids, p.panel.activeDragParams(ids), lock);
-    }
-    p.stepExchange.publish(p.manual);
-    p.recallDirty = true;
-    rescanStepValues(p);
-    const auto* state=static_cast<const clap_host_state*>(p.host->get_extension(p.host,CLAP_EXT_STATE));
-    if (state && state->mark_dirty) state->mark_dirty(p.host);
-    wakePanel(p);
-}
-
-void applyStepRequests (Plugin& p)
-{
-    if (!p.stepRequestsPending.exchange(false, std::memory_order_acq_rel)) return;
-    auto score = panelPattern(p);
-    // Encoder events carry the host's seed. Between clocks the live sequencer may still
-    // be playing the previous one. Bind the edit to its requested seed before a save.
-    if (score.seed != int(valueOf(p,ParamId::seed)) || score.steps != int(valueOf(p,ParamId::steps)))
-        score = requestedPattern(p);
-    const uint32_t recall = p.recallSerial.load(std::memory_order_acquire);
-    auto edited = p.manual.seed == score.seed ? p.manual : sp16::StepEdits {};
-    edited.seed = uint16_t(score.seed);
-    bool changed = false;
-    for (int i = 0; i < sp16::stepParamCount; ++i)
-    {
-        const uint64_t request = p.stepRequests[i].exchange(0, std::memory_order_acq_rel);
-        if (!request) continue;
-        const int step = stepNumber(i), next = int(request & 255u) - 128;
-        if (uint32_t(request >> 32) != recall || uint16_t(request >> 8) != score.seed || step >= score.steps)
-            continue;
-        const auto lane = sp16::StepLane(int(sp16::StepLane::pitch) + stepLane(i));
-        const uint16_t cell = edited.cells[step];
-        if (lane == sp16::StepLane::pitch)
-            edited.setPitch(step, next);
-        else if (sp16::StepEdits::flag(cell, lane, (stepBits(score, lane) >> step) & 1u) != (next != 0))
-            edited.setFlag(step, lane, next != 0);
-        changed |= cell != edited.cells[step];
-    }
-    if (changed)
-    {
-        p.manual = edited;
-        publishStepEdit(p);
-    }
-    else
-        rescanStepValues(p); // discard stale host values when the displayed pattern has already changed
-}
-
 bool dragStep(Plugin& p,int x,int y,bool down,bool suggest)
 {
     auto& panel=p.panel;
-    if (panel.shown.seed!=panel.gestureSeed) { panel.release(); return false; }
+    if (panel.shown.seed!=panel.gestureSeed || uint16_t(valueOf(p,ParamId::seed))!=panel.gestureSeed) { panel.release(); return false; }
     const auto lane=panel.lane;
     // Keep the original lane and bank while the finger crosses a cell edge.
     const int step=lane==sp16::StepLane::pitch ? panel.startStep : panel.stepAt(x,panel.startY);
@@ -1755,31 +1801,27 @@ bool dragStep(Plugin& p,int x,int y,bool down,bool suggest)
         panel.dirty |= previous!=step;
     if (lane==sp16::StepLane::number)
     {
+        if (panel.bank==sp16::performPage || (panel.bank==sp16::patternPage && down)) return true;
         if (down || previous!=step)
             auditionPanelStep(p,step);
         return true;
     }
     const int offset=std::clamp(panel.startOffset+int(std::round((panel.startY-y)/7.0)),-127,127);
-    if (lane==sp16::StepLane::pitch && (down || (offset==panel.startOffset && panel.gestureSeed!=p.manual.seed)))
-        return true;
-    if (p.manual.seed!=panel.gestureSeed)
-    {
-        p.manual={};
-        p.manual.seed=panel.gestureSeed;
-    }
+    if (lane==sp16::StepLane::pitch && down) return true;
+    auto& edits=p.stepEdits.editor();
+    bool changed=false;
     if (lane==sp16::StepLane::pitch)
     {
-        if (sp16::StepEdits::pitch(p.manual.cells[step])==offset) return true;
-        p.manual.setPitch(step,offset);
+        changed=edits.set(panel.gestureSeed,step,lane,offset);
     }
     else
     {
         if (!down && previous==step) return true;
         const int from=previous<0 ? step : previous;
         for (int i=std::min(from,step);i<=std::max(from,step);++i)
-            p.manual.setFlag(i,lane,panel.paintOn);
+            changed |= edits.set(panel.gestureSeed,i,lane,panel.paintOn);
     }
-    publishStepEdit(p);
+    if (changed) notifyStepEdit(p,panel.gestureSeed);
     return true;
 }
 
@@ -1870,7 +1912,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         return used;
     }
     if (phase!=SIXTEEN_TOUCH_DOWN) return false;
-    applyStepRequests(p);
+    notifyPendingStepEdit(p);
     panel.release();
     panel.startX=x;
     panel.startY=y;
@@ -2002,6 +2044,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         return captureParam(sp16::banks[panel.bank].ids[ribbonColumn]);
     const int step=panel.stepAt(x,y);
     if (step<0) return finalize(false);
+    if (panel.bank==sp16::performPage) panel.setPerformPitchEdit(true);
     panel.lane=panel.bank==sp16::patternPage ? Panel::patternLane(y)
         : panel.stepHeaderContains(step,y) ? sp16::StepLane::number : sp16::StepLane::pitch;
     if (panel.lane==sp16::StepLane::number && valueOf(p,ParamId::mode)>=.5f
@@ -2010,15 +2053,16 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     panel.gesture=Panel::Gesture::steps;
     panel.startStep=step;
     panel.gestureSeed=uint16_t(panel.shown.seed);
-    panel.startOffset=p.manual.seed==panel.gestureSeed ? sp16::StepEdits::pitch(p.manual.cells[step]) : 0;
+    const auto cell=p.stepEdits.editor().cell(panel.gestureSeed,step);
+    panel.startOffset=sp16::StepEdits::pitch(cell);
     panel.thorn.capturedBank=step/16*16;
     const auto bits=panel.lane==sp16::StepLane::gate ? panel.shown.gates :
                     panel.lane==sp16::StepLane::accent ? panel.shown.accents : panel.shown.slides;
     // A second gesture can arrive before the next audio block publishes its view.
     const bool generated=(bits>>step)&1;
     panel.paintOn=!generated;
-    if (panel.lane>=sp16::StepLane::gate && p.manual.seed==panel.gestureSeed)
-        panel.paintOn=!sp16::StepEdits::flag(p.manual.cells[step],panel.lane,generated);
+    if (panel.lane>=sp16::StepLane::gate)
+        panel.paintOn=!sp16::StepEdits::flag(cell,panel.lane,generated);
     const bool used = dragStep(p,x,y,true,suggest);
     return finalize(used);
 }
@@ -2135,8 +2179,10 @@ void pluginMainThread (const clap_plugin* plugin)
         p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_TEXT);
 #ifdef TBMPC_SP16
     serviceScreenQueue(p);
+#endif
     if (p.stepValuesStale.exchange(false,std::memory_order_acquire)) rescanStepValues(p);
-    applyStepRequests(p);
+    notifyPendingStepEdit(p);
+#ifdef TBMPC_SP16
     if (p.remoteStale.exchange (false, std::memory_order_acquire) && p.hostRemote != nullptr && p.hostRemote->changed != nullptr)
         p.hostRemote->changed (p.host);
 #endif

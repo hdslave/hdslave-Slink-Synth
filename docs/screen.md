@@ -1,18 +1,18 @@
 # Slink screen
 
-On hdslaveOS 0.8.2, open **Stage → Panel**. Edit shows the host’s parameter list. The Edit captures below are from hdslaveOS 0.7.1.
+On hdslaveOS 0.11.0, open **Stage → PANEL**. Edit shows the host’s parameter list. The Edit captures below are from hdslaveOS 0.7.1.
 
-Each new plug-in instance opens in **Press Plate**. To audition **Blacklight Transfer**, use Plus to reach **CLOCK**, turn the wheel to **THEME** and press the encoder. Another press switches back. The choice follows this instance across all five pages and between Edit and Stage for the session. Project and preset files contain the instrument settings only.
+Each new plug-in instance opens in **Press Plate**. To audition **Blacklight Transfer**, use Plus to reach **CLOCK**, turn the wheel to **THEME** and press the encoder. Another press switches back. The choice follows this instance across its pages for the session. Project and preset files contain the instrument settings only.
 
-Build the offline browser study with `python3 tools/sp16_thorn/build.py` and open `build/slink-thorn-crown.html`. Its editable example runs on a silent local clock. The native plug-in displays the engine’s pattern. Touch a step number to audition, drag its note vertically to change pitch, or drag along Gate, Accent or Slide to paint switches. [Razor Choir pitch lettering](../tools/sp16_thorn/razor-choir.js) · [Native artwork baker](../tools/sp16_thorn/bake_native.py)
+Build the offline browser study with `python3 tools/sp16_thorn/build.py` and open `build/slink-thorn-crown.html`. Its editable example runs on a silent local clock. The native plug-in displays the engine’s pattern. On Pattern, tap a step number to select it and press SELECT while stopped to audition it. Drag its note vertically to change pitch, or drag along Gate, Accent or Slide to paint switches. [Razor Choir pitch lettering](../tools/sp16_thorn/razor-choir.js) · [Native artwork baker](../tools/sp16_thorn/bake_native.py)
 
 The blue-chrome Slink wordmark starts six pixels from the left edge and spans 219 pixels of the brushed silver header on all five Press Plate pages. The lettering has three pixels of brushed silver above it and two below it before the dark edge. The brushed face grades from a soft upper-left highlight into a deeper silver at the lower right. The page name sits in the angled tab to its right. Iridescent lines run through the cobalt trim and black readout below the nameplate. The lime melting smiley sits at the right end. PATTERN uses the dark window for the four-digit seed, seed mode, transport and position. Turning the seed dial before publication shows PENDING and the seed of the score still on screen. In Notes mode the title bar reads “MIDI / SEQ MUTED”. Before the first pattern arrives the score displays “Awaiting clock”.
 
 Each column of the punched-metal matrix shows one step's number, nearest note, gate, accent and outgoing slide. A filled rectangle opens the gate, a diamond marks an accent, and an arrow marks a slide. A small cobalt dot under a note indicates fractional-semitone CV. Zero CV is C2. The lime column follows playback. Patterns up to 16 steps use one bank. Longer patterns stack two banks so all 32 steps stay visible. The dark strip above the matrix lists scale, root, octave, density and clock division.
 
-On all five Blacklight Transfer pages, the blue-chrome Slink title sits directly on the navy panel between the smiley ticket and the lavender page tab. A curved highlight and a reflected pink edge give the dripping lime face a jelly finish. The graph sits in a shallow recess, with shaded focus rows and pot rails below. PATTERN plots notes on a pitch roll. Filled notes indicate gates, hollow notes are rests, and pink connectors mark slides. VOICE and TONE place the filter trace above two columns of controls. [Blacklight Pattern in Stage](slink-mpc-blacklight.png) · [Smiley ticket](../assets/art/blacklight-pass.png)
+On the Blacklight Transfer pages, the blue-chrome Slink title sits directly on the navy panel between the smiley ticket and the lavender page tab. A curved highlight and a reflected pink edge give the dripping lime face a jelly finish. The graph sits in a shallow recess, with shaded focus rows and pot rails below. PATTERN plots notes on a pitch roll. Filled notes indicate gates, hollow notes are rests, and pink connectors mark slides. VOICE and TONE place the filter trace above two columns of controls. [Blacklight Pattern in Stage](slink-mpc-blacklight.png) · [Smiley ticket](../assets/art/blacklight-pass.png)
 
-On all five pages in both themes, two narrow slices through the smiley’s lower drips move sideways on a four-step downbeat or a gated accent. The offset grows from one native pixel to two, returns to one, and settles after 144 ms. Closely spaced hits share the current pulse. Stop clears it immediately. The motion uses Melodee’s display clock and the published sequencer position.
+On the five pages shown below in both themes, two narrow slices through the smiley’s lower drips move sideways on a four-step downbeat or a gated accent. The offset grows from one native pixel to two, returns to one, and settles after 144 ms. Closely spaced hits share the current pulse. Stop clears it immediately. The motion uses Melodee’s display clock and the published sequencer position.
 
 <a id="thorn-crown-on-freesp16"></a>
 
@@ -30,9 +30,9 @@ These six captures show the Linux ARM64 preview build of Slink 0.9.20 playing th
 | **LFO** | **Clock** |
 | [![LFO with two modulation pads, five waveform indicators per pad and axis locks](slink-sp16-lfo.webp)](slink-sp16-lfo.webp) | [![Clock with a swing ruler, transport settings and the playing steps](slink-sp16-clock.webp)](slink-sp16-clock.webp) |
 
-**Pattern** opens with the generated score and any edits saved for its seed. Solid pitch marks indicate gates, dashed marks indicate rests, and connectors show slides. Tap a header or turn SELECT to choose a step. The four bottom encoders change pitch, gate, accent and slide. Press SELECT while stopped to audition in Sequence mode.
+**Pattern** opens with the generated score and any edits saved for its seed. Solid pitch marks indicate gates, dashed marks indicate rests, and connectors show slides. Tap a header or turn SELECT to choose a step. The four bottom encoders change pitch, gate, accent and slide. Press SELECT while stopped to audition in Sequence mode. Pattern and Perform save their edits under the current seed. Dialing Seed or pressing Regen recalls that seed’s own notes. Project saves retain edits for every seed you changed.
 
-**Perform** shows cutoff and resonance on the left XY pad, with the filter response behind the cursor. The right pad controls Env Mod and Decay. Its circle grows with the filter envelope. Below the pads, the sequence fits one row through 16 steps. A longer pattern adds a second row. Press SELECT to frame the current step, then turn to change its pitch.
+**Perform** shows cutoff and resonance on the left XY pad, with the filter response behind the cursor. The right pad controls Env Mod and Decay. Its circle grows with the filter envelope. Below the pads, the sequence fits one row through 16 steps. A longer pattern adds a second row. Turn SELECT to browse steps. Tap a step or press SELECT to frame it. Turn to change its pitch and press again to resume browsing.
 
 **LFO** offers five waveforms for each of the pitch and cutoff modulators. Touch the waveform itself to select it. Touch X or Y to lock an axis for finer movement on the other. **Voice** shows the selected filter’s response, **Slide** shows gate lengths and pitch transitions, and **Clock** shows each swing offset against the straight timing grid.
 
@@ -66,10 +66,13 @@ Voice and Tone draw the filter response in lime on a plain charcoal field. The 1
 | Group | Rows or performance controls |
 |---|---|
 | PATTERN | K1 Cutoff, K2 Resonance, K3 Env Mod. Wheel changes Seed by one per detent, or sixteen with Shift. Turning locks a Random seed. Push presses Regen. Shift + Push presses Seed Back. Minus / Plus changes group. |
-| VOICE | Cutoff, Resonance, Env Mod, Decay, Accent, Accent Decay, Waveform, Tuning, Volume, Cutoff LFO Amount, Cutoff LFO Speed |
-| TONE | Slide (TB-3PO or 303), 303 Time, Filter, Peak Spread, Drive, Pitch LFO Amount, Pitch LFO Speed |
+| VOICE | Cutoff, Resonance, Env Mod, Decay, Accent, Accent Decay, Waveform, Tuning, Volume, Cutoff LFO Amount, Cutoff LFO Speed, Cutoff LFO Shape |
+| TONE | Slide (TB-3PO or 303), 303 Time, Filter, Peak Spread, Drive, Pitch LFO Amount, Pitch LFO Speed, Pitch LFO Shape |
 | TB-3PO | Mode, Seed Mode, Seed, Regen, Seed Back, Mutate, Density, Scale, Root, Octave, Steps, Gate, Transpose |
 | CLOCK | Clock Div, Swing, Reset, Theme |
+| STEP EDIT | Wheel selects the step. K1 sets pitch, K2 accent and K3 slide. Push toggles the gate. Shift + Minus or Plus tunes by one semitone. Shift + Push auditions while stopped in Sequence mode. |
+
+Minus from Pattern opens Step Edit directly. Plus returns to Pattern. The grid fills one row for up to 16 steps and uses two rows for longer patterns. Each step shows its note and octave. A framed cell marks the selection and the lit bar shows an enabled gate. The first edit locks the displayed seed. Each seed keeps its own edits when you switch away or reopen the project.
 
 On a list the wheel moves one row per detent and stops at the ends. Push enters or leaves editing. On Regen and Seed Back it presses the button. On Theme it switches the display immediately. While editing, a detent moves a choice or integer by one, or a continuous value by 1/128 of its range. Shift gives 1/1024 for a continuous value. Minus / Plus moves an edited choice or integer by one and a continuous value by 1/16. Outside editing it jumps to the first row of the neighbouring group.
 

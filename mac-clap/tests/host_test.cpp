@@ -1,8 +1,8 @@
 #include <clap/clap.h>
 #include "../desktop/panel_presentation.h"
-#ifdef SLINK_RAZOR_PANEL
+#include "../desktop/console_layout.h"
+#include "../src/tb3po.h"
 #include <clap/ext/draft/transport-control.h>
-#endif
 
 #include <chrono>
 #include <cmath>
@@ -36,8 +36,46 @@ typedef struct hdslave_desktop_debug_api
 } hdslave_desktop_debug_api_t;
 }
 
+#ifdef __APPLE__
+bool testCocoaWindow(const clap_plugin_t*,const clap_plugin_gui_t&);
+#endif
+
 namespace
 {
+// Stage successive projects while an audio block is still regenerating notes.
+// Both the knob and the note must remain from the project that owns the block.
+bool testProjectSwitch()
+{
+    using namespace tbmpc;
+    sp16::StepEditProject<1> project;
+    Tb3po seq;
+    seq.start(1);
+    constexpr uint16_t seed=213;
+    seq.setSeed(seed);
+    auto stage=[&](uint32_t revision, int pitch, float root) {
+        sp16::StepEdits row{seed};
+        row.setPitch(0,pitch);
+        project.stage({{seed,row}},revision,&root,false);
+    };
+    auto matches=[&](uint32_t revision, int pitch, float root) {
+        seq.regenerate();
+        return project.audio().revision==revision && project.audio().values[0]==root
+            && sp16::StepEdits::pitch(seq.cellEdit(0))==pitch;
+    };
+    seq.useStepEdits(project.audio().edits);
+    stage(2,12,3);
+    project.publish();
+    stage(4,7,5);
+    if (!matches(0,0,0) || !project.receive()) return false;
+    seq.useStepEdits(project.audio().edits);
+    project.publish();
+    stage(6,-2,9);
+    project.publish();
+    if (!matches(2,12,3) || !project.receive()) return false;
+    seq.useStepEdits(project.audio().edits);
+    return matches(6,-2,9) && !project.receive();
+}
+
 // Replay exactly the invalidated logical rectangles into a simulated Retina window.
 bool testPresentation()
 {
@@ -86,7 +124,7 @@ struct StrictHostCtx
     int stateDirtyCalls = 0;
     int callbackRequests = 0;
     int transportRequests = 0;
-    clap_id openGesture = CLAP_INVALID_ID;
+    std::set<clap_id> openGestures;
     uint32_t lastOutTime = 0;
     int bareParamValues = 0;
     int outParamValues = 0;
@@ -156,7 +194,6 @@ const void* CLAP_ABI hostGetExtension (const clap_host_t* h, const char* id)
 {
     checkHostPtr (h, "host.get_extension");
     if (!id) return nullptr;
-#ifdef SLINK_RAZOR_PANEL
     if (std::strcmp (id, CLAP_EXT_TRANSPORT_CONTROL) == 0)
     {
         static const clap_host_transport_control_t transport = [] {
@@ -169,7 +206,6 @@ const void* CLAP_ABI hostGetExtension (const clap_host_t* h, const char* id)
         }();
         return &transport;
     }
-#endif
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &kHostParams;
     if (std::strcmp (id, CLAP_EXT_PRESET_LOAD) == 0 || std::strcmp (id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &kHostPresetLoad;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &kHostState;
@@ -198,15 +234,15 @@ bool CLAP_ABI strictOutPush (const clap_output_events_t* list, const clap_event_
     if (h->space_id == CLAP_CORE_EVENT_SPACE_ID)
     {
         if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN)
-            ctx->openGesture = reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id;
+            ctx->openGestures.insert (reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id);
         else if (h->type == CLAP_EVENT_PARAM_GESTURE_END)
-            ctx->openGesture = CLAP_INVALID_ID;
+            ctx->openGestures.erase (reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id);
         else if (h->type == CLAP_EVENT_PARAM_VALUE)
         {
             ++ctx->outParamValues;
             const auto* pv = reinterpret_cast<const clap_event_param_value_t*> (h);
             ctx->edited.insert (pv->param_id);
-            if (ctx->openGesture != pv->param_id)
+            if (!ctx->openGestures.count (pv->param_id))
             {
                 ++ctx->bareParamValues;
                 std::fprintf (stderr, "FAIL: bare CLAP_EVENT_PARAM_VALUE without gesture (id=%u)!\n", pv->param_id);
@@ -273,208 +309,810 @@ std::string resolveBinaryPath (const std::string& clapPath, std::string& baseOut
         base = base.substr (0, base.size() - 5);
     baseOut = base;
 #ifdef __APPLE__
-    return clapPath + "/Contents/MacOS/" + base;
+    return clapPath + "/Contents/MacOS/Slink";
 #else
     return clapPath;
 #endif
 }
 
-// Exercise all four sections of the compact panel through native mouse coordinates at 2x.
+// Drive the one-screen editor through the same pointer events the native host sends.
 bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug_api_t& ui,
-                          const clap_plugin_params_t& params, clap_process_t& block)
+                          const clap_plugin_params_t& params, const clap_plugin_state_t& state,
+                          clap_process_t& block, const std::string& snapDir,bool captureMotion)
 {
-    int width = 0, height = 0;
-    auto render = [&] { return ui.ui_render (plug, 1016, 540, 2, &width, &height) != nullptr
-                               && width == 2032 && height == 1080; };
-    auto click = [&](int x, int y) {
-        ui.ui_mouse (plug, 0, x, y, 0, 0, 0, 1);
-        ui.ui_mouse (plug, 2, x, y, 0, 0, 0, 1);
+    using namespace hdslave_desktop;
+    constexpr int scale=2;
+    ConsoleLayout desk;
+    desk.arrange(960,540);
+    int width=0,height=0;
+    auto render=[&] { return ui.ui_render(plug,960,540,scale,&width,&height); };
+    auto mouse=[&](int kind,float x,float y,uint32_t mods=0,float delta=0,int button=0) {
+        ui.ui_mouse(plug,kind,x,y,button,mods,delta,1);
     };
-    auto process = [&] {
-        static_cast<StrictHostCtx*> (block.out_events->ctx)->lastOutTime = 0;
-        block.steady_time += block.frames_count;
-        plug->process (plug, &block);
+    auto click=[&](float x,float y,uint32_t mods=0) {
+        mouse(0,x,y,mods); mouse(2,x,y,mods);
     };
-    auto drag = [&](int x, int y, const char* name) {
-        for (uint32_t i = 0; i < params.count (plug); ++i)
+    auto press=[&](Rect r,uint32_t mods=0) {
+        click(r.x+r.w/2,r.y+r.h/2,mods);
+        render();
+    };
+    auto drag=[&](int x,int y,int x1,int y1) {
+        mouse(0,x,y); mouse(1,x1,y1); mouse(2,x1,y1);
+    };
+    auto dragSlot=[&](int slot,int deltaX,int deltaY) {
+        const auto r=desk.slots[slot];
+        const int x=r.x+r.w/2,y=r.y+r.h/2;
+        drag(x,y,x+deltaX,y+deltaY);
+    };
+    auto sweepPlot=[&](int slot) {
+        const auto p=desk.plotArea(slot);
+        drag(p.x,p.y+p.h-1,p.x+p.w-1,p.y);
+    };
+    auto& ctx=*static_cast<StrictHostCtx*>(block.out_events->ctx);
+    auto process=[&] {
+        ctx.lastOutTime=0;
+        block.steady_time+=block.frames_count;
+        plug->process(plug,&block);
+        plug->on_main_thread(plug);
+    };
+    auto find=[&](const char* name) {
+        for(uint32_t i=0;i<params.count(plug);++i)
         {
             clap_param_info_t info {};
-            if (!params.get_info (plug, i, &info) || std::strcmp (name, info.name) != 0) continue;
-            double before, after;
-            if (!params.get_value (plug, info.id, &before)) return false;
-            ui.ui_mouse (plug, 0, x, y, 0, 0, 0, 1);
-            ui.ui_mouse (plug, 1, x, y-24, 0, 0, 0, 1);
-            ui.ui_mouse (plug, 2, x, y-24, 0, 0, 0, 1);
-            process();
-            if (params.get_value (plug, info.id, &after) && after > before) return true;
-            break;
+            if(params.get_info(plug,i,&info) && !std::strcmp(name,info.name)) return info;
         }
-        std::fprintf (stderr, "FAIL: Slink dial at %d,%d did not raise %s\n", x, y, name);
-        return false;
+        clap_param_info_t info {};
+        info.id=CLAP_INVALID_ID;
+        return info;
     };
-
-    if (!render() || !drag (80, 394, "Cutoff") || !drag (230, 394, "Resonance")
-        || !drag (380, 484, "Cutoff LFO Amt") || !drag (515, 484, "Cutoff LFO Speed")
-        || !drag (380, 454, "Pitch LFO Amount") || !drag (515, 454, "Pitch LFO Speed")
-        || !drag (950, 394, "Mutate") || !drag (797, 506, "Swing")
-        || !drag (60, 143, "Seed")) return false;
-
-    auto idOf = [&](const char* name) {
-        for (uint32_t i = 0; i < params.count (plug); ++i)
-        {
-            clap_param_info_t info {};
-            if (params.get_info (plug, i, &info) && std::strcmp (info.name, name) == 0) return info.id;
-        }
-        return clap_id (CLAP_INVALID_ID);
-    };
-    auto value = [&](const char* name) {
-        double v = -1;
-        params.get_value (plug, idOf (name), &v);
+    auto value=[&](const char* name) {
+        double v=-1;
+        params.get_value(plug,find(name).id,&v);
         return v;
     };
-    for (int choice : {1, 0})
-    {
-        click (choice == 0 ? 350 : 414, 403);
+    auto set=[&](const char* name,double value) {
+        clap_event_param_value_t event {};
+        event.header={sizeof(event),0,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_PARAM_VALUE,0};
+        event.param_id=find(name).id;
+        event.note_id=event.port_index=event.channel=event.key=-1;
+        event.value=value;
+        clap_input_events_t events {&event.header,[](const clap_input_events_t*) -> uint32_t { return 1; },
+            [](const clap_input_events_t* e,uint32_t) { return static_cast<const clap_event_header_t*>(e->ctx); }};
+        const auto* before=block.in_events;
+        block.in_events=&events;
         process();
-        if (value ("Slide") != choice)
-        {
-            std::fprintf (stderr, "FAIL: Slide switch did not select %d\n", choice);
-            return false;
-        }
-    }
-    const double previous = value ("Seed");
-    click (966, 139);
-    process();
-    if (value ("Seed") == previous)
-    {
-        std::fprintf (stderr, "FAIL: Regen did not change the seed\n");
-        return false;
-    }
-
-    // Both axes must reach host automation and the instrument.
-    auto& reported = static_cast<StrictHostCtx*> (block.out_events->ctx)->edited;
-    reported.clear();
-    const double beforeCutoff = value ("Cutoff"), beforeResonance = value ("Resonance");
-    ui.ui_mouse (plug, 0, 440, 510, 0, 0, 0, 1);
-    ui.ui_mouse (plug, 1, 397, 532, 0, 0, 0, 1);
-    ui.ui_mouse (plug, 2, 397, 532, 0, 0, 0, 1);
-    process();
-    if (!reported.count (idOf ("Cutoff")) || !reported.count (idOf ("Resonance"))
-        || value ("Cutoff") >= beforeCutoff || value ("Resonance") >= beforeResonance)
-    {
-        std::fprintf (stderr, "FAIL: filter XY drag did not automate both axes\n");
-        return false;
-    }
-
-    // The scale selector scrolls through the entire host choice range.
-#ifdef SLINK_RAZOR_PANEL
-    click (875, 137);
-    if (static_cast<StrictHostCtx*> (block.out_events->ctx)->transportRequests != 1)
-    {
-        std::fprintf (stderr, "FAIL: host transport button did not request playback\n");
-        return false;
-    }
-    click (155, 335);
-    ui.ui_mouse (plug, 3, 155, 205, 0, 0, -1000, 0);
-    click (155, 302);
-#else
-    click (235, 144);
-    ui.ui_mouse (plug, 3, 235, 219, 0, 0, -1000, 0);
-    click (235, 461);
-#endif
-    process();
-    clap_param_info_t scaleInfo {};
-    for (uint32_t i=0; i<params.count (plug); ++i)
-        if (params.get_info (plug,i,&scaleInfo) && scaleInfo.id == idOf ("Scale")) break;
-    if (value ("Scale") != scaleInfo.max_value)
-    {
-        std::fprintf (stderr, "FAIL: last scale is unreachable from the menu\n");
-        return false;
-    }
-
-    // Holding motion freezes the artwork. A manual camera cut changes
-    // only the crest, and resuming motion advances the vector artwork again.
-    click (950, 27);
-    auto sampleArea = [&](int left, int top, int right, int bottom) {
-        const auto* frame = ui.ui_render (plug, 1016, 540, 2, &width, &height);
+        block.in_events=before;
+        render();
+    };
+    auto area=[&](Rect r) {
+        const auto* data=render();
         std::vector<uint32_t> sample;
-        for (int y = top * 2; y < bottom * 2; y += 3)
-            for (int x = left * 2; x < right * 2; x += 3) sample.push_back (frame[y * width + x]);
+        for(int y=r.y*scale;y<(r.y+r.h)*scale;y+=3)
+            for(int x=r.x*scale;x<(r.x+r.w)*scale;x+=3) sample.push_back(data[y*width+x]);
         return sample;
     };
-    auto crest = [&] { return sampleArea (350, 65, 630, 150); };
-    auto strip = [&] { return sampleArea (278, 321, 465, 345); };
-    const auto heldCrest = crest(), heldStrip = strip();
-#ifdef SLINK_RAZOR_PANEL
-    auto face = [&] { return sampleArea (935, 58, 989, 119); };
-    const auto heldFace = face();
-#endif
-    std::this_thread::sleep_for (std::chrono::milliseconds (110));
-    if (crest() != heldCrest || strip() != heldStrip)
-    {
-        std::fprintf (stderr, "FAIL: artwork moved while motion was held\n");
-        return false;
-    }
-#ifdef SLINK_RAZOR_PANEL
-    if (face() != heldFace) return false;
-#endif
-    click (500, 82);
-    if (crest() == heldCrest || strip() != heldStrip)
-    {
-        std::fprintf (stderr, "FAIL: a camera cut must change only the crest\n");
-        return false;
-    }
-    click (950, 27);
-    std::this_thread::sleep_for (std::chrono::milliseconds (110));
-    if (strip() == heldStrip)
-    {
-        std::fprintf (stderr, "FAIL: footer motion did not resume\n");
-        return false;
-    }
-#ifdef SLINK_RAZOR_PANEL
-    auto holdCamera = [&] {
-        ui.ui_mouse (plug, 0, 500, 82, 0, 1, 0, 1);
-        ui.ui_mouse (plug, 2, 500, 82, 0, 1, 0, 1);
+    auto snap=[&](const char* page, int w=1352, int h=708, int density=1) {
+        if (snapDir.empty()) return;
+        int sw=0,sh=0;
+        const auto* frame=ui.ui_render(plug,w,h,density,&sw,&sh);
+        writePpm(snapDir+"/Slink-"+page+".ppm",frame,sw,sh);
+        render();
     };
-    holdCamera();
-    const auto fixedCrest = crest(), movingStrip = strip(), movingFace = face();
-    bool faceAdvanced = false;
-    for (int i = 0; i < 6; ++i)
+    auto check=[](bool ok,const char* name) {
+        if (!ok) std::fprintf(stderr,"FAIL: desktop panel: %s\n",name);
+        return ok;
+    };
+    if (!check(render() && width==1920 && height==1080,"Retina buffer")) return false;
+    const auto art=area(desk.crest);
+    if (!check(std::set<uint32_t>(art.begin(),art.end()).size()>100,"chrome artwork bank rendered")) return false;
+    const auto logo=area({desk.logo.x,desk.logo.y,desk.logo.w*2/3,desk.logo.h});
+    if (!check(std::count_if(logo.begin(),logo.end(),[](uint32_t px) { return ((px>>8)&255)>145; })>50,
+               "highlights from the desktop wordmark are visible")) return false;
+    for (const auto size : {std::pair{960,540},std::pair{1352,708},std::pair{960,1100},std::pair{2400,540}})
     {
-        std::this_thread::sleep_for (std::chrono::milliseconds (100));
-        if (crest() != fixedCrest) return false;
-        faceAdvanced |= face() != movingFace;
+        ConsoleLayout layout;
+        layout.arrange(size.first,size.second);
+        int pw=0,ph=0;
+        const auto* resized=ui.ui_render(plug,size.first,size.second,1,&pw,&ph);
+        if (!check(resized && pw==size.first && ph==size.second,"the faceplate renders at each tested aspect ratio")) return false;
+        for (int slot : {filterPlot, pitchPlot, cutoffPlot, performFilterPlot, envelopePlot})
+        {
+            const Rect pad=layout.plotArea(slot);
+            if (!check(pad.w>=110 && pad.h>=12 && layout.hitSlot(pad.x,pad.y)==slot &&
+                       layout.hitSlot(pad.x+pad.w-1,pad.y+pad.h-1)==slot,"full usable XY pad at each size")) return false;
+        }
+        if (!check(layout.storm.x==layout.keyScale.x+layout.keyScale.w+4 &&
+                   layout.storm.x+layout.storm.w==layout.footer.x+layout.footer.w &&
+                   layout.storm.intersect(layout.keyScale).empty(),"one storm fills the footer beside the editable key")) return false;
+        const Rect regen=layout.slots[id::regen];
+        if (!check(regen.contains(layout.face.x,layout.face.y) &&
+                   regen.contains(layout.face.x+layout.face.w-1,layout.face.y+layout.face.h-1) &&
+                   layout.mast.contains(layout.play.x,layout.play.y) &&
+                   layout.mast.contains(layout.play.x+layout.play.w-1,layout.play.y+layout.play.h-1) &&
+                   layout.counter.x>layout.crest.x+layout.crest.w && layout.face.x>layout.play.x+layout.play.w,
+                   "hardware header order and interactive plates")) return false;
+        for (int i=0;i<slotCount;++i)
+        {
+            const Rect r=layout.slots[i];
+            if (!check(r.w>=40 && r.h>=20 && r.x>=0 && r.y>=0 && r.x+r.w<=size.first && r.y+r.h<=size.second
+                       && layout.hitSlot(r.x+r.w/2,r.y+r.h/2)==i,"every parameter and XY plot has a visible hit target")) return false;
+            if (!check(r.intersect(layout.crest).empty() && r.intersect(layout.play).empty(),
+                       "camera and transport do not intercept parameter edits")) return false;
+            for (int j=0;j<i;++j)
+                if (!check(r.intersect(layout.slots[j]).empty(),"control hit targets do not overlap")) return false;
+        }
     }
-    if (strip() == movingStrip || !faceAdvanced) return false;
-    holdCamera();
-    std::this_thread::sleep_for (std::chrono::milliseconds (110));
-    if (crest() == fixedCrest) return false;
-
-    // Switch banks through the toolbar and inspect their actual step numerals.
-    ui.ui_mouse (plug, 0, 950, 424, 0, 0, 0, 1);
-    ui.ui_mouse (plug, 1, 950, 100, 0, 0, 0, 1);
-    ui.ui_mouse (plug, 2, 950, 100, 0, 0, 0, 1);
+    render();
+    mouse(1,0,0);
+    if (!snapDir.empty())
+    {
+        if (!ui.preset_load(plug,1)) return false;
+        process();
+        set("Pitch LFO Amount",.31);
+        set("Pitch LFO Speed",4./3.);
+        set("Cutoff LFO Amt",.48);
+        set("Cutoff LFO Speed",2.);
+        press(desk.play);
+        for (int i=0;i<110;++i) process();
+        snap("console");
+        snap("console-retina",1352,708,2);
+        snap("compact",960,540,2);
+        if (captureMotion)
+        {
+            // Capture five seconds of desktop playback from the 48 kHz host.
+            constexpr int fps=25;
+            int64_t rendered=0;
+            const auto start=std::chrono::steady_clock::now();
+            for (int i=0;i<5*fps;++i)
+            {
+                std::this_thread::sleep_until(start+std::chrono::microseconds(1000000LL*i/fps));
+                while (rendered<48000LL*i/fps) { process(); rendered+=block.frames_count; }
+                char name[32]; std::snprintf(name,sizeof(name),"motion-%03d",i);
+                int sw=0,sh=0;
+                const auto* frame=ui.ui_render(plug,1352,708,1,&sw,&sh);
+                writePpm(snapDir+"/Slink-"+name+".ppm",frame,sw,sh);
+            }
+            render();
+        }
+        set("Steps",32);
+        for (int i=0;i<505;++i) process();
+        snap("32-steps");
+        press(desk.play);
+        process();
+        if (!ui.preset_load(plug,0)) return false;
+        plug->reset(plug);
+        process();
+        render();
+    }
+    // Each visible section header focuses the readouts, and the print has no input targets.
+    if (!ui.preset_load(plug,0)) return false;
+    process(); render();
+    const int oldCutoff=int(value("Cutoff")*1000);
+    for (int bank=0;bank<6;++bank)
+    {
+        mouse(1,0,0);
+        const auto scoreBefore=area(desk.grid);
+        press(desk.heading(bank));
+        ctx.edited.clear();
+        const int stormX=desk.storm.x+desk.storm.w*(2*bank+1)/12;
+        click(stormX,desk.storm.y+desk.storm.h/2);
+        process();
+        if (!check(ctx.edited.empty() && desk.hitSlot(stormX,desk.storm.y+desk.storm.h/2)==-1,
+                   "clicking the artwork leaves the focused bank and parameters alone")) return false;
+        if (!check(area(desk.grid)==scoreBefore,"changing bank preserves the single score")) return false;
+        for (int j=0;j<2;++j)
+        {
+            const Rect r=desk.ribbon[j];
+            const int param=ribbonParams[bank][j], x=r.x+r.w/2, y=r.y+r.h/2;
+            const auto& spec=tbmpc::paramTable[tbmpc::paramIndex(param)];
+            ctx.edited.clear();
+            drag(x,y,x,y+(value(spec.name)>(spec.min+spec.max)/2?22:-22));
+            process();
+            if (!check(ctx.edited.count(param),"bank readout automates its corresponding parameter")) return false;
+        }
+        if (!ui.preset_load(plug,0)) return false;
+        process(); render();
+    }
+    if (!check(int(value("Cutoff")*1000)==oldCutoff,"preset recall after ribbon edits")) return false;
+    for (int i=0;i<2;++i)
+    {
+        const Rect r=desk.keyFields[i];
+        const int x=r.x+r.w/2, y=r.y+r.h/2;
+        ctx.edited.clear();
+        drag(x,y,x,y-24);
+        process();
+        if (!check(ctx.edited.count(i?id::scale:id::root),"the footer edits root and scale")) return false;
+    }
+    if (!ui.preset_load(plug,0)) return false;
+    process(); render();
+    press(desk.heading(0));
+    // Every non-momentary parameter can send an automation event directly from this screen.
+    for (int i=0;i<int(id::count);++i)
+    {
+        if (i==int(id::regen) || i==int(id::seedBack)) continue;
+        const auto& spec=tbmpc::paramTable[tbmpc::paramIndex(i)];
+        const double before=value(spec.name);
+        const int dy=before>(spec.min+spec.max)/2?24:-24;
+        ctx.edited.clear();
+        dragSlot(i,0,i==int(id::filter)?-8:dy); // Select Twin Peak before exercising its spread.
+        process();
+        if (!check(value(spec.name)!=before && ctx.edited.count(i),spec.name)) return false;
+    }
+    // Clear short-lived drag readouts before a new patch is exercised.
+    if (!ui.preset_load(plug,0)) return false;
     process();
-    if (value ("Steps") != 32 || !render()) return false;
-    auto stepNumbers = [&] { return sampleArea (80, 171, 245, 189); };
-    const auto firstBank = stepNumbers();
-    click (570, 27);
-    if (stepNumbers() == firstBank)
+    render();
+    auto brightText=[&](Rect r) {
+        const auto pixels=area(r);
+        return std::any_of(pixels.begin(),pixels.end(),[](uint32_t px) {
+            return ((px>>16)&255)>185 && ((px>>8)&255)>185 && (px&255)>185;
+        });
+    };
+    auto tryInactive=[&](Rect r) {
+        const int x=r.x+r.w/2,y=r.y+r.h/2;
+        drag(x,y,x,y-20);
+        mouse(3,x,y,0,2);
+        ui.ui_mouse(plug,0,x,y,0,0,0,2);
+        mouse(2,x,y);
+        process();
+    };
+    set("Peak Spread",2.25);
+    for (auto filter : {tbmpc::filter303,tbmpc::filter18dB,tbmpc::filterTwinPeak})
     {
-        std::fprintf (stderr, "FAIL: 17-32 score bank did not appear\n");
-        return false;
+        set("Filter",filter);
+        const Rect spread=desk.slots[id::peakSpread];
+        const bool active=filter==tbmpc::filterTwinPeak;
+        if (!check(brightText(spread)==active,"Peak Spread follows the filter model")) return false;
+        ctx.edited.clear();
+        if (active) { dragSlot(id::peakSpread,0,-12); process(); }
+        else tryInactive(spread);
+        if (!check(bool(ctx.edited.count(id::peakSpread))==active && (active || value("Peak Spread")==2.25),
+                   "only Twin Peak admits direct spread edits")) return false;
     }
-    click (518, 27);
-    if (stepNumbers() != firstBank) return false;
-#endif
-    return render();
+    press(desk.heading(2));
+    set("Slide Time",.625);
+    for (int mode : {0,1})
+        for (int slide : {0,1})
+        {
+            set("Mode",mode);
+            set("Slide",slide);
+            const bool active=mode==1 || slide==1;
+            const Rect time=desk.slots[id::slideTime], readout=desk.ribbon[1];
+            if (!check(brightText(time)==active && brightText(readout)==active,
+                       "both 303 Time readouts follow the slide and note modes")) return false;
+            if (!active)
+            {
+                ctx.edited.clear();
+                tryInactive(time);
+                tryInactive(readout);
+                if (!check(!ctx.edited.count(id::slideTime) && value("Slide Time")==.625,
+                           "inactive time retains its automated value")) return false;
+            }
+        }
+    if (!ui.preset_load(plug,0)) return false;
+    process(); render();
+    const auto glide=desk.slots[id::glide];
+    click(glide.x+glide.w*3/4,glide.y+glide.h*3/4); process();
+    if (!check(value("Slide")==1,"303 slide has a direct button")) return false;
+    click(glide.x+glide.w/4,glide.y+glide.h*3/4); process();
+    if (!check(value("Slide")==0,"TB-3PO slide has a direct button")) return false;
+    press(desk.tools[size_t(Item::Learn)]);
+    press(desk.slots[id::slideTime]);
+    press(desk.slots[id::cutoff]);
+    clap_event_midi_t cc {};
+    cc.header={sizeof(cc),0,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_MIDI,0};
+    cc.data[0]=0xb0; cc.data[1]=74; cc.data[2]=95;
+    clap_input_events_t midi {&cc.header,[](const clap_input_events_t*) -> uint32_t { return 1; },
+        [](const clap_input_events_t* e,uint32_t) { return static_cast<const clap_event_header_t*>(e->ctx); }};
+    const auto* input=block.in_events;
+    block.in_events=&midi;
+    process(); // learn
+    cc.data[2]=102;
+    process(); // control
+    block.in_events=input;
+    if (!check(std::abs(value("Cutoff")-102.0/127.0)<.0001,"MIDI learn still controls desktop parameters")) return false;
+
+    ctx.edited.clear();
+    sweepPlot(filterPlot);
+    process();
+    if (!check(value("Cutoff")>.94 && value("Resonance")>.8 &&
+        ctx.edited.count(find("Cutoff").id) && ctx.edited.count(find("Resonance").id),"filter XY automation")) return false;
+    ctx.edited.clear();
+    sweepPlot(pitchPlot);
+    sweepPlot(cutoffPlot);
+    process();
+    if (!check(value("Pitch LFO Amount")>.75 && value("Cutoff LFO Amt")>.75 &&
+        ctx.edited.count(find("Pitch LFO Speed").id) && ctx.edited.count(find("Cutoff LFO Speed").id),"both LFO XY plots automate")) return false;
+
+    for (int slot : {pitchPlot, cutoffPlot})
+    {
+        const int shapeParam=shapeFor(slot);
+        const char* shapeName=tbmpc::paramTable[tbmpc::paramIndex(shapeParam)].name;
+        std::vector<uint32_t> lastTrace;
+        for (int shape=0;shape<int(tbmpc::LfoShape::count);++shape)
+        {
+            press(desk.shapeCell(shapeParam,shape));
+            process();
+            const auto trace=area(desk.plotArea(slot));
+            if (!check(value(shapeName)==shape && trace!=lastTrace,"waveform icon selects and draws its shape")) return false;
+            lastTrace=trace;
+        }
+        const auto axes=axesFor(slot);
+        for (int axis=0;axis<2;++axis)
+        {
+            const char* name=tbmpc::paramTable[tbmpc::paramIndex(axis ? axes.y : axes.x)].name;
+            const double before=value(name);
+            press(desk.axisLock(slot,axis));
+            ctx.edited.clear();
+            sweepPlot(slot);
+            process();
+            if (!check(value(name)==before && !ctx.edited.count(axis ? axes.y : axes.x) &&
+                       ctx.edited.count(axis ? axes.x : axes.y),"locked LFO axis emits no edits")) return false;
+            press(desk.axisLock(slot,axis));
+        }
+        press(desk.shapeCell(shapeParam,0));
+    }
+    for (int slot : {performFilterPlot,envelopePlot})
+    {
+        const auto axes=axesFor(slot);
+        ctx.edited.clear();
+        sweepPlot(slot);
+        process();
+        if (!check(ctx.edited.count(axes.x) && ctx.edited.count(axes.y) &&
+                   value(tbmpc::paramTable[tbmpc::paramIndex(axes.x)].name)==1 &&
+                   value(tbmpc::paramTable[tbmpc::paramIndex(axes.y)].name)==1,"Perform pad reaches both endpoints")) return false;
+    }
+
+    const double initialSeed=value("Seed");
+    press(desk.slots[id::regen]);
+    process();
+    if (!check(initialSeed!=value("Seed"),"Regen rolls a locked seed")) return false;
+    const double beforeBarcode=value("Seed");
+    const Rect barcode=desk.slots[id::seed];
+    const int bx=barcode.x+barcode.w/2,by=barcode.y+barcode.h/2;
+    const auto beforeSeedDigits=area(desk.slots[id::seedBack]);
+    mouse(0,bx,by); mouse(1,bx+35,by);
+    if (!check(area(desk.slots[id::seedBack])!=beforeSeedDigits,"seed display follows a barcode drag before host flush")) return false;
+    mouse(2,bx+35,by);
+    process();
+    if (!check(beforeBarcode!=value("Seed"),"seed barcode drag")) return false;
+    const auto scaleBox=desk.slots[id::scale];
+    press(scaleBox);
+    mouse(3,scaleBox.x,scaleBox.y,0,-1000);
+    // The scale list opens above this row. Select the last visible choice.
+    click(scaleBox.x+35,scaleBox.y-18);
+    process();
+    if (!check(value("Scale")==find("Scale").max_value,"last scale reachable from desktop menu")) return false;
+
+    set("Steps",9);
+    const Rect ninth=desk.column(8,9).intersect(desk.lane(0));
+    const auto restingHeader=area(ninth);
+    click(desk.grid.x+desk.grid.w-2,ninth.y+ninth.h/2);
+    mouse(1,0,0);
+    if (!check(area(ninth)!=restingHeader,"the ninth step of a short pattern is selectable at the far edge")) return false;
+    set("Steps",32);
+    auto cell=[&](int i,int lane) { return desk.column(i,32).intersect(desk.lane(lane)); };
+    const auto last=cell(31,1), first=cell(0,1);
+    const int fx=first.x+first.w/2,fy=first.y+first.h/2;
+    const int lx=last.x+last.w/2,ly=last.y+last.h/2;
+    mouse(3,lx,ly,0,-2); // Two scroll detents lower the last step two semitones.
+    process();
+    set("Seed Mode",0);
+    const auto pitchBefore=area(first);
+    const int marks=ctx.stateDirtyCalls;
+    drag(fx,fy,fx,fy-21);
+    const Rect gate=cell(0,2),to=cell(3,2);
+    drag(fx,gate.y+gate.h/2,to.x+to.w/2,gate.y+gate.h/2);
+    press(cell(0,3));
+    press(cell(0,4));
+    process();
+    const auto pitchEdited=area(first);
+    if (!check(value("Seed Mode")==1 && ctx.stateDirtyCalls>marks && pitchEdited!=pitchBefore,
+               "step edits lock random seed, notify host and repaint pitch")) return false;
+    mouse(1,0,0);
+
+    MemStream saved;
+    clap_ostream_t out {&saved,MemStream::write};
+    if (!check(state.save(plug,&out),"save edited project")) return false;
+    auto word=[&](size_t offset) {
+        uint32_t v=0;
+        if(offset+4<=saved.data.size()) std::memcpy(&v,saved.data.data()+offset,4);
+        return v;
+    };
+    auto record=[&](uint32_t id) -> int {
+        for(size_t off=24;off+8<=12+word(8);off+=8)
+            if(word(off)==id) { float f; const auto v=word(off+4);std::memcpy(&f,&v,4);return int(f); }
+        return -1;
+    };
+    const int step=record(0x534c0001);
+    if (!check((record(0x534c0020)&255)==254 && step>=0 && (step&255)==3 && (step&0x2a00)==0x2a00 &&
+             (record(0x534c0004)&0x300)==(step&0x300),"pitch, gate paint, accent and slide persist as SP-16 records")) return false;
+    if (!ui.preset_load(plug,0)) return false;
+    process();
+    clap_istream_t in {&saved,MemStream::read};
+    if (!state.load(plug,&in)) return false;
+    process();
+    if (!check(area(first)==pitchEdited,"edited pattern restored after preset load")) return false;
+    auto raw=saved;
+    raw.readPos=0;
+    raw.data=std::vector<uint8_t>(saved.data.begin()+12,saved.data.begin()+12+word(8));
+    clap_istream_t rawIn {&raw,MemStream::read};
+    if (!check(state.load(plug,&rawIn),"raw SP-16 state import")) return false;
+    process();
+
+    // Edits made on another seed must survive switching and a desktop project round trip.
+    const int seedA=int(value("Seed")), seedB=seedA^0x3000;
+    set("Seed",seedB);
+    mouse(3,fx,fy,0,5);
+    process();
+    set("Seed",seedA);
+    MemStream bank;
+    clap_ostream_t bankOut {&bank,MemStream::write};
+    if (!check(state.save(plug,&bankOut),"save two edited seeds")) return false;
+    auto hasRecord=[](const MemStream& data, uint32_t wanted, int pitch) {
+        uint32_t inner=0;
+        if (data.data.size()<24) return false;
+        std::memcpy(&inner,data.data.data()+8,4);
+        for (size_t i=24;i+8<=std::min(data.data.size(),size_t(12)+inner);i+=8)
+        {
+            uint32_t id; float packed;
+            std::memcpy(&id,data.data.data()+i,4);
+            std::memcpy(&packed,data.data.data()+i+4,4);
+            if (id==wanted) return (int(packed)&255)==pitch;
+        }
+        return false;
+    };
+    if (!check(hasRecord(bank,0x534c0001u,3) && hasRecord(bank,0x60000000u+32u*seedB,5),
+               "desktop seeds have independent pitch records")) return false;
+    if (!ui.preset_load(plug,0)) return false;
+    clap_istream_t bankIn {&bank,MemStream::read};
+    if (!state.load(plug,&bankIn)) return false;
+    set("Seed",seedB);
+    mouse(3,fx,fy,0,1);
+    process();
+    MemStream recalled;
+    clap_ostream_t recalledOut {&recalled,MemStream::write};
+    if (!check(state.save(plug,&recalledOut) && hasRecord(recalled,0x534c0001u,6)
+               && hasRecord(recalled,0x60000000u+32u*seedA,3),"reopened seed picks up its own saved pitch")) return false;
+    raw.readPos=0;
+    if (!state.load(plug,&rawIn)) return false;
+    process();
+    render();
+    mouse(0,fx,fy);
+    raw.readPos=0;
+    if (!state.load(plug,&rawIn)) return false;
+    mouse(1,fx,fy-35);
+    mouse(2,fx,fy-35);
+    process();
+    MemStream afterDrag;
+    clap_ostream_t afterDragOut{&afterDrag,MemStream::write};
+    if (!check(state.save(plug,&afterDragOut) && hasRecord(afterDrag,0x534c0001u,3),
+               "a held pitch drag cannot cross a same-seed project recall")) return false;
+    drag(fx,fy,fx,fy-7);
+    process();
+    afterDrag.data.clear();
+    if (!check(state.save(plug,&afterDragOut) && hasRecord(afterDrag,0x534c0001u,4),
+               "a fresh pitch drag edits the recalled project")) return false;
+    // A valid multi-seed project can exceed the previous 4096-record single-pattern limit.
+    MemStream large;
+    const uint32_t count=4100, header[]={0x50334254u,2u,count};
+    large.data.resize(sizeof(header)+count*8);
+    std::memcpy(large.data.data(),header,sizeof(header));
+    for (uint32_t n=0;n<count;++n)
+    {
+        const uint32_t id=0x60000000u+n;
+        const float offset=1;
+        std::memcpy(large.data.data()+12+n*8,&id,4);
+        std::memcpy(large.data.data()+16+n*8,&offset,4);
+    }
+    clap_istream_t manyIn {&large,MemStream::read};
+    if (!check(state.load(plug,&manyIn),"import large SP-16 seed bank")) return false;
+    const float invalid=128; // signed pitch -128 is outside the released edit range.
+    std::memcpy(large.data.data()+16+(count-1)*8,&invalid,4);
+    large.readPos=0;
+    if (!check(!state.load(plug,&manyIn),"reject malformed packed pitch")) return false;
+    raw.readPos=0;
+    if (!state.load(plug,&rawIn)) return false;
+    process();
+    const auto distant=cell(15,1);
+    const auto heldTrace=area(distant);
+    drag(fx,fy,fx,fy-700); // Push the first step far above this pattern.
+    process();
+    if (!check(area(distant)==heldTrace,"editing an extreme pitch leaves other pitch lines in place")) return false;
+    raw.readPos=0;
+    if (!state.load(plug,&rawIn)) return false;
+    process();
+
+    auto peak=[&] {
+        double peak=0;
+        for(uint32_t i=0;i<block.frames_count;++i)
+            peak=std::max(peak,std::abs(double(block.audio_outputs[0].data32[0][i])));
+        return peak;
+    };
+    plug->reset(plug);
+    process();
+    if (!check(peak()==0,"idle is silent before audition")) return false;
+    const Rect auditionCell=cell(0,3);
+    const int ax=auditionCell.x+auditionCell.w/2, ay=auditionCell.y+auditionCell.h/2;
+    mouse(0,ax,ay,0,0,1); mouse(2,ax,ay,0,0,1);
+    process();
+    if (!check(peak()>.0001,"numbered step audibly auditions while stopped")) return false;
+
+    clap_event_transport_t transport {};
+    transport.flags=CLAP_TRANSPORT_HAS_TEMPO|CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+    transport.tempo=120;
+    block.transport=&transport;
+    plug->reset(plug);
+    process();
+    render();
+    // The contact rail follows the current step independently of the transport legend.
+    const Rect legend{desk.play.x+desk.play.w*3/10, desk.play.y,
+                      desk.play.w*13/20, desk.play.h*4/5-2};
+    const auto stopped=area(legend);
+    press(desk.play,1);
+    if (!check(ctx.transportRequests==1,"Shift-Play requests DAW transport when supported")) return false;
+    press(desk.play);
+    double previewPeak=0;
+    for(int i=0;i<72;++i) { process(); previewPeak=std::max(previewPeak,peak()); }
+    const auto preview=area(legend);
+    if (!check(preview!=stopped && previewPeak>.0001,"local Play sends audio and shows Stop without running host")) return false;
+    MemStream beforeBrowsing;
+    clap_ostream_t savedBrowse {&beforeBrowsing,MemStream::write};
+    if (!state.save(plug,&savedBrowse)) return false;
+    const int callbacksBefore=ctx.callbackRequests;
+    for (int i=0;i<18;++i)
+        if (!ui.preset_load(plug,i%6)) return false;
+    if (!check(ctx.callbackRequests-callbacksBefore<=1,"rapid recalls share a pending host callback")) return false;
+    // Browse through the MIDI-only preset while local playback is armed.
+    // Returning to a sequence must produce sustained audio without another click.
+    for (int lap=0;lap<3;++lap)
+        for (int index=0;index<ui.preset_count(plug);++index)
+        {
+            if (!ui.preset_load(plug,lap%2 ? 5-index : index)) return false;
+            process();
+        }
+    if (!ui.preset_load(plug,5)) return false;
+    for (int i=0;i<200;++i) process();
+    if (!check(peak()<.00001,"Note Bass waits for MIDI during internal preset browsing")) return false;
+    if (!ui.preset_load(plug,1)) return false;
+    double resumedPeak=0;
+    for (int i=0;i<200;++i)
+    {
+        process();
+        if (i>=150) resumedPeak=std::max(resumedPeak,peak());
+    }
+    if (!check(area(legend)==preview && resumedPeak>.0001,"sequence audio resumes after rapid preset browsing")) return false;
+    // Find a sounding boundary, then verify that switching the waveform joins to it.
+    float tail=0;
+    for (int i=0;i<180 && std::abs(tail)<.005f;++i)
+    {
+        process();
+        tail=block.audio_outputs[0].data32[0][block.frames_count-1];
+    }
+    if (!check(std::abs(tail)>=.005f && ui.preset_load(plug,3),"sounding preset transition")) return false;
+    process();
+    if (!check(std::abs(block.audio_outputs[0].data32[0][0]-tail)<1.e-6f,"continuous sample at live preset boundary")) return false;
+    press(desk.play);
+    process();
+    if (!check(area(legend)==stopped,"local Stop releases preview control")) return false;
+    press(desk.play);
+    process();
+    transport.flags|=CLAP_TRANSPORT_IS_PLAYING;
+    transport.song_pos_beats=8ull*CLAP_BEATTIME_FACTOR;
+    process();
+    const auto synced=area(legend);
+    if (!check(synced!=preview && synced!=stopped,"DAW start replaces preview and displays Sync")) return false;
+    // Exercise the live host clock across late song positions, short blocks and preset bursts.
+    // A MIDI-only patch may rest until a note arrives. Each sequenced patch must sound again.
+    int64_t hostFrame=0;
+    const auto hostBlock=[&] {
+        transport.song_pos_beats=8ll*CLAP_BEATTIME_FACTOR+hostFrame*CLAP_BEATTIME_FACTOR/24000;
+        process();
+        hostFrame+=block.frames_count;
+        for (uint32_t channel=0;channel<2;++channel)
+            for (uint32_t i=0;i<block.frames_count;++i)
+                if (!std::isfinite(block.audio_outputs[0].data32[channel][i])) return false;
+        return true;
+    };
+    if (!ui.preset_load(plug,5)) return false;
+    for (int i=0;i<200;++i)
+        if (!hostBlock()) return false;
+    const auto midiPrompt=area(legend);
+    if (!check(peak()<.00001 && midiPrompt!=synced && midiPrompt!=stopped && midiPrompt!=preview,
+               "Note Bass waits silently with a distinct MIDI prompt during DAW playback")) return false;
+    const auto quietEnvelope=area(desk.plotArea(envelopePlot));
+    clap_event_note_t bassNote {};
+    bassNote.header={sizeof(bassNote),0,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_NOTE_ON,0};
+    bassNote.note_id=-1;
+    bassNote.key=48;
+    bassNote.velocity=.85;
+    clap_input_events_t bassInput {&bassNote.header,midi.size,midi.get};
+    block.in_events=&bassInput;
+    if (!hostBlock() || !check(peak()>.0001,"Note Bass sounds on an incoming MIDI note")) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(70));
+    if (!check(area(desk.plotArea(envelopePlot))!=quietEnvelope,"the Perform envelope responds to a sounding MIDI note")) return false;
+    bassNote.header.type=CLAP_EVENT_NOTE_OFF;
+    if (!hostBlock()) return false;
+    block.in_events=input;
+    for (int lap=0;lap<8;++lap)
+    {
+        for (int i=0;i<12;++i)
+        {
+            if (!ui.preset_load(plug,(i+lap)%6) || !hostBlock()) return false;
+        }
+        const int finalPreset=lap%5;
+        if (!ui.preset_load(plug,finalPreset)) return false;
+        double level=0;
+        for (int i=0;i<480;++i)
+        {
+            if (!hostBlock()) return false;
+            if (i>=120) level=std::max(level,peak());
+        }
+        if (!check(level>.0001,"FL-style transport keeps sequenced presets audible after browsing")) return false;
+    }
+    transport.flags&=~CLAP_TRANSPORT_IS_PLAYING;
+    process();
+    if (!check(area(legend)==stopped,"host stop does not resume preview")) return false;
+    block.transport=nullptr;
+
+    clap_istream_t restoreBrowse {&beforeBrowsing,MemStream::read};
+    if (!state.load(plug,&restoreBrowse)) return false;
+    process();
+
+    // Two seeds must actually sound before the sequencer offers the earlier one for recall.
+    set("Seed Mode",1);
+    press(desk.play);
+    for (int i=0;i<80;++i) process();
+    const double playedSeed=value("Seed");
+    press(desk.slots[id::regen]);
+    for (int i=0;i<80;++i) process();
+    press(desk.play);
+    process();
+    if (!check(value("Seed")!=playedSeed,"the regenerated seed played")) return false;
+    press(desk.slots[id::seedBack]);
+    process();
+    if (!check(value("Seed")==playedSeed,"Recall restores the previous played seed")) return false;
+
+    press(cell(0,0));
+    const auto crest=[&] { return area(desk.crest); };
+    const auto storm=[&] { return area(desk.storm); };
+    const auto smile=[&] { return area(desk.face); };
+    const auto stormSamples=[&] {
+        std::array<std::vector<uint32_t>,3> result;
+        constexpr int samples[][2]={{2,24},{38,62},{77,98}};
+        for (size_t i=0;i<result.size();++i)
+            result[i]=area({desk.storm.x+desk.storm.w*samples[i][0]/100,desk.storm.y,
+                            desk.storm.w*(samples[i][1]-samples[i][0])/100,desk.storm.h});
+        return result;
+    };
+    press(desk.crest);
+    const auto held=crest(), moving=storm(), turning=smile(), nextCap=area(cell(1,0));
+    const auto movingParts=stormSamples();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const auto laterParts=stormSamples();
+    for (size_t i=0;i<laterParts.size();++i)
+        if (!check(laterParts[i]!=movingParts[i],"both ends and the crossing of the panoramic storm animate during camera hold")) return false;
+    if (!check(crest()==held && storm()!=moving && smile()!=turning && area(cell(1,0))==nextCap,
+               "the held crest, turning smiley and moving footer have independent regions")) return false;
+    press(desk.crest);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    if (!check(crest()!=held,"crest resumes")) return false;
+    press(desk.tools[size_t(Item::Motion)]);
+    const auto frozenCrest=crest(), frozenStorm=storm(), frozenFace=smile();
+    // The film stays anchored on resize. Only the trailing bezel moves.
+    Rect print = desk.storm;
+    print.w -= 24;
+    const auto frozenPrint = area(print);
+    auto framed = [&](const uint32_t* pixels, int stride, Rect r) {
+        const int x = r.x * scale, y = r.y * scale;
+        const int w = r.w * scale, h = r.h * scale;
+        return pixels[y*stride + x+w-1] == 0xff080812u &&
+               pixels[(y+h-1)*stride + x] == 0xff080812u &&
+               pixels[y*stride + x+w/2] == 0xff696579u;
+    };
+    if (!check(framed(render(),width,desk.storm),"footer has a swept control bezel")) return false;
+    ConsoleLayout wideDesk;
+    wideDesk.arrange(1920,540);
+    int wideWidth=0,wideHeight=0;
+    const auto* wide=ui.ui_render(plug,1920,540,scale,&wideWidth,&wideHeight);
+    if (!check(wide && wideWidth==1920*scale && wideHeight==540*scale,"wide Retina resize")) return false;
+    if (!check(framed(wide,wideWidth,wideDesk.storm),"footer bezel follows the resized window")) return false;
+    std::vector<uint32_t> commonStorm;
+    for (int y=0;y<desk.storm.h*scale;y+=3)
+        for (int x=0;x<print.w*scale;x+=3)
+            commonStorm.push_back(wide[(wideDesk.storm.y*scale+y)*wideWidth+wideDesk.storm.x*scale+x]);
+    if (!check(commonStorm==frozenPrint,"widening the editor reveals the next whips at the same scale")) return false;
+    render();
+    set("Resonance",.28);
+    mouse(1,0,0);
+    // Give the live envelope display time to settle at this held audio frame.
+    std::this_thread::sleep_for(std::chrono::milliseconds(430));
+    const auto* partial=render();
+    const std::vector<uint32_t> expected(partial,partial+size_t(width)*height);
+    ui.ms_per_full_render(plug,960,540,scale);
+    if (!check(std::equal(expected.begin(),expected.end(),render()),"partial and full paints match at Retina scale")) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(130));
+    if (!check(crest()==frozenCrest && storm()==frozenStorm && smile()==frozenFace,"global motion hold")) return false;
+    press(desk.crest,1);
+    if (!check(crest()!=frozenCrest && storm()==frozenStorm,"manual cut while global motion is held")) return false;
+    const auto lastCap=area(cell(31,0)), firstCap=area(cell(0,0)), firstCounter=area(desk.counter);
+    press(cell(31,0)); mouse(1,0,0);
+    if (!check(storm()==frozenStorm && area(cell(31,0))!=lastCap && area(desk.counter)!=firstCounter,
+               "the hardware step counter and score follow selection while artwork is frozen")) return false;
+    press(cell(0,0)); mouse(1,0,0);
+    if (!check(area(cell(0,0))==firstCap && area(cell(31,0))==lastCap && area(desk.counter)==firstCounter,
+               "returning to step one restores both the ruler and hardware counter")) return false;
+    const auto step17=area(cell(16,0));
+    press(desk.counter);
+    if (!check(area(cell(16,0))!=step17 && area(desk.counter)!=firstCounter,"step counter jumps to the second half")) return false;
+    press(desk.counter);
+    if (!check(area(cell(16,0))==step17 && area(desk.counter)==firstCounter,"step counter returns to the first half")) return false;
+    press(desk.tools[size_t(Item::Motion)]);
+    std::this_thread::sleep_for(std::chrono::milliseconds(140));
+    if (!check(storm()!=frozenStorm,"the storm resumes after a global motion hold")) return false;
+
+    // A cutoff-text refresh must not drop a drag, and losing capture must end it.
+    const auto volume = desk.slots[id::volume];
+    const int vx = volume.x + volume.w / 2, vy = volume.y + volume.h / 2;
+    const auto beforeDrag = area(volume);
+    {
+        clap_event_param_value_t event {};
+        event.header = {sizeof(event), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        event.param_id = find("Resonance").id;
+        event.note_id = event.port_index = event.channel = event.key = -1;
+        event.value = 0.91;
+        clap_input_events_t events {&event.header, [](const clap_input_events_t*) -> uint32_t { return 1; },
+            [](const clap_input_events_t* e, uint32_t) { return static_cast<const clap_event_header_t*>(e->ctx); }};
+        const auto* saved = block.in_events;
+        block.in_events = &events;
+        ctx.lastOutTime = 0;
+        block.steady_time += block.frames_count;
+        plug->process(plug, &block);
+        block.in_events = saved;
+    }
+    mouse(0, vx, vy);
+    mouse(1, vx, vy - 140);
+    auto dragged = area(volume);
+    if (dragged == beforeDrag)
+    {
+        mouse(1, vx, vy + 140);
+        dragged = area(volume);
+    }
+    if (!check(dragged != beforeDrag, "the volume drag moves its readout")) return false;
+    if (plug->on_main_thread) plug->on_main_thread(plug);
+    if (!check(area(volume) == dragged, "a cutoff-text refresh leaves a drag where it is")) return false;
+    process();
+    const double draggedValue = value("Volume");
+    mouse(4, vx, vy);
+    mouse(1, vx, vy - 220);
+    process();
+    if (!check(value("Volume") == draggedValue, "losing mouse capture ends the drag")) return false;
+    mouse(2, vx, vy);
+
+    // Changing Resonance from the panel still refreshes Cutoff's Hz readout after audio processes it.
+    const auto cutoffRect = desk.slots[id::cutoff];
+    const auto resRect = desk.slots[id::resonance];
+    const int rx = resRect.x + resRect.w / 2, ry = resRect.y + resRect.h / 2;
+    process();
+    if (plug->on_main_thread) plug->on_main_thread(plug);
+    const auto cutoffBeforeRes = area(cutoffRect);
+    mouse(0, rx, ry);
+    mouse(1, rx, ry + 200);
+    mouse(2, rx, ry + 200);
+    area(cutoffRect); // renders panel before audio drains the resonance edit
+    process();
+    if (plug->on_main_thread) plug->on_main_thread(plug);
+    if (!check(area(cutoffRect) != cutoffBeforeRes, "a panel resonance edit refreshes Cutoff's Hz readout")) return false;
+    return true;
 }
 
 #ifdef _WIN32
 bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
                       const clap_plugin_params_t& params, clap_process_t& block)
 {
-    HWND parent = CreateWindowExW (0, L"STATIC", L"", WS_POPUP, 0, 0, 1352, 708, nullptr, nullptr,
+    // The editor suspends its layout while a host window is hidden. Exercise a visible, offscreen host.
+    HWND parent = CreateWindowExW (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP | WS_VISIBLE,
+                                   GetSystemMetrics (SM_XVIRTUALSCREEN) - 1352, 0, 1352, 708, nullptr, nullptr,
                                    GetModuleHandleW (nullptr), nullptr);
     if (!parent) return false;
     const bool created = gui.create (plug, CLAP_WINDOW_API_WIN32, false);
@@ -497,8 +1135,12 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         }
         double before = 0, after = 0;
         ok = params.get_value (plug, seed, &before);
-        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (910, 140));
-        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (910, 140));
+        hdslave_desktop::ConsoleLayout desk;
+        desk.arrange(960,540);
+        const auto r=desk.slots[tbmpc::ParamId::regen];
+        const auto point=MAKELPARAM(r.x+r.w/2,r.y+r.h/2);
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW (child, WM_LBUTTONUP, 0, point);
         static_cast<StrictHostCtx*> (block.out_events->ctx)->lastOutTime = 0;
         block.steady_time += block.frames_count;
         plug->process (plug, &block);
@@ -511,7 +1153,7 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
 }
 #endif
 
-bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
+bool testOnePlugin (const std::string& clapPath, const std::string& snapDir,bool captureMotion)
 {
     std::string baseName;
     const std::string binPath = resolveBinaryPath (clapPath, baseName);
@@ -574,6 +1216,21 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     // 2. Verify CLAP_EXT_PARAMS
     const auto* params = static_cast<const clap_plugin_params_t*> (plug->get_extension (plug, CLAP_EXT_PARAMS));
     if (!params) return false;
+    struct OldChoice { const char* param;const char* text;double value; };
+    constexpr OldChoice legacy[] {{"Filter","303",0},{"Slide","303",1},{"Slide","TB-3PO",0},{"Slide","Tick",0},{"Slide","Glide",1},{"Mode","TB-3PO",0}};
+    for (const auto& choice : legacy)
+    {
+        bool parsed=false;
+        for (uint32_t i=0;i<params->count(plug);++i)
+        {
+            clap_param_info_t info {};
+            if (!params->get_info(plug,i,&info) || std::strcmp(info.name,choice.param)!=0) continue;
+            double v=-1;
+            parsed=params->text_to_value(plug,info.id,choice.text,&v) && v==choice.value;
+            break;
+        }
+        if (!parsed) { std::fprintf(stderr,"FAIL: legacy %s choice %s\n",choice.param,choice.text); return false; }
+    }
     const uint32_t pCount = params->count (plug);
     std::set<std::string> modules;
     for (uint32_t i = 0; i < pCount; ++i)
@@ -724,10 +1381,12 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
             writePpm (snapDir + "/" + baseName + ".ppm", px, pw, ph);
 
         if (std::strcmp (desc->id, "com.hdslave.tb-mpc-3-p-0") == 0
-            && !testIntegratedPanel (plug, *dbg, *params, proc)) return false;
+            && !testIntegratedPanel (plug, *dbg, *params, *state, proc, snapDir,captureMotion)) return false;
 
         dbg->ui_close (plug);
-#ifdef _WIN32
+#ifdef __APPLE__
+        if (!testCocoaWindow(plug,*gui)) return false;
+#elif defined(_WIN32)
         if (!testWin32Window (plug, *gui, *params, proc)) return false;
 #endif
     }
@@ -751,29 +1410,38 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 
 int main (int argc, char** argv)
 {
+    if (!testProjectSwitch())
+    {
+        std::fprintf(stderr,"FAIL: project recall mixed parameters and notes across a block\n");
+        return 1;
+    }
     if (!testPresentation())
     {
         std::fprintf (stderr, "FAIL: partial panel presentation\n");
         return 1;
     }
     std::string snapDir;
+    bool captureMotion=false;
     std::vector<std::string> plugins;
     for (int i = 1; i < argc; ++i)
     {
-        if (std::strcmp (argv[i], "--snap") == 0 && i + 1 < argc)
-            snapDir = argv[++i];
+        if ((!std::strcmp(argv[i],"--snap") || !std::strcmp(argv[i],"--film")) && i+1<argc)
+        {
+            captureMotion=!std::strcmp(argv[i],"--film");
+            snapDir=argv[++i];
+        }
         else
             plugins.push_back (argv[i]);
     }
     if (plugins.empty())
     {
-        std::fprintf (stderr, "Usage: %s [--snap <dir>] <plugin1.clap> ...\n", argv[0]);
+        std::fprintf (stderr, "Usage: %s [--snap <dir> | --film <dir>] <plugin1.clap> ...\n", argv[0]);
         return 1;
     }
     int failures = 0;
     for (const auto& p : plugins)
     {
-        if (!testOnePlugin (p, snapDir))
+        if (!testOnePlugin (p, snapDir,captureMotion))
             ++failures;
     }
     if (failures > 0)

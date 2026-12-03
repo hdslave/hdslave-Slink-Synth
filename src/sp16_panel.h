@@ -1,5 +1,6 @@
 // SP-16 touch panel. The host paints the six encoder values below this canvas.
 #pragma once
+#include "step_controls.h"
 #include "screen.h"
 #include "tb3po.h"
 #include <sixteen/screen.h>
@@ -28,15 +29,6 @@ inline constexpr Bank banks[] = {
     {"Pattern", {seedMode, seed, mutate, density, scale, root}},
     {"Clock",   {clockDiv, swing, reset, steps, mode, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID}}
 };
-constexpr uint32_t stepParamBase = 0x1600;
-constexpr int stepParamSlots = 4;
-constexpr int stepParamCount = Tb3po::maxSteps * stepParamSlots;
-constexpr const char* stepParamNames[] = {"Pitch", "Gate", "Accent", "Slide"};
-
-inline int stepParamIndex(uint32_t id)
-{
-    return id >= stepParamBase && id < stepParamBase + stepParamCount ? int(id - stepParamBase) : -1;
-}
 inline constexpr uint32_t voiceControls[] = {filter, peakSpread, cutoff, resonance};
 inline bool controlEnabled(uint32_t id, int filterMode, int slideMode, int playMode)
 {
@@ -65,14 +57,6 @@ struct ActionButton
 };
 constexpr ActionButton transportButton{624,60,81,29}, regenButton{gridLeft+gridWidth-controls::regen.w,55,controls::regen.w,controls::regen.h},
                        patternSetupButton{regenButton.x,82,regenButton.w,17};
-
-inline int pitchSemitone(int cv) { return (cv + (cv < 0 ? -64 : 64)) / 128; }
-inline void formatStepNote(int cv, char* text, unsigned size)
-{
-    const int note = pitchSemitone(cv) + 36;
-    const int pitchClass = (note%12+12)%12;
-    std::snprintf(text,size,"%s%d",rootChoices[pitchClass],(note-pitchClass)/12-1);
-}
 
 struct Raster : hdui::Raster
 {
@@ -438,8 +422,9 @@ public:
         return 0;
     }
 
+    template<typename Value>
     uint32_t renderV2(uint32_t* pixels, uint16_t width, uint16_t height, uint16_t stride, uint32_t nowMs,
-                      bool full, const PatternView& next, const std::atomic<float>* params,
+                      bool full, const PatternView& next, const Value* params,
                       unsigned envelopeLevel,
                       sixteen_screen_rect_t* dirtyOut, uint32_t maxDirty)
     {
@@ -658,8 +643,9 @@ public:
         return count;
     }
 
+    template<typename Value>
     bool render(const sixteen_screen_surface_v1_t& s, bool full, const PatternView& next,
-                const std::atomic<float>* params, unsigned envelopeLevel)
+                const Value* params, unsigned envelopeLevel)
     {
         if (s.width != SIXTEEN_SCREEN_V1_WIDTH || s.height != SIXTEEN_SCREEN_V1_HEIGHT)
             return false;

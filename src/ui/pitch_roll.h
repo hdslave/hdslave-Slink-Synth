@@ -36,12 +36,12 @@ struct PitchAxis
     {
         for (int i = 0; i < n; ++i)
         {
-            notes[i] = int (std::lround (v.pitch[i] / 128.0));
-            semitones &= v.pitch[i] % 128 == 0;
+            notes[i] = int (std::lround (v.generatedPitch[i] / 128.0));
+            semitones &= v.generatedPitch[i] % 128 == 0;
         }
         std::sort (notes, notes+n);
         count = int (std::unique (notes, notes+n) - notes);
-        const auto range = std::minmax_element (v.pitch, v.pitch+n);
+        const auto range = std::minmax_element (v.generatedPitch, v.generatedPitch+n);
         low = int (std::floor (*range.first / 1536.0))*12;
         high = std::max (low+12, int (std::ceil (*range.second / 1536.0))*12);
     }
@@ -97,8 +97,18 @@ inline void rollBank (const Raster& r, const PatternView& v, const PitchAxis& ax
     for (int i = 0; i < count; ++i)
     {
         const int cv = v.pitch[start+i];
-        lines[i] = named ? namedY (int (std::lower_bound (axis.notes,axis.notes+axis.count,cv/128)-axis.notes))
-                         : linearY (cv);
+        if (!named) lines[i] = std::clamp(linearY(cv),top,bottom);
+        else if (axis.count == 1)
+            lines[i] = std::clamp(namedY(0) - (cv-axis.notes[0]*128)*(bottom-top)/(24*128),top,bottom);
+        else
+        {
+            // An edited pitch falls between the original staff notes. Leave every other column in place.
+            const int rank = std::clamp(int(std::upper_bound(axis.notes,axis.notes+axis.count,cv/128.0)
+                                             - axis.notes)-1,0,axis.count-2);
+            const int from = axis.notes[rank]*128, to = axis.notes[rank+1]*128;
+            const int y0 = namedY(rank), y1 = namedY(rank+1);
+            lines[i] = std::clamp(y0+(cv-from)*(y1-y0)/(to-from),top,bottom);
+        }
         if (!i || !((v.slides >> (start+i-1)) & 1)) continue;
         const int dx = center (i)-center (i-1), dy = lines[i]-lines[i-1], span = std::max (dx,std::abs (dy));
         for (int j = 1; j < span; ++j)

@@ -4,6 +4,7 @@
 
 #include "scales.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -11,10 +12,10 @@
 #include <cstring>
 #include <strings.h>
 
-#include "../../src/lfo.h"
+#include "lfo.h"
 
 #ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.8.2"
+#define TBMPC_VERSION "0.9.21"
 #endif
 
 namespace tbmpc
@@ -29,6 +30,7 @@ enum : uint32_t
     gate, mutate, // 0.3.0
     drive, slideTime, accentDecay, filter, peakSpread, // 0.4.0
     pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed, // 0.5.5
+    pitchLfoShape, cutoffLfoShape,
     count
 };
 }
@@ -57,7 +59,7 @@ constexpr float voiceBaseHz = 65.406391f;
 // between them, a resonant peak at each edge); 18 dB, three equal stages in a loop that rings into oscillation at the
 // top of Resonance.
 enum Filter : int { filter303 = 0, filterTwinPeak = 1, filter18dB = 2 };
-inline const char* const filterChoices[] = { "303", "Twin Peak", "18 dB" };
+inline const char* const filterChoices[] = { "Diode", "Twin Peak", "18 dB" };
 
 // Cutoff: 7 octaves, exponential. Each filter is calibrated as the 303's service notes set the 303's: with Cutoff at
 // its middle and Resonance full (Env Mod at 0), the resonant peak sits at 500 Hz. That fixes each filter's nominal
@@ -84,7 +86,7 @@ constexpr float spreadLowest = 0.5f, spreadHighest = 4.0f;
 // low passes, the top of the passband (3 dB under the response's highest point: with Resonance at 0 the diode
 // ladder's is about a ninth of its nominal frequency, from about 10 % on close to its peak); for Twin Peak, the band's
 // lower edge. Worked out from the filters' analog responses (frequencies over the nominal one).
-inline float filterGain2 (int filter, float k, float spreadOctaves, double w)
+inline float filterGain2AtRatio (int filter, float k, double spreadRatio, double w)
 {
     struct C { double re, im; };
     auto mul = [] (C a, C b) { return C { a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re }; };
@@ -108,9 +110,14 @@ inline float filterGain2 (int filter, float k, float spreadOctaves, double w)
         const double m = den.re * den.re + den.im * den.im;
         return C { den.re / m, -den.im / m };
     };
-    const C hi = lowPass (std::exp2 ((double) spreadOctaves)), lo = lowPass (1.0);
+    const C hi = lowPass (spreadRatio), lo = lowPass (1.0);
     const C d { hi.re - lo.re, hi.im - lo.im };
     return d.re * d.re + d.im * d.im;
+}
+
+inline float filterGain2 (int filter, float k, float spreadOctaves, double w)
+{
+    return filterGain2AtRatio (filter, k, filter == filterTwinPeak ? std::exp2 ((double) spreadOctaves) : 1.0, w);
 }
 
 inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
@@ -122,14 +129,22 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     const float k = feedbackOf (filter, resonance);
     constexpr int points = 480;
     constexpr double from = -2.5, to = 1.5; // log10 of the frequency over the nominal one
-    auto at = [] (int i) { return std::pow (10.0, from + (to - from) * i / (points - 1)); };
+    static const auto frequency = [] {
+        std::array<double, points> result {};
+        for (int i = 0; i < points; ++i)
+            result[i] = std::pow (10.0, from + (to - from) * i / (points - 1));
+        return result;
+    }();
+    auto at = [] (int i) { return frequency[i]; };
+    const double spreadRatio = filter == filterTwinPeak ? std::exp2 ((double) spreadOctaves) : 1.0;
+    auto gainAt = [=] (double w) { return filterGain2AtRatio (filter, k, spreadRatio, w); };
     // The highest point: for Twin Peak, the lower peak's (below the band's middle), whichever peak is taller.
     const double below = filter == filterTwinPeak ? std::exp2 (0.5 * (double) spreadOctaves) : 1.0e9;
     int top = 0;
     double best = -1.0;
     for (int i = 0; i < points && at (i) < below; ++i)
     {
-        const double g = filterGain2 (filter, k, spreadOctaves, at (i));
+        const double g = gainAt (at (i));
         if (g > best)
             best = g, top = i;
     }
@@ -140,7 +155,7 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     const double half = best * 0.5;
     const int step = filter == filterTwinPeak ? -1 : 1; // the low passes' upper edge; the band's lower one
     int i = top;
-    while (i + step >= 0 && i + step < points && filterGain2 (filter, k, spreadOctaves, at (i + step)) >= half)
+    while (i + step >= 0 && i + step < points && gainAt (at (i + step)) >= half)
         i += step;
     if (i + step < 0 || i + step >= points)
         return remember ((float) at (i));
@@ -148,7 +163,7 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     for (int n = 0; n < 40; ++n)
     {
         const double mid = 0.5 * (inside + outside);
-        (filterGain2 (filter, k, spreadOctaves, std::exp (mid)) >= half ? inside : outside) = mid;
+        (gainAt (std::exp (mid)) >= half ? inside : outside) = mid;
     }
     return remember ((float) std::exp (0.5 * (inside + outside)));
 }
@@ -208,7 +223,7 @@ inline const char* const glideChoices[] = { "TB-3PO", "303" };
 // Full-period seed succession for an explicit roll while transport resets are locked.
 inline uint16_t nextPanelSeed(uint16_t seed) { return uint16_t(25173u * seed + 13849u); }
 inline const char* const seedModeChoices[] = { "Random", "Locked" };
-inline const char* const modeChoices[] = { "TB-3PO", "Notes" };
+inline const char* const modeChoices[] = { "Sequence", "Notes" };
 // Mode: Notes: a note at this velocity or louder is accented (as 303-style synths read MIDI).
 constexpr float accentVelocity = 100.0f / 127.0f;
 // 0 V is C2: in Mode: Notes, MIDI note 36 (C2) plays the pitch the sequencer's 0 V does.
@@ -268,6 +283,8 @@ inline constexpr Param paramTable[] = {
     CONT (pitchLfoSpeed, "Pitch LFO Speed", "Tone", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
     CONT (cutoffLfoAmount, "Cutoff LFO Amt", "Voice", 0.0f, 1.0f, 0.0f, percent),
     CONT (cutoffLfoSpeed, "Cutoff LFO Speed", "Voice", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
+    CHOICE (pitchLfoShape, "Pitch LFO Shape", "Tone", lfoShapeNames, 0.0f),
+    CHOICE (cutoffLfoShape, "Cutoff LFO Shape", "Voice", lfoShapeNames, 0.0f),
 };
 #undef CONT
 #undef INT
@@ -340,16 +357,16 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
 {
     if (p.kind == Kind::choice)
     {
+        // Keep old desktop text accepted when importing automation or typed values.
+        if (p.id == ParamId::glide && strcasecmp(text,"Glide") == 0) return v = 1.0f, true;
+        if (p.id == ParamId::glide && strcasecmp(text,"Tick") == 0) return v = 0.0f, true;
+        if (p.id == ParamId::mode && strcasecmp(text,"TB-3PO") == 0)
+            return v = 0.0f, true;
+        if (p.id == ParamId::filter && strcasecmp(text,"303") == 0) return v = 0.0f, true;
         const int n = (int) (p.max - p.min) + 1;
         for (int i = 0; i < n; ++i)
             if (strcasecmp (text, p.choices[i]) == 0)
                 return v = (float) i, true;
-    }
-    // Hosts can still enter the two earlier labels for the same slide values.
-    if (p.id == ParamId::glide)
-    {
-        if (strcasecmp (text, "Tick") == 0) return v = 0.f, true;
-        if (strcasecmp (text, "Glide") == 0) return v = 1.f, true;
     }
     if (p.kind == Kind::button)
     {
@@ -366,7 +383,7 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
         return true;
     }
     const double x = std::strtod (text, &end);
-    if (end == text)
+    if (end == text || ! std::isfinite (x))
         return false;
     while (*end == ' ')
         ++end;

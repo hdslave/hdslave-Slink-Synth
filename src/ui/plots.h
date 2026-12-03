@@ -151,16 +151,23 @@ inline void scopePanel (const Raster& r, const char* name)
     r.text (7, 5, name, ink::paper);
 }
 
+template<int panelWidth, bool detailed>
 inline void response (const Raster& r, const TextContext& ctx, float cutoff, const char* reading)
 {
-    const bool detailed = reading != nullptr;
     const auto& palette = detailed ? hdui::pressInk : hdui::ticketInk;
     const int kind = int (ctx.filter);
-    const int left = detailed ? 8 : 7, right = r.w - (detailed ? 8 : 6);
+    constexpr int left = detailed ? 8 : 7, right = panelWidth - (detailed ? 8 : 6);
     const int top = detailed ? 21 : 5, bottom = r.h - (detailed ? 20 : 16);
-    const int width = right - left;
+    constexpr int width = right - left;
+    static const auto frequency = [] {
+        std::array<double,2*width-1> hz {};
+        for (size_t i=0; i<hz.size(); ++i)
+            hz[i] = 20.0 * std::pow(1000.0,double(i)/(2*(width-1)));
+        return hz;
+    }();
     const float k = feedbackOf (kind, ctx.resonance), nominal = nominalHz (kind, cutoff);
-    const double ref = filterGain2 (kind, k, ctx.spread,
+    const double ratio = kind == filterTwinPeak ? std::exp2(double(ctx.spread)) : 1.;
+    const double ref = filterGain2AtRatio (kind, k, ratio,
                                      kind == filterTwinPeak ? std::exp2 (ctx.spread * 0.5) : 1e-3);
     auto py = [&] (double db) {
         return top + int (std::lround ((24.0 - std::clamp (db, -36.0, 24.0)) / 60.0 * (bottom - top)));
@@ -186,8 +193,7 @@ inline void response (const Raster& r, const TextContext& ctx, float cutoff, con
     int previous = 0;
     for (int i = 0; i <= 2 * (width - 1); ++i)
     {
-        const double hz = 20.0 * std::pow (1000.0, double (i) / (2 * (width - 1)));
-        const double gain = filterGain2 (kind, k, ctx.spread, hz / nominal);
+        const double gain = filterGain2AtRatio(kind,k,ratio,frequency[i]/nominal);
         const int y = py (10.0 * std::log10 (gain / ref + 1e-12));
         if (i == 0) previous = y;
         const int x = left + i / 2, lo = std::min (previous, y), hi = std::max (previous, y);

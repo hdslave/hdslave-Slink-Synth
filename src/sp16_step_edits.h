@@ -1,10 +1,14 @@
-// Manual SP-16 edits belong to the seed that was on screen when they were made.
+// A step cell belongs to one seed. The audio and editor threads may change different
+// lanes of the same cell. Project storage keeps only the cells that contain an edit.
 #pragma once
+#include "params.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <cstddef>
+#include <cstdlib>
+#include <map>
+#include <memory>
 
 namespace tbmpc::sp16
 {
@@ -14,49 +18,144 @@ struct StepEdits
 {
     uint16_t seed = 0;
     std::array<uint16_t, 32> cells {};
-    // Bits 0..7 hold a signed semitone offset. Each switch uses an override bit and a value bit.
     static constexpr unsigned flagShift(StepLane lane) { return 8 + 2*(int(lane)-int(StepLane::gate)); }
     static int pitch(uint16_t word) { return int(word & 127) - int(word & 128); }
+    static bool valid(uint16_t word) { return word <= 0x3fff && (word & 255u) != 128; }
     static bool flag(uint16_t word, StepLane lane, bool generated)
     {
         const unsigned pair = word >> flagShift(lane);
         return (pair & 2) ? (pair & 1) != 0 : generated;
     }
-    void setPitch(int step, int semitones)
+    bool empty() const
     {
-        cells[step] = (cells[step] & 0xff00) | (std::clamp(semitones,-127,127) & 255);
-    }
-    void setFlag(int step, StepLane lane, bool on)
-    {
-        const int shift = flagShift(lane);
-        cells[step] = (cells[step] & ~(3u << shift)) | ((2u + unsigned(on)) << shift);
+        return std::all_of(cells.begin(),cells.end(),[](uint16_t cell){ return cell==0; });
     }
 };
 
-// The panel and project loader publish complete gestures. The audio callback never waits
-// for a writer. If they overlap, it picks up the next complete snapshot one block later.
-class StepEditExchange
+class SeedEdits
 {
 public:
-    void publish(const StepEdits& edits)
+    using Records = std::map<uint16_t,StepEdits>;
+    // Linux supplies zero-filled pages on demand. Reserve the complete address range
+    // on the main thread so an encoder event can address any seed without allocating.
+    bool prepare(const Records& records,uint32_t recall)
     {
-        ++version;
-        seed.store(edits.seed);
-        for (std::size_t i=0; i<edits.cells.size(); ++i) cells[i].store(edits.cells[i]);
-        ++version;
-    }
-    bool readIfChanged(uint32_t& last, StepEdits& result) const
-    {
-        const auto before = version.load();
-        if (before == last || (before & 1u)) return false;
-        result.seed = uint16_t(seed.load());
-        for (std::size_t i=0; i<cells.size(); ++i) result.cells[i] = uint16_t(cells[i].load());
-        if (before != version.load()) return false;
-        last = before;
+        words.reset(static_cast<uint16_t*>(std::calloc(65536u*32u,sizeof(uint16_t))));
+        if (!words) return false;
+        for (auto& group : used) group.store(0,std::memory_order_relaxed);
+        for (const auto& item : records)
+        {
+            std::copy(item.second.cells.begin(),item.second.cells.end(),words.get()+32u*item.first);
+            markSeed(item.first);
+        }
+        projectRevision=recall;
+        notification.store(-1,std::memory_order_relaxed);
+        version.store(0,std::memory_order_relaxed);
         return true;
     }
+    void discard() { words.reset(); }
+
+    uint16_t cell(uint16_t seed,int step) const
+    {
+        return __atomic_load_n(words.get()+32u*seed+step,__ATOMIC_RELAXED);
+    }
+    bool set(uint16_t seed,int step,StepLane lane,int value)
+    {
+        const bool isPitch = lane==StepLane::pitch;
+        const unsigned shift = isPitch ? 0 : StepEdits::flagShift(lane);
+        const unsigned mask = (isPitch ? 255u : 3u) << shift;
+        const unsigned bits = isPitch ? (std::clamp(value,-127,127)&255) : (2u+unsigned(value!=0))<<shift;
+        auto* address=words.get()+32u*seed+step;
+        uint16_t previous=__atomic_load_n(address,__ATOMIC_RELAXED);
+        for (;;)
+        {
+            const uint16_t next=uint16_t((previous & ~mask) | bits);
+            if (previous==next) return false;
+            if (__atomic_compare_exchange_n(address,&previous,next,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) break;
+        }
+        markSeed(seed);
+        version.fetch_add(1,std::memory_order_release);
+        return true;
+    }
+    StepEdits forSeed(uint16_t seed) const
+    {
+        StepEdits edits{seed};
+        if (used[seed/32].load(std::memory_order_acquire) & (1u<<(seed%32)))
+            for (unsigned i=0;i<edits.cells.size();++i) edits.cells[i]=cell(seed,i);
+        return edits;
+    }
+    Records records() const
+    {
+        Records result;
+        for (unsigned group=0;group<used.size();++group)
+        {
+            uint32_t bits=used[group].load(std::memory_order_acquire);
+            while (bits)
+            {
+                const auto seed=uint16_t(group*32+__builtin_ctz(bits));
+                auto row=forSeed(seed);
+                if (!row.empty()) result.emplace(seed,row);
+                bits &= bits-1;
+            }
+        }
+        return result;
+    }
+    bool readIfChanged(uint16_t seed,uint32_t& last,StepEdits& current) const
+    {
+        const uint32_t revision=version.load(std::memory_order_acquire);
+        if (revision==last && current.seed==seed) return false;
+        const auto next=forSeed(seed);
+        last=revision;
+        if (current.seed==seed && current.cells==next.cells) return false;
+        current=next;
+        return true;
+    }
+    uint32_t revision() const { return version.load(std::memory_order_acquire); }
+    std::array<float,paramCount> recallValues{};
+    uint32_t projectRevision=0;
+    std::atomic<int> notification{-1};
 private:
-    std::atomic<uint32_t> version {0}, seed {0};
-    std::array<std::atomic<uint32_t>,32> cells {};
+    static_assert(__atomic_always_lock_free(sizeof(uint16_t),nullptr),"step writes must be lock-free");
+    std::unique_ptr<uint16_t,decltype(&std::free)> words{nullptr,&std::free};
+    std::array<std::atomic<uint32_t>,2048> used{};
+    std::atomic<uint32_t> version{0};
+    void markSeed(uint16_t seed)
+    {
+        const uint32_t mask=1u<<(seed%32);
+        auto& group=used[seed/32];
+        if (!(group.load(std::memory_order_relaxed)&mask)) group.fetch_or(mask,std::memory_order_release);
+    }
+};
+
+// The editor builds a recall in a spare bank. The audio thread takes the newest bank
+// at a callback boundary and returns its previous bank through the same exchange.
+class StepEditProject
+{
+public:
+    bool initialize(uint32_t recall) { return banks[0].prepare({},recall); }
+    SeedEdits& editor() { return banks[editorIndex]; }
+    SeedEdits& audio() { return banks[audioIndex]; }
+    bool stage(const SeedEdits::Records& records,uint32_t recall,const float* values)
+    {
+        if (!banks[spare].prepare(records,recall)) return false;
+        std::copy_n(values,paramCount,banks[spare].recallValues.begin());
+        return true;
+    }
+    void publish()
+    {
+        editorIndex=spare;
+        spare=middle.exchange(editorIndex|pending,std::memory_order_acq_rel)&3u;
+        banks[spare].discard();
+    }
+    void receive()
+    {
+        if (middle.load(std::memory_order_acquire)&pending)
+            audioIndex=middle.exchange(audioIndex,std::memory_order_acq_rel)&3u;
+    }
+private:
+    static constexpr unsigned pending=4;
+    std::array<SeedEdits,3> banks;
+    unsigned editorIndex=0, audioIndex=0, spare=1;
+    std::atomic<unsigned> middle{2};
 };
 }

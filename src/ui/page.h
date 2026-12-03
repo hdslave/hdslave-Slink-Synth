@@ -56,6 +56,8 @@ struct Edits
     struct Edit { uint32_t id; float value; bool press; };
     Edit list[4];
     int count = 0;
+    int toggleGate = -1, audition = -1;
+    int pitchStep = -1, pitchDelta = 0;
     void set (uint32_t id, float v) { if (count < 4) list[count++] = { id, v, false }; }
     void press (uint32_t id) { if (count < 4) list[count++] = { id, 0.0f, true }; }
 };

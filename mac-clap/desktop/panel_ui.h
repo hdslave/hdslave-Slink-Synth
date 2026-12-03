@@ -1,6 +1,9 @@
 #pragma once
 #include "desktop_wrapper.h"
-#include "thorn_art.h"
+#include "console_layout.h"
+#include "footer_storm.h"
+#include "header_plate.h"
+#include <array>
 
 namespace hdslave_desktop
 {
@@ -11,75 +14,77 @@ enum Mods : uint32_t
     kModCmd = 4,
     kModTouch = 8
 };
-enum class Item
-{
-    PresetPrev,
-    PresetBox,
-    PresetNext,
-    Fine,
-    Learn,
-    ClearCc,
-    Motion,
-    Count
-};
-
 class PanelUI
 {
   public:
-    explicit PanelUI (DesktopPlugin *);
-    ~PanelUI ();
-    void setSize (int w, int h, int scale);
-    Rect update (uint64_t now);
-    void invalidateAll () { dirty_ = true; }
-    void layoutChanged ()
+    explicit PanelUI(DesktopPlugin*);
+    ~PanelUI();
+    void setVisible(bool visible);
+    void setSize(int w, int h, int scale);
+    Rect update(uint64_t now);
+    void invalidateAll() { dirty_ = true; }
+    void layoutChanged()
     {
-        layout ();
-        invalidateAll ();
+        layout();
+        invalidateAll();
     }
-    const uint32_t *pixels () const { return frame_.data (); }
-    int physWidth () const { return w_ * scale_; }
-    int physHeight () const { return h_ * scale_; }
-    int scale () const { return scale_; }
-    int width () const { return w_; }
-    int height () const { return h_; }
-    double lastRenderMs () const { return renderMs_; }
-    void mouseDown (float x, float y, int button, uint32_t mods, int clicks);
-    void mouseMove (float x, float y, uint32_t mods);
-    void mouseUp (float x, float y, int button, uint32_t mods);
-    void wheel (float x, float y, float dx, float dy, bool precise, uint32_t mods);
-    void rotate (float x, float y, float degrees) { wheel (x, y, 0, degrees * .25f, true, 0); }
-    void mouseExit ();
-    bool key (int k);
+    const uint32_t* pixels() const { return frame_.data(); }
+    int physWidth() const { return w_ * scale_; }
+    int physHeight() const { return h_ * scale_; }
+    int scale() const { return scale_; }
+    int width() const { return w_; }
+    int height() const { return h_; }
+    double lastRenderMs() const { return renderMs_; }
+    void mouseDown(float x, float y, int button, uint32_t mods, int clicks);
+    void mouseMove(float x, float y, uint32_t mods);
+    void mouseUp(float x, float y, int button, uint32_t mods);
+    void wheel(float x, float y, float dx, float dy, bool precise, uint32_t mods);
+    void rotate(float x, float y, float degrees) { wheel(x, y, 0, degrees * .25f, true, 0); }
+    void mouseExit();
+    void cancelPointer();
+    bool key(int k);
 
   private:
-    struct Control
-    {
-        Rect rect;
-        int param;
-        const char *label;
-    };
-    DesktopPlugin *p_;
+    DesktopPlugin* p_;
     Canvas c_;
-    ThornArt art_;
-    std::vector<uint32_t> frame_;
-    tbmpc::PatternView score_{};
-    uint64_t motionMs_ = 0;
-#ifndef SLINK_RAZOR_PANEL
-    float accentLift_ = 0;
-#endif
-    std::vector<double> displayed_;
+    ConsoleLayout layout_;
+    FooterStorm footerStorm_;
+    Smiley smiley_;
+    int lastSmileyPosition_ = -1;
+    HeaderPlate crestPlate_, lcdPlate_, brandPlate_;
+    std::vector<uint32_t> frame_, art_, previousArt_;
+    struct Reading
+    {
+        double value = 0;
+        std::string text;
+        int cc = -1;
+        bool enabled = true;
+    };
+    std::array<Reading, id::count> readings_{};
+    std::array<int, id::count> paramIndex_{};
+    tbmpc::PatternView pattern_{};
+    uint32_t lastLearn_ = CLAP_INVALID_ID;
     int w_ = kDefaultGuiWidth, h_ = kDefaultGuiHeight, scale_ = 1;
-    bool dirty_ = true, fine_ = false, motion_ = true, playing_ = false, follow_ = true;
-    uint64_t updated_ = 0, elapsed_ = 0, pulseAt_ = 0;
+    bool visible_ = false, dirty_ = true, fine_ = false, motion_ = true, localPlay_ = false;
     double renderMs_ = 0;
-    int bank_ = 0, inspected_ = -1, lastTouched_ = -1, hover_ = -1;
-    Rect items_[size_t (Item::Count)]{}, groupTitles_[4]{}, banks_[3]{};
-    Rect brand_, crown_, counter_, regen_, seed_, root_, scaleBox_, scoreBox_, motionBounds_, filter_, deck_, status_;
-    std::vector<Control> controls_;
-    int dragParam_ = -1, dragY_ = -1, wheelParam_ = -1;
+    static constexpr int crestHover = -2;
+    int lastTouched_ = -1, hover_ = -1, hoverStep_ = -1, hoverLane_ = -1, selected_ = 0, paintedFocus_ = -1;
+    int bank_ = 0, paintedBank_ = -1;
+    int paintedHover_ = -1, paintedHoverStep_ = -1, paintedHoverLane_ = -1, paintedPreset_ = -2;
+    int dragParam_ = -1, wheelParam_ = -1, dragPlot_ = -1, startStep_ = -1;
+    bool plotHeld_ = false;
+    bool locked_[2][2]{};
+    int lockChanged_ = -1;
+    float envelope_ = 0;
+    int envelopeTick_ = 0;
+    uint64_t envelopeAt_ = 0;
+    Rect glowBounds_{};
+    Rect paintEnvelope();
+    bool axisLocked(int plot, int axis) const { return isLfoPlot(plot) && locked_[plot - pitchPlot][axis]; }
+    tbmpc::sp16::StepLane dragLane_ = tbmpc::sp16::StepLane::number;
     bool moved_ = false;
     float downX_ = 0, downY_ = 0;
-    double start_ = 0, startY_ = 0, wheelAccum_ = 0;
+    double start_ = 0, wheelAccum_ = 0;
     uint64_t wheelAt_ = 0;
     Rect dragRect_{};
 
@@ -96,43 +101,38 @@ class PanelUI
     std::vector<double> popupValues_;
     std::vector<Rect> popupRects_;
     Rect popupRect_{};
-    void openPresets ();
-    void openChoices (int param, const Rect &anchor);
-    void openMenu (int param, float x, float y);
-    void closePopup ();
-    void layoutPopup (const Rect &anchor);
-    void popupPick (int idx);
-    void drawPopup ();
+    void openPresets();
+    void openChoices(int param, const Rect& anchor);
+    void openMenu(int param, float x, float y);
+    void closePopup();
+    void layoutPopup(const Rect& anchor);
+    void popupPick(int idx);
+    void drawPopup();
 
-    void layout ();
-    Rect column (int slot) const;
-    int hitStep (int x, int y) const;
-    int hitParam (int x, int y) const;
-#ifdef SLINK_RAZOR_PANEL
-    Rect transport_, stormBox_, position_, contour_;
-    bool cameraHeld_ = false;
-    Rect faceBox () const;
-    void drawRazorCrest ();
-    void drawRazorFace ();
-    int focusedStep () const;
-    void layoutRazor (int y, int height);
-    void drawRazorHeader ();
-    void drawRazorFooter ();
-    void drawRazorTrace (Rect r);
-    void drawPitch (Rect box, int step, bool live);
-#endif
-    void drawHeader ();
-    void drawScore ();
-    void drawDeck ();
-    void trace (Rect r, uint32_t ink);
-    void edit (int param, Rect rect, int button, uint32_t mods, int clicks, int second = -1);
-    void finishDrag ();
-    void endWheelGesture ();
-    double norm (int param) const;
-    double fromNorm (int param, double n) const;
-    std::string valueText (int param) const;
-    void setParam (int param, double value);
-    void stepParam (int param, int steps);
-    void resetParam (int param);
+    void layout() { layout_.arrange(w_, h_); }
+    int columns() const { return std::clamp(int(pattern_.steps), 1, 32); }
+    int focus() const;
+    void paintToolbar();
+    void paintRibbon();
+    Rect paintPulseTrace();
+    void paintFooter();
+    void paintScore();
+    void paintSection(size_t group);
+    void paintSlot(int slot, uint32_t ink);
+    void paintPlot(int slot, uint32_t ink);
+    void paintShapes(int param);
+    void movePlot(float x, float y);
+    void setHover(float x, float y);
+    Rect paintArt(bool full, bool refreshHeader, uint64_t now);
+    void edit(int param, Rect anchor, int button, uint32_t mods, int clicks);
+    void finishDrag();
+    void endWheelGesture();
+    double norm(int param) const;
+    double fromNorm(int param, double n) const;
+    std::string valueText(int param) const;
+    bool canEdit(int param) const;
+    void setParam(int param, double value);
+    void stepParam(int param, int steps);
+    void resetParam(int param);
 };
-}
+} // namespace hdslave_desktop
