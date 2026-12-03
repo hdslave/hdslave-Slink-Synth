@@ -338,7 +338,7 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 ## freesp16 on SP-16
 
-The ARMv7 source builds **0.9.18**. The published download above is **0.9.16**. Its panel implements `sp16plugins` 0.2: `org.sixteen.screen/2` (dirty rectangles, coalesced `request_redraw`, and optional `clap.timer-support`), `clap.remote-controls` across all 6 six-encoder banks with `suggest_page`, and paired touch-drag parameter gestures, while keeping `org.sixteen.screen/1` for v1 hosts. Choose **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The release ZIP installs the plug-in at `Plugins/TB-MPC-3-P-0.clap` on a stick with a plug-in-capable freesp16 build: `Plugins/` is the plug-in folder every app on the stick shares (builds made before 2026-11-28 read `freesp16-data/freesp16/Plugins/` instead).
+The ARMv7 source builds **0.9.19**. The published download above is **0.9.16**. Its panel implements `sp16plugins` 0.2: `org.sixteen.screen/2` (dirty rectangles, coalesced `request_redraw`, and optional `clap.timer-support`), `clap.remote-controls` across all 6 six-encoder banks with `suggest_page`, and paired touch-drag parameter gestures, while keeping `org.sixteen.screen/1` for v1 hosts. Choose **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The release ZIP installs the plug-in at `Plugins/TB-MPC-3-P-0.clap` on a stick with a plug-in-capable freesp16 build: `Plugins/` is the plug-in folder every app on the stick shares (builds made before 2026-11-28 read `freesp16-data/freesp16/Plugins/` instead).
 
 Slink on freesp16 opens on the **Thorn Crown Pattern** page. A pitch trace between the step numbers and black note keys shows the shape of all sixteen steps. Solid pitch marks sound, dashed marks are rests, and a rising or falling connector shows a slide. A blue-violet column follows playback. Its note key stays black, with a lit outline around the chrome pitch. The note row uses Razor Choir, with hooked chrome pitch letters and matching octave numerals. Null Port Regular labels the Pattern lanes and step numbers, the transport, Regen, page keys and scale. The counter and parameter readouts use Barlow. The octave sits low to the right of each letter, with the sharp directly above it when present. Press a numbered header to audition its step. Drag a point on the trace or its note key vertically to edit the pitch in semitones. Tap Gate, Accent or Slide to toggle it, or drag across the row to paint the same setting. The first edit locks a random pattern to its displayed seed. The project saves edits with that seed. During playback the grid follows steps 17–32 automatically. When stopped, tap the large step counter to switch halves of a long pattern.
 
@@ -373,6 +373,15 @@ docker --context colima run --rm --ulimit stack=268435456 -v "$PWD:/work" -w /wo
 ```
 
 The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU. The freesp16 Linux app also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
+
+The 0.9.19 SP-16 source build tracks held notes by CLAP address and updates the screen and encoder assignments after loading a state or preset, including on hosts without timers.
+
+To create a stick ZIP after building, use a local [sp16plugins checkout](https://github.com/hdslave/sp16plugins).
+The ZIP contains `Plugins/TB-MPC-3-P-0.clap` and `PluginDocs/hdslave Slink-docs/`.
+
+```sh
+tools/package-sp16.sh /path/to/sp16plugins build/sp16/Slink.clap build/Slink-0.9.19-freesp16.zip
+```
 
 ## Install
 

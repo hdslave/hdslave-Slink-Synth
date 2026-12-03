@@ -114,10 +114,11 @@ struct Events
         a.param = { { sizeof (clap_event_param_value), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 }, id, nullptr, -1, -1, -1, -1, value };
         list.push_back (a);
     }
-    void note (uint32_t time, uint16_t type, int16_t key, double velocity)
+    void note (uint32_t time, uint16_t type, int16_t key, double velocity, int32_t id = -1,
+               int16_t channel = 0, int16_t port = 0)
     {
         Any a {};
-        a.note = { { sizeof (clap_event_note), time, CLAP_CORE_EVENT_SPACE_ID, type, 0 }, -1, 0, 0, key, velocity };
+        a.note = { { sizeof (clap_event_note), time, CLAP_CORE_EVENT_SPACE_ID, type, 0 }, id, port, channel, key, velocity };
         list.push_back (a);
     }
     void sort() { std::stable_sort (list.begin(), list.end(), [] (const Any& a, const Any& b) { return a.header.time < b.header.time; }); }
@@ -131,11 +132,15 @@ struct OutEvents
     std::vector<uint32_t> times; // each value's frame in its block
     std::vector<uint32_t> flags; // and its event flags
     std::vector<StreamEvent> stream;
+    bool rejectSeed = false;
+    clap_id seedId = CLAP_INVALID_ID;
     clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* h) {
         auto* self = static_cast<OutEvents*> (o->ctx);
         if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (h);
+            if (self->rejectSeed && v->param_id == self->seedId)
+                return false;
             self->values.push_back ({ v->param_id, v->value });
             self->times.push_back (h->time);
             self->flags.push_back (h->flags);
@@ -2328,10 +2333,22 @@ void testAccentDecayAcrossSlides()
 // bank rule): every key is a step pad, its slot's step an octave a bank (-2 .. +3), and no key transposes.
 using Patch = std::vector<std::pair<std::string, double>>;
 // A note, a choke, or a MIDI message (type CLAP_EVENT_MIDI, key = status << 16 | data1 << 8 | data2), at a frame.
-struct Hit { uint64_t frame; uint16_t type; int key; double velocity; };
+struct Hit
+{
+    uint64_t frame;
+    uint16_t type;
+    int key;
+    double velocity;
+    int32_t id = -1;
+    int16_t channel = 0, port = 0;
+};
 Hit noteOnAt (uint64_t frame, int key, double velocity = 0.6) { return { frame, CLAP_EVENT_NOTE_ON, key, velocity }; }
 Hit noteOffAt (uint64_t frame, int key) { return { frame, CLAP_EVENT_NOTE_OFF, key, 0.0 }; }
-Hit chokeAt (uint64_t frame, int key) { return { frame, CLAP_EVENT_NOTE_CHOKE, key, 0.0 }; }
+Hit chokeAt (uint64_t frame, int key)
+{
+    const int16_t scope = key < 0 ? -1 : 0;
+    return { frame, CLAP_EVENT_NOTE_CHOKE, key, 0.0, -1, scope, scope };
+}
 Hit midiAt (uint64_t frame, int status, int data1, int data2) { return { frame, CLAP_EVENT_MIDI, (status << 16) | (data1 << 8) | data2, 0.0 }; }
 Transport stoppedTransport (uint64_t) { return { false, 120.0, 0.0 }; }
 
@@ -2351,12 +2368,40 @@ std::vector<float> playHits (const Patch& patch, const std::vector<Hit>& hits, u
                 if (h.type == CLAP_EVENT_MIDI)
                     e.midiMessage (t, (uint8_t) (h.key >> 16), (uint8_t) (h.key >> 8), (uint8_t) h.key);
                 else
-                    e.note (t, h.type, (int16_t) h.key, h.velocity);
+                    e.note (t, h.type, (int16_t) h.key, h.velocity, h.id, h.channel, h.port);
             }
     }, out);
     CHECK (l == r);
     return l;
 }
+
+void testNoteAddresses()
+{
+    auto peak = [] (const std::vector<float>& samples, size_t from, size_t to) {
+        float maximum = 0.0f;
+        for (size_t i = from; i < to; ++i)
+            maximum = std::max (maximum, std::fabs (samples[i]));
+        return maximum;
+    };
+    const Patch notes { { "Mode", 1.0 }, { "Cutoff", 1.0 } };
+    const Hit older { 0, CLAP_EVENT_NOTE_ON, 60, 0.6, 10, 2 };
+    const Hit newer { 512, CLAP_EVENT_NOTE_ON, 60, 0.6, 11, 2 };
+    const Hit wrongChannel { 1024, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 11, 3 };
+    const Hit wrongPort { 1152, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 11, 2, 1 };
+    const auto bothHeld = playHits (notes, { older, newer }, 16000);
+    CHECK (bothHeld == playHits (notes, { older, newer, wrongChannel, wrongPort }, 16000));
+    for (int first : { 10, 11 })
+    {
+        const Hit off { 2048, CLAP_EVENT_NOTE_OFF, -1, 0.0, first, -1, -1 };
+        const Hit cut { 8192, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 21 - first, 2 };
+        const auto played = playHits (notes, { older, newer, off, cut }, 16000);
+        CHECK (peak (played, 4096, 8192) > 0.01f);
+        CHECK (peak (played, 14000, 16000) < 1e-4f);
+    }
+    const Hit zero { 0, CLAP_EVENT_NOTE_ON, 60, 0.0, 10, 2 };
+    CHECK (peak (playHits (notes, { zero }, 4096), 0, 4096) > 0.01f);
+}
+
 
 // The sequencer as the plug-in holds it after these settings and a Regen (its pattern made from the seed).
 tbmpc::Tb3po sequencerOf (uint16_t seed, int density, int scale, int root, int octave, int steps, int transpose = 0)
@@ -3032,8 +3077,30 @@ void testTempoLimits()
     }
 }
 
+void testSeedOutputRetry()
+{
+    // A reset's seed survives a full host output queue and keeps its DONT_RECORD flag on retry.
+    Instance a;
+    a.setup ({ { "Seed Mode", 0.0 } }); // Random
+    OutEvents out;
+    out.seedId = a.id ("Seed");
+    out.rejectSeed = true;
+    std::vector<float> l, r;
+    a.render (128, 128, l, r, stoppedTransport, [&] (uint64_t at, uint32_t, Events& e) {
+        if (at == 0) e.param (0, a.id ("Regen"), 1.0);
+    }, &out);
+    CHECK (std::none_of (out.values.begin(), out.values.end(), [&] (const auto& v) { return v.first == out.seedId; }));
+    out.rejectSeed = false;
+    a.render (128, 128, l, r, stoppedTransport, [] (uint64_t, uint32_t, Events&) {}, &out);
+    bool seedTold = false, flagged = true;
+    for (size_t i = 0; i < out.values.size(); ++i)
+        if (out.values[i].first == out.seedId)
+            seedTold = true, flagged &= (out.flags[i] & CLAP_EVENT_DONT_RECORD) != 0;
+    CHECK (seedTold && flagged);
+}
+
 // 0.5.2 (master review fixes): panic closes a sequencer gate, a scale change requantizes the held transposition,
-// self-set seed events are DONT_RECORD, nan/inf text is refused, a null flush is safe, CC 121 centres bend and the
+// nan/inf text is refused, a null flush is safe, CC 121 centres bend and the
 // wheel, a state loaded over a sounding note settles at once, Play's window no longer depends on the block size,
 // and a state from a newer version is refused.
 void testMasterFixes()
@@ -3091,22 +3158,6 @@ void testMasterFixes()
         CHECK (fresh > 10.0 && std::fabs (changed / fresh - 1.0) < 0.01);
         // The transposition itself is real: in Semitone the same pad is a semitone over the untransposed one.
         CHECK (std::fabs (padHz (semitone, false) / padHz (plain, false) - std::exp2 (1.0 / 12.0)) < 0.01);
-    }
-    // A reset's new seed is told to the host flagged DONT_RECORD (it is the sequencer's own doing, not a gesture).
-    {
-        Instance a;
-        a.setup ({ { "Seed Mode", 0.0 } }); // Random
-        OutEvents out;
-        std::vector<float> l, r;
-        for (int round = 0; round < 8 && out.values.empty(); ++round)
-            a.render (128, 128, l, r, stoppedTransport, [&] (uint64_t at, uint32_t, Events& e) {
-                if (at == 0) e.param (0, a.id ("Regen"), 1.0);
-            }, &out);
-        bool seedTold = false, flagged = true;
-        for (size_t i = 0; i < out.values.size(); ++i)
-            if (out.values[i].first == a.id ("Seed"))
-                seedTold = true, flagged &= (out.flags[i] & CLAP_EVENT_DONT_RECORD) != 0;
-        CHECK (seedTold && flagged);
     }
     // Text that is not a finite number is refused, not clamped to an end of the range.
     {
@@ -3856,6 +3907,7 @@ void testSp16V2AndRemoteControls()
     uint16_t pw = 0, ph = 0;
     CHECK(v2->preferred_size(a.plugin, &pw, &ph) && pw == SIXTEEN_SCREEN_DEFAULT_WIDTH && ph == SIXTEEN_SCREEN_DEFAULT_HEIGHT);
 
+    const int rBefore = redraw16Requests;
     const size_t tBefore = registeredTimers.size(), uBefore = unregisteredTimers.size();
     suggestedPages.clear();
     v2->on_open(a.plugin, pw, ph);
@@ -3864,7 +3916,7 @@ void testSp16V2AndRemoteControls()
     CHECK(suggestedPages.size() == 1 && suggestedPages.back() == 4);
     const clap_id tid = registeredTimers.back().first;
 
-    const int rBefore = redraw16Requests;
+    CHECK(redraw16Requests == rBefore + 1);
     timer->on_timer(a.plugin, tid);
     timer->on_timer(a.plugin, tid);
     CHECK(redraw16Requests == rBefore + 1);
@@ -3994,6 +4046,8 @@ int main (int argc, char** argv)
         testPresets();
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
+        testNoteAddresses();
+        testSeedOutputRetry();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;
@@ -4021,6 +4075,7 @@ int main (int argc, char** argv)
     testScreen (argv[2]);
     testReviewFixes();
     testRepeatedNotes();
+    testNoteAddresses();
     testAccentDecayAcrossSlides();
     testStepPads();
     testPadMap (argv[1]);
@@ -4028,6 +4083,7 @@ int main (int argc, char** argv)
     testTempoLimits();
     testBendAndWheel();
     testMasterFixes();
+    testSeedOutputRetry();
     testCleanAttackAndShortNotes();
     testExtremes();
     demos (argv[2]);

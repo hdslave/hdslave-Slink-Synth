@@ -69,6 +69,7 @@ struct Plugin
     std::atomic<bool> mainChanged { false }; // the main thread wrote values (a state, a preset, a flush): look at them
     std::atomic<bool> settleWanted { false }; // a state or preset was loaded: settle the glides at the next block
     float applied[paramCount] {};
+    uint64_t engineOutgoing = 0; // generated parameter changes the host has yet to accept
     Engine engine;
     bool active = false;
     // Cutoff's text reads by Filter, Resonance and Peak Spread: when one of them moves, the host is asked (from the
@@ -237,6 +238,35 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
     }
 }
 
+void tellEngineChanges (Plugin& p, const clap_output_events* out, uint32_t time)
+{
+    uint32_t id = 0;
+    float value = 0.0f;
+    while (p.engine.takeChange (id, value))
+    {
+        const int index = paramIndex (id);
+        p.values[index].store (value, std::memory_order_relaxed);
+        p.applied[index] = value;
+        p.engineOutgoing |= 1ull << index;
+    }
+    if (out == nullptr)
+        return;
+    uint64_t rows = p.engineOutgoing;
+    for (uint32_t index = 0; rows != 0; ++index, rows >>= 1)
+    {
+        if ((rows & 1u) == 0)
+            continue;
+        clap_event_param_value event {};
+        event.header = { sizeof (event), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_DONT_RECORD };
+        event.param_id = paramTable[index].id;
+        event.note_id = event.port_index = event.channel = event.key = -1;
+        event.value = p.values[index].load (std::memory_order_relaxed);
+        if (! out->try_push (out, &event.header))
+            break;
+        p.engineOutgoing &= ~(1ull << index);
+    }
+}
+
 // Parameters --------------------------------------------------------------------------------------------------
 
 uint32_t paramsCount (const clap_plugin*) { return paramCount; }
@@ -325,6 +355,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 break;
             }
             const bool moved = p.applied[index] != value;
+            p.engineOutgoing &= ~(1ull << index);
             p.values[index].store (value, std::memory_order_relaxed);
             p.applied[index] = value;
             p.engine.set (info.id, value);
@@ -334,34 +365,22 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         }
         case CLAP_EVENT_NOTE_ON:
         {
-            // TB-3PO: a step pad (notes 36 on) plays its step; another note transposes the pattern (its CV 1), C4 (60)
-            // as it is. Notes: it plays.
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
-            if (n->key >= 0 && n->key < 128)
-            {
-                if (n->velocity > 0.0)
-                    p.engine.note (n->key, (float) n->velocity);
-                else
-                    p.engine.noteOff (n->key);
-            }
+            if (n->port_index == 0 && n->channel >= 0 && n->channel < 16 && n->key >= 0 && n->key < 128)
+                p.engine.note (n->key, (float) n->velocity, n->channel, n->note_id);
             break;
         }
         case CLAP_EVENT_NOTE_OFF:
-        {
-            const auto* n = reinterpret_cast<const clap_event_note*> (e);
-            if (n->key >= 0 && n->key < 128)
-                p.engine.noteOff (n->key);
-            else if (n->key == -1) // every key
-                for (int k = 0; k < 128; ++k)
-                    p.engine.noteOff (k);
-            break;
-        }
         case CLAP_EVENT_NOTE_CHOKE:
         {
-            // Notes: as a note off. TB-3PO: a pad's step still sounding stops.
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
-            if (n->key >= -1 && n->key < 128)
-                p.engine.choke (n->key);
+            if ((n->port_index != 0 && n->port_index != -1) || n->channel < -1 || n->channel >= 16
+                || n->key < -1 || n->key >= 128 || n->note_id < -1)
+                break;
+            if (e->type == CLAP_EVENT_NOTE_OFF)
+                p.engine.noteOff (n->key, n->channel, n->note_id);
+            else
+                p.engine.choke (n->key, n->channel, n->note_id);
             break;
         }
         case CLAP_EVENT_MIDI:
@@ -396,6 +415,10 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 handle (p, e, out, 0);
                 if (p.hostScreen != nullptr)
                     p.hostScreen->redraw (p.host, 0);
+#ifdef TBMPC_SP16
+                if (p.panelOpen.load (std::memory_order_relaxed))
+                    askRedraw16 (p);
+#endif
             }
             continue;
         }
@@ -411,10 +434,16 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 textMoved (p, v->param_id);
                 if (p.hostScreen != nullptr)
                     p.hostScreen->redraw (p.host, 0);
+#ifdef TBMPC_SP16
+                if (p.panelOpen.load (std::memory_order_relaxed))
+                    askRedraw16 (p);
+#endif
             }
         }
     }
     tellHost (p, out, 0);
+    if (p.active)
+        tellEngineChanges (p, out, 0);
 }
 
 const clap_plugin_params paramsExtension { paramsCount, paramsInfo, paramsValue, paramsToText, paramsFromText, paramsFlush };
@@ -489,6 +518,9 @@ void setAll (Plugin& p, const float* values)
 #ifdef TBMPC_SP16
     p.recallDirty = true;
     p.recallSerial.fetch_add(1,std::memory_order_release);
+    p.remoteStale.store (true, std::memory_order_release);
+    if (p.panelOpen.load (std::memory_order_relaxed))
+        askRedraw16 (p);
 #endif
     // Cutoff's text may read differently now, and the screen shows the new values.
     p.textStale.store (true, std::memory_order_release);
@@ -755,7 +787,10 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
                 p.applied[i] = v, p.engine.set (paramTable[i].id, v);
         }
     if (p.settleWanted.exchange (false, std::memory_order_acquire))
+    {
+        p.engineOutgoing = 0;
         p.engine.settle(); // a state or preset landed over whatever was sounding: no easing sweep
+    }
     // The values the screen's page set are told to the host first, at the frame the engine takes them (and before any
     // event this block sends back, so they stay in time order).
     tellHost (p, process->out_events, 0);
@@ -834,25 +869,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end
         handle (p, in->get (in, next), process->out_events, lastFrame);
-    // Values the engine set itself (a reset's new seed in Seed Mode: Random; the seed and Seed Mode from Seed Back):
-    // the parameters show them, and a saved state keeps them.
-    uint32_t changedId = 0;
-    float changedValue = 0.0f;
-    while (p.engine.takeChange (changedId, changedValue))
-    {
-        const int index = paramIndex (changedId);
-        p.values[index].store (changedValue, std::memory_order_relaxed);
-        p.applied[index] = changedValue;
-        if (process->out_events != nullptr)
-        {
-            clap_event_param_value back {};
-            back.header = { sizeof (back), frames > 0 ? frames - 1 : 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_DONT_RECORD };
-            back.param_id = changedId;
-            back.note_id = back.port_index = back.channel = back.key = -1;
-            back.value = changedValue;
-            process->out_events->try_push (process->out_events, &back.header);
-        }
-    }
+    tellEngineChanges (p, process->out_events, lastFrame);
+    if (p.engineOutgoing != 0 && process->out_events != nullptr && p.host != nullptr && p.host->request_process != nullptr)
+        p.host->request_process (p.host);
 #ifdef TBMPC_SP16
     // SP-16 hosts can sleep a CONTINUE plug-in after a silent rest, even under host Play.
     // Renew the request while either clock is driving the sequencer.
@@ -1535,6 +1554,7 @@ void panelV2Open (const void* plugin, uint16_t, uint16_t)
     if (p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
         p.hostRemote->suggest_page (p.host, (clap_id) p.panel.bank);
     wakePanel(p);
+    askRedraw16 (p);
 }
 void panelV2Close (const void* plugin)
 {

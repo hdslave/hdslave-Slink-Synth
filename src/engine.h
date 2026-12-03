@@ -72,6 +72,20 @@ constexpr double minBpm = 1.0, maxBpm = 1000.0;
 // long would.
 constexpr uint32_t shortGateFrames = 128;
 
+struct NoteAddress
+{
+    int key = -1;
+    int channel = -1;
+    int32_t id = -1;
+
+    bool matches (NoteAddress filter) const
+    {
+        return (filter.key < 0 || filter.key == key)
+            && (filter.channel < 0 || filter.channel == channel)
+            && (filter.id < 0 || filter.id == id);
+    }
+};
+
 class Engine
 {
 public:
@@ -170,8 +184,9 @@ public:
     // A MIDI note. TB-3PO: a step pad plays its step (at the next sound, after this frame's other events, so a knob
     // turned on the same frame applies to it); on SP-16 any other note transposes the pattern from the next step, and
     // holds (as a CV keyboard's last note does). Notes: it plays, at its own pitch.
-    void note (int key, float velocity)
+    void note (int key, float velocity, int channel = 0, int32_t noteId = -1)
     {
+        const NoteAddress address { key, channel, noteId };
         if (! notesMode)
         {
             // hdslaveOS: every key is a pad, its slot's step in its bank's octave. SP-16: the window of step pads.
@@ -181,25 +196,24 @@ public:
             {
                 // Two pads on one frame: the louder plays, once; on a tie the later.
                 if (! padWanted || velocity >= wantedVelocity)
-                    padWanted = true, wantedStep = s, wantedShift = padBanks ? pad.shift : 0, wantedKey = key, wantedVelocity = velocity;
+                    padWanted = true, wantedStep = s, wantedShift = padBanks ? pad.shift : 0, wantedAddress = address, wantedVelocity = velocity;
                 return;
             }
             midiTranspose = key - 60;
             updateTranspose();
             return;
         }
-        // A key played again while held (a host retriggering it before its note off: Melodee then sends one off for
-        // both) counts as let go first: on its own it strikes again, over another held key it glides as any note.
-        release (key);
-        shortOffPending = false; // a short note's frames end: this note takes the voice (struck, or glided to over a key)
+        // An unaddressed retrigger replaces the prior unaddressed event. Distinct IDs stay in
+        // the mono voice's last-note priority stack so either can be released independently.
+        release (address, true);
+        shortOffPending = false;
         const bool legato = held > 0;
         if (held == maxHeld)
-            std::copy (heldKeys + 1, heldKeys + maxHeld, heldKeys), std::copy (heldAccent + 1, heldAccent + maxHeld, heldAccent),
-                std::copy (heldAt + 1, heldAt + maxHeld, heldAt), --held;
-        heldKeys[held] = (int8_t) key;
-        heldAccent[held] = velocity >= accentVelocity - 1.0e-6f;
-        heldAt[held] = (int64_t) frameCount;
-        ++held;
+        {
+            std::copy (heldNotes + 1, heldNotes + maxHeld, heldNotes);
+            --held;
+        }
+        heldNotes[held++] = { address, velocity >= accentVelocity - 1.0e-6f, (int64_t) frameCount };
         const int32_t cv = (key - noteAtZeroVolts) * 128;
         if (legato)
             voice.glide (cv); // the gate stays open: no new envelope
@@ -208,7 +222,7 @@ public:
             voice.pitch (cv, cv);
             voice.gate (false, false); // still open (the key played again): shut on this frame, so both envelopes start over
         }
-        voice.gate (true, heldAccent[held - 1]);
+        voice.gate (true, heldNotes[held - 1].accent);
     }
 
     // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), reset all controllers
@@ -232,32 +246,28 @@ public:
             panic(); // All Sound Off only: All Notes Off leaves a pad's one-shot step to its end, as its note off does
     }
 
-    // A choke (key -1: every key). Notes: as the key's note off. TB-3PO: the pad's step that key played, if it still
-    // sounds, stops (its note off does nothing: a pad plays its whole step).
-    void choke (int key)
+    // Choke an addressed note or step. All wildcards also stop the sequencer's own gate.
+    void choke (int key, int channel = -1, int32_t noteId = -1)
     {
+        const NoteAddress filter { key, channel, noteId };
         if (notesMode)
         {
-            if (key >= 0)
-                noteOff (key);
-            else
-                for (int k = 0; k < 128; ++k)
-                    noteOff (k);
-            if (shortOffPending && (key < 0 || key == shortKey)) // a short note's frames: a choke of it ends them now
+            noteOff (key, channel, noteId);
+            if (shortOffPending && shortAddress.matches (filter))
             {
                 shortOffPending = false;
                 toNewestHeld();
             }
             return;
         }
-        if (key < 0) // every key: the sequencer's own gate shuts too (it was played by no key)
+        if (key < 0 && channel < 0 && noteId < 0)
         {
             panic();
             return;
         }
-        if (padWanted && key == wantedKey)
+        if (padWanted && wantedAddress.matches (filter))
             padWanted = false;
-        if (padOffPending && key == padKey)
+        if (padOffPending && padAddress.matches (filter))
         {
             padOffPending = false;
             voice.gate (false, false);
@@ -277,26 +287,21 @@ public:
     // A state was loaded: the voice's knobs settle at their new values at once, not eased over the next samples.
     void settle() { voice.settle(); }
 
-    void noteOff (int key)
+    void noteOff (int key, int channel = -1, int32_t noteId = -1)
     {
         if (! notesMode || held == 0)
             return;
-        const bool wasTop = heldKeys[held - 1] == key;
-        int64_t playedAt = -1; // the frame this key was played (struck, or glided to)
-        for (int i = 0; i < held; ++i)
-            if (heldKeys[i] == key)
-                playedAt = heldAt[i];
+        const NoteAddress filter { key, channel, noteId };
+        const HeldNote sounding = heldNotes[held - 1];
+        const bool wasTop = sounding.address.matches (filter);
         const int before = held;
-        release (key);
-        if (held == before)
-            return; // not held
-        if (shortOffPending)
-            return; // a short note has the voice: when its frames run out it goes to the newest key still held
-        if (wasTop && playedAt == (int64_t) frameCount)
+        release (filter);
+        if (held == before || shortOffPending)
+            return;
+        if (wasTop && sounding.frame == (int64_t) frameCount)
         {
-            // The note sounding let go on the frame it was played, before a sample of it sounded: it keeps the voice
-            // for a block's length first, as if its off came then.
-            shortOffPending = true, shortOffIn = shortGateFrames, shortKey = key;
+            // A note released before its first sample gets a minimum gate.
+            shortOffPending = true, shortOffIn = shortGateFrames, shortAddress = sounding.address;
             return;
         }
         if (held == 0)
@@ -313,8 +318,8 @@ public:
             voice.gate (false, false);
             return;
         }
-        voice.glide ((heldKeys[held - 1] - noteAtZeroVolts) * 128);
-        voice.gate (true, heldAccent[held - 1]);
+        voice.glide ((heldNotes[held - 1].address.key - noteAtZeroVolts) * 128);
+        voice.gate (true, heldNotes[held - 1].accent);
     }
 
     // A value the engine set itself (a new seed from a reset, the seed and Seed Mode from Seed Back), once each: the
@@ -630,7 +635,7 @@ private:
         const double beatsPerFrame = perFrame > 0.0 ? perFrame : 120.0 / 60.0 / rate;
         padOffIn = (uint32_t) std::clamp (std::floor ((double) knob[ParamId::gate] * stepBeats() / beatsPerFrame), 1.0, 4.0e9);
         padOffPending = padHasVoice = true;
-        padKey = wantedKey;
+        padAddress = wantedAddress;
     }
 
     // Seed Back's memory: when a clock plays a pattern from a new seed, the seed before goes in, if its pattern played.
@@ -668,14 +673,16 @@ private:
         changed |= (1u << 0) | (1u << 1);
     }
 
-    // A key let go (or played again): out of the held list.
-    void release (int key)
+    void release (NoteAddress filter, bool retrigger = false)
     {
-        int n = 0;
+        int remaining = 0;
         for (int i = 0; i < held; ++i)
-            if (heldKeys[i] != key)
-                heldKeys[n] = heldKeys[i], heldAccent[n] = heldAccent[i], heldAt[n] = heldAt[i], ++n;
-        held = n;
+        {
+            const auto& address = heldNotes[i].address;
+            if (! address.matches (filter) || (retrigger && address.id != filter.id))
+                heldNotes[remaining++] = heldNotes[i];
+        }
+        held = remaining;
     }
 
     void updateTranspose()
@@ -707,17 +714,21 @@ private:
     uint32_t changed = 0; // values to tell the host: bit 0 the seed, bit 1 Seed Mode
     // Mode: Notes: the keys held, oldest first.
     static constexpr int maxHeld = 16;
-    int8_t heldKeys[maxHeld] {};
-    bool heldAccent[maxHeld] {};
+    struct HeldNote
+    {
+        NoteAddress address;
+        bool accent = false;
+        int64_t frame = 0;
+    } heldNotes[maxHeld];
     int held = 0;
-    int64_t heldAt[maxHeld] {};   // the frame each was played (struck, or glided to)
     bool shortOffPending = false; // the note sounding let go on that frame: it keeps the voice until shortOffIn ends
     uint32_t shortOffIn = 0;
-    int shortKey = -1;
+    NoteAddress shortAddress;
     // Step pads (TB-3PO): the one asked for on this frame (the loudest; it plays at the next sound), and the one that
     // has the voice until the next clock (its gate open until padOffIn runs out).
     bool padWanted = false, padHasVoice = false, padOffPending = false;
-    int wantedStep = 0, wantedShift = 0, wantedKey = -1, padKey = -1;
+    int wantedStep = 0, wantedShift = 0;
+    NoteAddress wantedAddress, padAddress;
     float wantedVelocity = 0.0f;
     uint32_t padOffIn = 0;
     // Seed Back: the seeds whose patterns played, oldest first.
