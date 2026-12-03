@@ -572,11 +572,9 @@ void PanelUI::paintSection(size_t index)
     const int hh = layout_.headerHeight;
     const bool active = int(index) == bank_;
     const Rect heading = layout_.heading(index);
-    drawKey(c_, heading, active ? Face::lit : Face::control);
-    if (section.layout == Section::lfoPads)
-        controlText(c_, heading, section.name, font::normal, active ? light : muted, hh < 22 ? .84f : .97f, 1);
-    else
+    if (section.layout != Section::lfoPads)
     {
+        drawKey(c_, heading, active ? Face::lit : Face::control);
         // A pair of fine conductors joins at the contact on the bank's shoulder.
         const int tip = heading.x + heading.w - 14, cy = heading.y + hh / 2;
         const int reach = std::min(heading.w / 3, 72);
@@ -607,8 +605,10 @@ void PanelUI::paintSlot(int slot, size_t bank)
     c_.fill(r, ground);
     const Rect group = layout_.groups[bank];
     const int leftGap = int(r.x > group.x), rightGap = int(r.x + r.w < group.x + group.w);
-    const Rect key{r.x + leftGap, r.y + 1, r.w - leftGap - rightGap, r.h - 2};
-    drawKey(c_, key, !enabled ? Face::dormant : hot ? Face::lit : Face::control);
+    const int topGap = int(!isLfoPlot(slot));
+    const Rect key{r.x + leftGap, r.y + topGap, r.w - leftGap - rightGap, r.h - topGap - 1};
+    const bool lit = hot || (isLfoPlot(slot) && int(bank) == bank_);
+    drawKey(c_, key, !enabled ? Face::dormant : lit ? Face::lit : Face::control);
     if (slot >= filterPlot)
     {
         paintPlot(slot, ink);
@@ -674,12 +674,17 @@ void PanelUI::paintSlot(int slot, size_t bank)
 void PanelUI::paintShapes(int param)
 {
     const int selected = int(readings_[param].value);
-    for (int shape = 0; shape < int(tbmpc::LfoShape::count); ++shape)
+    const bool pitch = param == int(id::pitchLfoShape);
+    constexpr int count = int(tbmpc::LfoShape::count);
+    for (int shape = 0; shape < count; ++shape)
     {
         const Rect r = layout_.shapeCell(param, shape);
-        c_.fill(r, 0xff1d182b);
         const bool on = shape == selected;
-        const uint32_t ink = on ? (param == int(id::pitchLfoShape) ? ice : lilac) : 0xff8d86a0;
+        const int leftGap = int(shape != 0 || !pitch);
+        const int rightGap = int(shape + 1 < count || pitch);
+        c_.fill(r, ground);
+        drawKey(c_, {r.x + leftGap, r.y, r.w - leftGap - rightGap, r.h - 1}, on ? Face::lit : Face::control);
+        const uint32_t ink = on ? light : (pitch ? steel : lilac);
         const int mid = r.y + r.h / 2, width = std::min(27, r.w - 8);
         const int left = r.x + (r.w - width) / 2;
         const float amplitude = std::min(6.f, r.h * .22f);
@@ -689,10 +694,14 @@ void PanelUI::paintShapes(int param)
             // Draw the final phase just inside the cycle so ramps retain their open end.
             const double phase = std::min(.999999, double(j) / width);
             const float y = mid - amplitude * tbmpc::ToneLfo::waveValue(phase, tbmpc::LfoShape(shape));
-            if (j) c_.line(left + j - 1, previous, left + j, y, on ? 1.65f : 1.1f, ink);
+            if (j)
+            {
+                c_.line(left + j - 1, previous + 1, left + j, y + 1, 2.f, on ? 0xff5d53a4 : 0xff3c3156);
+                c_.line(left + j - 1, previous, left + j, y, on ? 1.65f : 1.1f, ink);
+            }
             previous = y;
         }
-        if (on) c_.hline(left, r.y + r.h - 2, width + 1, ink);
+        if (on) c_.hline(r.x + (r.w - 12) / 2, r.y + r.h - 3, 12, pitch ? ice : lilac);
     }
 }
 
@@ -730,7 +739,14 @@ void PanelUI::paintPlot(int slot, uint32_t groupInk)
     const char* title = slot == envelopePlot ? "Env / Decay" : filter ? "Filter response" : pitch ? "Pitch LFO" : "Cutoff LFO";
     const bool lfo = isLfoPlot(slot);
     const int titleEnd = lfo ? layout_.axisLock(slot, 0).x : r.x + r.w - 2;
-    controlText(c_, {r.x + 5, r.y + 1, titleEnd - r.x - 6, plot.y - r.y - 1}, title, font::small, color);
+    const Rect titleBox{r.x + 5, r.y + 1, titleEnd - r.x - 6, plot.y - r.y - 1};
+    if (lfo)
+    {
+        const std::string label = std::string(title) + "   " + readings_[shapeFor(slot)].text;
+        const float zoom = std::min(1.f, float(titleBox.w) / textWidth(label, font::small));
+        controlText(c_, titleBox, label, font::small, color, zoom);
+    }
+    else controlText(c_, titleBox, title, font::small, color);
     if (slot == envelopePlot)
     {
         c_.fill(plot, 0xff151221);

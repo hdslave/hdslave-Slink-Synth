@@ -155,14 +155,8 @@ struct ConsoleLayout
             const int row = i / 3, span = height - margin - deskY + gap;
             const int gy = deskY + span * row / 2, gy1 = deskY + span * (row + 1) / 2 - gap;
             groups[i] = {gx, gy, gx1 - gx, gy1 - gy};
-            const int top = gy + headerHeight;
-            if (sections[i].layout == Section::lfoPads)
-            {
-                const Rect bar = heading(i);
-                const int stripWidth = (bar.w - 52) / 2;
-                slots[id::pitchLfoShape] = {bar.x + 1, bar.y, stripWidth, headerHeight};
-                slots[id::cutoffLfoShape] = {bar.x + bar.w - stripWidth - 1, bar.y, stripWidth, headerHeight};
-            }
+            // Each LFO plot has its own heading.
+            const int top = sections[i].layout == Section::lfoPads ? gy : gy + headerHeight;
             arrangeControls(sections[i], {gx, top, gx1 - gx, gy1 - top - 2});
         }
     }
@@ -196,14 +190,16 @@ struct ConsoleLayout
         }
         if (section.layout == Section::lfoPads)
         {
-            // Each LFO has its own pad with depth and rate directly underneath.
-            const int controlsH = std::max(22, body.h * 40 / 100);
+            const int shapeH = headerHeight;
+            const int controlsH = std::max(22, (body.h - shapeH) * 40 / 100);
             for (int i = 0; i < 2; ++i)
             {
                 const Rect unit = column(body, i, 2);
-                const int padH = unit.h - controlsH;
-                const Rect controls{unit.x, unit.y + padH, unit.w, controlsH};
-                slots[section.slots[3*i]] = {unit.x, unit.y, unit.w, padH};
+                const int plot = section.slots[3*i];
+                const int padH = unit.h - shapeH - controlsH;
+                slots[plot] = {unit.x, unit.y, unit.w, padH};
+                slots[shapeFor(plot)] = {unit.x, unit.y + padH, unit.w, shapeH};
+                const Rect controls{unit.x, unit.y + padH + shapeH, unit.w, controlsH};
                 slots[section.slots[3*i+1]] = column(controls, 0, 2);
                 slots[section.slots[3*i+2]] = column(controls, 1, 2);
             }
@@ -249,7 +245,19 @@ struct ConsoleLayout
             if (keyFields[i].contains(x, y)) return hit(i ? id::scale : id::root, keyFields[i]);
         }
         for (int i = 0; i < slotCount; ++i)
-            if (slots[i].contains(x, y)) return hit(i, slots[i]);
+        {
+            if (!slots[i].contains(x, y)) continue;
+            if (isLfoPlot(i))
+            {
+                for (int axis = 0; axis < 2; ++axis)
+                {
+                    const Rect lock = axisLock(i, axis);
+                    if (lock.contains(x, y)) return hit(lockTarget(i, axis), lock);
+                }
+                if (!plotArea(i).contains(x, y)) return -1;
+            }
+            return hit(i, slots[i]);
+        }
         return -1;
     }
     Rect lane(int i) const

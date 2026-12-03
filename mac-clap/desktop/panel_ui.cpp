@@ -503,13 +503,6 @@ void PanelUI::finishDrag()
 void PanelUI::setHover(float x, float y)
 {
     hover_ = layout_.crest.contains(x, y) ? crestHover : layout_.hitSlot(x, y, bank_);
-    if (isLfoPlot(hover_))
-        for (int axis = 0; axis < 2; ++axis)
-            if (layout_.axisLock(hover_, axis).contains(x, y))
-            {
-                hover_ = lockTarget(hover_, axis);
-                break;
-            }
     hoverStep_ = hoverLane_ = -1;
     if (!layout_.grid.contains(x, y)) return;
     const int step = layout_.stepAt(int(x), columns());

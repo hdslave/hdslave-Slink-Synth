@@ -426,10 +426,11 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         for (int row : {0,3})
         {
             const int headingY=layout.heading(row).y+layout.headerHeight/2;
-            const Rect outerControl=layout.slots[sections[row+2].slots[0]];
-            const int controlY=outerControl.y+outerControl.h/2;
+            const Rect leftControl=layout.slots[sections[row].slots[0]];
+            const Rect rightControl=layout.slots[sections[row+2].slots[sections[row+2].columns-1]];
             if (!check(aligned(left,headingY,left-1) && aligned(right,headingY,right+1) &&
-                       aligned(left,controlY,left-1) && aligned(right,controlY,right+1),
+                       aligned(left,leftControl.y+leftControl.h/2,left-1) &&
+                       aligned(right,rightControl.y+rightControl.h/2,right+1),
                        "the control banks and their headings share both outer edges")) return false;
         }
         for (int slot : {filterPlot, pitchPlot, cutoffPlot, performFilterPlot, envelopePlot})
@@ -437,6 +438,14 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
             const Rect pad=layout.plotArea(slot);
             if (!check(pad.w>=110 && pad.h>=12 && layout.hitSlot(pad.x,pad.y)==slot &&
                        layout.hitSlot(pad.x+pad.w-1,pad.y+pad.h-1)==slot,"full usable XY pad at each size")) return false;
+        }
+        for (int plot : {pitchPlot,cutoffPlot})
+        {
+            const Rect pad=layout.slots[plot], strip=layout.slots[shapeFor(plot)];
+            if (!check(strip.x==pad.x && strip.w==pad.w && strip.y==pad.y+pad.h &&
+                       strip.y+strip.h==layout.slots[axesFor(plot).y].y,
+                       "each LFO shape selector fits between its plot and depth control")) return false;
+            if (!check(layout.hitSlot(pad.x+6,pad.y+5)==-1,"the LFO title can focus the bank without editing its axes")) return false;
         }
         if (!check(layout.storm.x==layout.keyScale.x+layout.keyScale.w+4 &&
                    layout.storm.x+layout.storm.w==layout.footer.x+layout.footer.w &&
@@ -462,14 +471,28 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     }
     render();
     mouse(1,0,0);
+    for (int plot : {pitchPlot,cutoffPlot})
+    {
+        const int param=shapeFor(plot);
+        const char* name=tbmpc::paramTable[tbmpc::paramIndex(param)].name;
+        const Rect strip=desk.slots[param], other=desk.slots[shapeFor(plot==pitchPlot ? cutoffPlot : pitchPlot)];
+        const auto before=area(strip), otherBefore=area(other);
+        set(name,int(tbmpc::LfoShape::rampDown));
+        if (!check(area(strip)!=before && area(other)==otherBefore,
+                   "host automation updates only the selected LFO's shape buttons")) return false;
+        set(name,int(tbmpc::LfoShape::sine));
+        if (!check(area(strip)==before,"automating back to sine restores its original selection")) return false;
+    }
     if (!snapDir.empty())
     {
         if (!ui.preset_load(plug,1)) return false;
         process();
         set("Pitch LFO Amount",.31);
         set("Pitch LFO Speed",4./3.);
+        set("Pitch LFO Shape",int(tbmpc::LfoShape::square));
         set("Cutoff LFO Amt",.48);
         set("Cutoff LFO Speed",2.);
+        set("Cutoff LFO Shape",int(tbmpc::LfoShape::rampDown));
         press(desk.play);
         for (int i=0;i<110;++i) process();
         snap("console");
