@@ -18,12 +18,24 @@ std::mutex plateMutex;
 
 // Box-filter the JPEG or PNG down, then bilinear-sample it. One decode is kept for every
 // pose of a bank, so a looping film does not Huffman-decode again on the next pass.
-bool decodePlate(const uint8_t* packet, int packetBytes, int dw, int dh, std::vector<uint32_t>& pixels)
+bool decodePlate(const uint8_t* packet, int packetBytes, int dw, int dh, hdslave_desktop::Rect crop,
+                 std::vector<uint32_t>& pixels)
 {
     int w = 0, h = 0, components = 0;
-    auto* src = stbi_load_from_memory(packet, packetBytes, &w, &h, &components, 4);
-    if (!src) return false;
+    auto* image = stbi_load_from_memory(packet, packetBytes, &w, &h, &components, 4);
+    if (!image) return false;
     plateDecodes.fetch_add(1, std::memory_order_relaxed);
+    const hdslave_desktop::Rect whole{0, 0, w, h};
+    crop = crop.empty() ? whole : crop.intersect(whole);
+    if (crop.empty())
+    {
+        stbi_image_free(image);
+        return false;
+    }
+    int stride = w;
+    auto* src = image + 4 * (crop.y * stride + crop.x);
+    w = crop.w;
+    h = crop.h;
     while (w >= 2 * dw || h >= 2 * dh)
     {
         const int sx = w >= 2 * dw ? 2 : 1, sy = h >= 2 * dh ? 2 : 1;
@@ -31,14 +43,15 @@ bool decodePlate(const uint8_t* packet, int packetBytes, int dw, int dh, std::ve
         for (int y = 0; y < nh; ++y)
             for (int x = 0; x < nw; ++x)
             {
-                const int a = 4 * (y * sy * w + x * sx);
+                const int a = 4 * (y * sy * stride + x * sx);
                 const int b = a + (sx == 2 && x * sx + 1 < w ? 4 : 0);
-                const int down = sy == 2 && y * sy + 1 < h ? 4 * w : 0;
+                const int down = sy == 2 && y * sy + 1 < h ? 4 * stride : 0;
                 for (int c = 0; c < 3; ++c)
                     src[4 * (y * nw + x) + c] = uint8_t((src[a + c] + src[b + c] + src[a + down + c] + src[b + down + c] + 2) / 4);
             }
         w = nw;
         h = nh;
+        stride = nw;
     }
     struct Sample { int first, next, weight; };
     const auto position = [](int i, int from, int to) {
@@ -56,7 +69,7 @@ bool decodePlate(const uint8_t* packet, int packetBytes, int dw, int dh, std::ve
             const auto col = cols[x];
             const auto channel = [&](int k) {
                 const auto horizontal = [&](int r) {
-                    const auto* line = src + 4 * r * w + k;
+                    const auto* line = src + 4 * r * stride + k;
                     return line[4 * col.first] * (256 - col.weight) + line[4 * col.next] * col.weight;
                 };
                 return unsigned((horizontal(row.first) * (256 - row.weight) + horizontal(row.next) * row.weight + 32768) >> 16);
@@ -64,7 +77,7 @@ bool decodePlate(const uint8_t* packet, int packetBytes, int dw, int dh, std::ve
             pixels[size_t(y) * dw + x] = 0xff000000u | (channel(0) << 16) | (channel(1) << 8) | channel(2);
         }
     }
-    stbi_image_free(src);
+    stbi_image_free(image);
     return true;
 }
 
@@ -204,13 +217,22 @@ void clearPlateCaches()
 
 bool HeaderPlate::paint(Canvas& canvas, int index, Rect bounds)
 {
+    if (bounds.empty()) return false;
+    // The bank is authored at 4x. Its crop depends only on the frame family and output size.
+    const auto tile = [](Rect art, int tileX) {
+        return Rect{4 * (art.x - tileX), 4 * art.y, 4 * art.w, 4 * art.h};
+    };
+    Rect crop;
+    if (index < 600) crop = headerArt::cover(tile(headerArt::crest, 182), bounds.w, bounds.h);
+    else if (index < 633) crop = tile(headerArt::transport, 522);
+    else if (index == 637) crop = tile(headerArt::brand, 0);
     if (!prepare(desktopHeaderBank(), SLINK_HEADER_BYTES, 639, index,
-                 bounds.w * canvas.s, bounds.h * canvas.s)) return false;
+                 bounds.w * canvas.s, bounds.h * canvas.s, crop)) return false;
     draw(canvas, bounds);
     return true;
 }
 
-bool HeaderPlate::prepare(const uint8_t* bank, uint32_t bytes, int count, int index, int dw, int dh)
+bool HeaderPlate::prepare(const uint8_t* bank, uint32_t bytes, int count, int index, int dw, int dh, Rect crop)
 {
     if (!bank || dw <= 0 || dh <= 0 || index < 0 || index >= count) return false;
     if (index == index_ && dw == width_ && dh == height_ && pixels_) return true;
@@ -228,7 +250,7 @@ bool HeaderPlate::prepare(const uint8_t* bank, uint32_t bytes, int count, int in
         std::memcpy(range, bank + 4 * index, sizeof(range));
         if (range[0] < (count + 1) * sizeof(uint32_t) || range[1] <= range[0] || range[1] > bytes) return false;
         auto made = std::make_shared<std::vector<uint32_t>>();
-        if (!decodePlate(bank + range[0], int(range[1] - range[0]), dw, dh, *made)) return false;
+        if (!decodePlate(bank + range[0], int(range[1] - range[0]), dw, dh, crop, *made)) return false;
         const size_t madeBytes = made->size() * sizeof(uint32_t);
         std::lock_guard<std::mutex> lock(plateMutex);
         auto& cache = findOrCreateCache(bank, bytes, dw, dh, count);

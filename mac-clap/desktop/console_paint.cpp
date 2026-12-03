@@ -114,7 +114,7 @@ using slink::keys::Face;
 
 void drawKey(Canvas& c, Rect r, Face face, uint32_t well = ground)
 {
-    c.fill(r, well);
+    if (face != Face::window) c.fill(r, well);
     slink::keys::key(r.x * c.s, r.y * c.s, r.w * c.s, r.h * c.s, c.s, face,
         [&](int x, int y, int w, int h, uint32_t ink) { c.fillPhys(x, y, x+w, y+h, ink); });
 }
@@ -289,39 +289,35 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
     const Rect brand{0, 0, 182, 100}, camera{182, 0, 340, 100}, lcd{522, 0, 193, 100}, regen{715, 0, 65, 100};
     if (changed(brand))
     {
-        const Rect dst = layout_.headRect(brand);
+        const Rect dst = layout_.brand;
         if (brandPlate_.paint(c_,637,dst))
         {
             const unsigned seed=unsigned(readings_[id::seed].value)&65535u;
             char digits[5];
             std::snprintf(digits,sizeof(digits),"%04X",seed);
-            controlText(c_,layout_.headRect({12,70,60,24}),digits,font::large,light,layout_.mast.h*.010f);
+            controlText(c_,layout_.brandRect({12,70,60,24}),digits,font::large,light,layout_.brand.h/92.f);
             for (int i=0;i<20;++i)
-                c_.fill(layout_.headRect({72+i*98/20,59,((seed>>(i%16))&1)?4:1,26}),i%6?0xff919fbe:0xffced7ff);
+                c_.fill(layout_.brandRect({72+i*98/20,59,((seed>>(i%16))&1)?4:1,26}),i%6?0xff919fbe:0xffced7ff);
             damage=damage.unite(dst);
         }
-        else blit(brand,dst);
+        else blit(headerArt::brand,dst);
         c_.fill(layout_.logo, 0xff10101b);
-        c_.blitScaled(desktopWordmark(), 680, 108, layout_.headRect({10, 12, 164, 26}), 680, screenInk);
+        c_.blitScaled(desktopWordmark(), 680, 108, fit({0,0,680,108},layout_.logo), 680, screenInk);
     }
     if (changed(camera))
     {
-        const Rect bay=layout_.headRect(camera);
-        Rect dst=bay;
-        if (bay.w>bay.h*9/2)
-        {
-            if (full) c_.fill(bay,ground);
-            dst=fit(camera,bay);
-        }
-        if (!crestPlate_.paint(c_,cameraFrame,dst)) blit(camera,dst);
-        damage=damage.unite(bay);
+        const Rect opening = layout_.crest.inset(slink::keys::windowInset);
+        if (!crestPlate_.paint(c_,cameraFrame,opening))
+            blit(headerArt::cover(headerArt::crest,opening.w,opening.h),opening);
+        drawKey(c_,layout_.crest,Face::window);
+        damage=damage.unite(layout_.crest);
     }
     if (changed(lcd))
     {
-        const Rect dst=layout_.headRect(lcd);
+        const Rect dst=layout_.transport;
         if (lcdPlate_.paint(c_,601+focus(),dst))
         {
-            controlText(c_,layout_.headRect({597,77,23,13}),"/"+std::to_string(pattern_.steps),
+            controlText(c_,layout_.transportRect({597,77,23,13}),"/"+std::to_string(pattern_.steps),
                         font::small,muted,layout_.mast.h*.009f,2);
             const int first=focus()/16*16, count=std::min(16,int(pattern_.steps)-first);
             if (count>0)
@@ -334,16 +330,16 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
                     const int n=first+i, x=625+i*77/16;
                     const int y=38-(pattern_.pitch[n]-*limits.first)*19/span;
                     if (i && ((pattern_.slides>>(n-1))&1u))
-                        c_.fill(layout_.headRect({x-1,std::min(y,previous),1,std::abs(y-previous)+1}),0xff7689c0);
-                    c_.fill(layout_.headRect({x,y,3,2}),n==focus()?0xffcabaff:0xff7c8cc6);
+                        c_.fill(layout_.transportRect({x-1,std::min(y,previous),1,std::abs(y-previous)+1}),0xff7689c0);
+                    c_.fill(layout_.transportRect({x,y,3,2}),n==focus()?0xffcabaff:0xff7c8cc6);
                     previous=y;
                 }
             }
             damage=damage.unite(dst);
         }
-        else blit(lcd,dst);
+        else blit(headerArt::transport,dst);
         const auto play = layout_.play;
-        c_.fill(layout_.headRect({621,54,83,31}),glass);
+        c_.fill(layout_.transportRect({621,54,83,31}),glass);
         drawKey(c_,play,Face::lit,glass);
         const auto fill = [&](int x,int y,int w,int h,uint32_t ink) { c_.fill(x,y,w,h,ink); };
         const int iconWidth = play.w/5;
@@ -358,13 +354,18 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
     }
     if (changed(regen) || smileyPosition != lastSmileyPosition_)
     {
-        blit(regen,layout_.headRect(regen));
+        blit({717,0,61,58},layout_.face);
         smiley_.paint(c_,smileyPosition,layout_.face);
         lastSmileyPosition_ = smileyPosition;
-        const auto regenKey=layout_.headRect({720,63,53,26});
-        c_.fill(layout_.headRect({719,62,55,28}),ground);
+        drawKey(c_,layout_.facePanel,Face::window);
+        damage=damage.unite(layout_.facePanel);
+    }
+    if (full)
+    {
+        const auto regenKey=layout_.regenKey;
         drawKey(c_,regenKey,Face::control);
         controlText(c_,regenKey,"Regen",font::normal,light,std::min(1.4f,regenKey.h/24.f),1);
+        damage=damage.unite(regenKey);
     }
     c_.resetClip();
     return damage.intersect(layout_.mast);

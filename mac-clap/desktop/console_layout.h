@@ -1,6 +1,6 @@
 // Logical desktop geometry, shared by painting and pointer hit testing.
 #pragma once
-#include "panel_renderer.h"
+#include "header_plate.h"
 #include "../src/params.h"
 #include <array>
 
@@ -66,28 +66,43 @@ struct ConsoleLayout
     std::array<Rect, std::size(sections)> groups{};
     std::array<Rect, slotCount> slots{};
     std::array<Rect, 2> ribbon{}, keyFields{};
-    Rect toolbar, status, mast, logo, crest, face, counter, play;
+    Rect toolbar, status, mast, brand, logo, crest, transport, facePanel, face, counter, play, regenKey;
     Rect caption, score, grid, footer, keyScale, storm, legend;
     int headerHeight = 0, gutter = 0;
 
-    // The baked header includes blank pixels outside the seed plate and Regen key.
-    static constexpr int headerLeft = 6, headerRight = 773;
+    static constexpr int headerGap = 4;
 
-    // Keep the seed and transport panels at the hardware aspect ratio. The camera bay takes
-    // the extra width in a wide, shallow host window. Pointer targets use the very same map.
-    Rect headRect(Rect source) const
+    static Rect placeInPlate(Rect part, Rect art, Rect panel)
     {
-        constexpr int left = 182, right = 522;
-        const auto scale = [&](int v) { return (v * mast.h + 50) / 100; };
-        const auto x = [&](int v) {
-            if (v <= left) return scale(v) - scale(headerLeft);
-            if (v >= right) return mast.w - (scale(headerRight) - scale(v));
-            const int x0 = scale(left) - scale(headerLeft);
-            const int x1 = mast.w - (scale(headerRight) - scale(right));
-            return x0 + ((x1 - x0) * (v - left) + (right - left) / 2) / (right - left);
-        };
-        return {mast.x + x(source.x), mast.y + scale(source.y), x(source.x + source.w) - x(source.x),
-                scale(source.y + source.h) - scale(source.y)};
+        const auto x = [&](int v) { return panel.x + ((v - art.x) * panel.w + art.w / 2) / art.w; };
+        const auto y = [&](int v) { return panel.y + ((v - art.y) * panel.h + art.h / 2) / art.h; };
+        return {x(part.x), y(part.y), x(part.x + part.w) - x(part.x), y(part.y + part.h) - y(part.y)};
+    }
+    Rect brandRect(Rect part) const { return placeInPlate(part, headerArt::brand, brand); }
+    Rect transportRect(Rect part) const { return placeInPlate(part, headerArt::transport, transport); }
+
+    void arrangeHeader()
+    {
+        const int top = toolbar.y + toolbar.h + headerGap;
+        const int h = ribbon[0].y - headerGap - top;
+        const int keyH = std::clamp(h * 28 / 100, 24, 72);
+        const int faceSize = h - keyH - headerGap;
+        const int panelsW = mast.w - faceSize - 3 * headerGap;
+        // Share the row 2:3:2 until the outer plates reach their readable aspect ratio.
+        const int sideW = std::min(panelsW * 2 / 7, h * 5 / 2);
+        brand = {mast.x, top, sideW, h};
+        crest = {brand.x + sideW + headerGap, top, panelsW - 2 * sideW, h};
+        transport = {crest.x + crest.w + headerGap, top, sideW, h};
+        facePanel = {transport.x + sideW + headerGap, top, faceSize, faceSize};
+        regenKey = {facePanel.x, facePanel.y + faceSize + headerGap, faceSize, keyH};
+        slots[id::regen] = facePanel.unite(regenKey);
+        const int faceW = faceSize - 2 * headerGap, faceH = (faceW * 58 + 30) / 61;
+        face = {facePanel.x + headerGap, facePanel.y + (faceSize - faceH) / 2, faceW, faceH};
+        logo = brandRect({9, 11, 166, 29});
+        slots[id::seedBack] = brandRect({7, 50, 64, 46});
+        slots[id::seed] = brandRect({71, 50, 107, 46});
+        counter = transportRect({528, 20, 91, 70});
+        play = transportRect({622, 55, 81, 29});
     }
 
     void arrange(int width, int height)
@@ -113,23 +128,16 @@ struct ConsoleLayout
         tool(Item::Motion, 92);
 
         const int y = margin + toolHeight + 1;
-        constexpr int headerWidth = headerRight - headerLeft;
+        constexpr int headerWidth = 767;
         mast = {margin, y, usable, std::min((usable * 100 + headerWidth / 2) / headerWidth,
                                            std::clamp(height * 23 / 100, 118, 280))};
-        logo = headRect({9, 11, 166, 29});
-        crest = headRect({185, 5, 334, 92});
-        face = headRect({717, 0, 61, 58});
-        counter = headRect({528, 20, 91, 70});
-        play = headRect({622, 55, 81, 29});
-        slots[id::seedBack] = headRect({7, 50, 64, 46});
-        slots[id::seed] = headRect({71, 50, 107, 46});
-        slots[id::regen] = headRect({716, 0, 63, 96}).intersect(mast);
 
         const int captionH = std::clamp(height / 23, 24, 42);
         caption = {margin, y + mast.h, usable, captionH};
         const int readW = usable * 24 / 100;
         for (int i = 0; i < 2; ++i)
             ribbon[i] = {margin + i * readW, caption.y + 1, readW - 4, captionH - 3};
+        arrangeHeader();
         const int legendW = std::clamp(usable / 4, 225, 288);
         legend = {margin + usable - legendW, caption.y + 1, legendW, captionH - 3};
 
@@ -247,6 +255,7 @@ struct ConsoleLayout
         for (int i = 0; i < slotCount; ++i)
         {
             if (!slots[i].contains(x, y)) continue;
+            if (i == int(id::regen) && !facePanel.contains(x, y) && !regenKey.contains(x, y)) return -1;
             if (isLfoPlot(i))
             {
                 for (int axis = 0; axis < 2; ++axis)

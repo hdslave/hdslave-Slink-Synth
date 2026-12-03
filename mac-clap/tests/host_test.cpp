@@ -419,10 +419,24 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         const auto aligned=[&](int x,int y,int outside) {
             return resized[y*pw+x] != 0xff080812u && resized[y*pw+outside] == 0xff080812u;
         };
-        const auto regenKey=layout.headRect({720,63,53,26});
+        const auto regenKey=layout.regenKey;
         const int keyY=regenKey.y+regenKey.h/2;
         if (!check(aligned(left,keyY,left-1) && aligned(right,keyY,right+1),
                    "the seed plate and Regen key meet the toolbar margins")) return false;
+        const Rect header[]{layout.brand,layout.crest,layout.transport,layout.facePanel};
+        const int gap=ConsoleLayout::headerGap;
+        if (!check(layout.brand.w==layout.transport.w && regenKey.y==layout.facePanel.y+layout.facePanel.h+gap &&
+                   regenKey.y+regenKey.h==layout.brand.y+layout.brand.h &&
+                   layout.hitSlot(regenKey.x+regenKey.w/2,regenKey.y-1)==-1,
+                   "equal side panels and a separate face and Regen key")) return false;
+        for (int i=1;i<4;++i)
+        {
+            const int after=header[i-1].x+header[i-1].w;
+            if (!check(header[i].x==after+gap && header[i].y==header[0].y,"uniform header panel spacing")) return false;
+            for (int y=layout.brand.y;y<layout.brand.y+layout.brand.h;++y)
+                for (int x=after;x<header[i].x;++x)
+                    if (!check(resized[y*pw+x]==0xff080812u,"header artwork stays inside its panel")) return false;
+        }
         for (int row : {0,3})
         {
             const int headingY=layout.heading(row).y+layout.headerHeight/2;
@@ -498,6 +512,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         snap("console");
         snap("console-retina",1352,708,2);
         snap("compact",960,540,2);
+        snap("wide",2400,540,1);
         if (captureMotion)
         {
             // Capture five seconds of desktop playback from the 48 kHz host.
