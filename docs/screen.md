@@ -14,21 +14,29 @@ On all five Blacklight Transfer pages, the blue-chrome Slink title sits directly
 
 On all five pages in both themes, two narrow slices through the smiley’s lower drips move sideways on a four-step downbeat or a gated accent. The offset grows from one native pixel to two, returns to one, and settles after 144 ms. Closely spaced hits share the current pulse. Stop clears it immediately. The motion uses Melodee’s display clock and the published sequencer position.
 
-## Thorn Crown on freesp16
+<a id="thorn-crown-on-freesp16"></a>
+
+## Thorn Crown on hdslaveOS-SP16
 
 The [Null Port wordmarks](../tools/sp16_thorn/media/null-port-words.png) and [supplemental glyphs](../tools/sp16_thorn/media/null-port-glyphs.png) are the original lettering masters. The [native control sheet](../tools/sp16_thorn/media/null-port.png) contains the finished control states at the SP-16’s pixel size. After editing the sheet, run `python3 tools/sp16_thorn/pack_controls.py` with Pillow installed to rebuild the linked artwork.
 
-These six captures show the ARM plug-in playing the same 16-step pattern at its native 780 × 285 resolution. Tap an image to see the lettering at full size. [Watch all six pages during playback](slink-sp16.webp)
+These six captures show the Linux ARM64 preview build of Slink 0.9.20 playing the same 16-step pattern at its native 780 × 285 resolution. Tap an image to see the lettering at full size. [Watch all six pages during playback](slink-sp16.webp)
 
 | Pattern | Voice |
 | --- | --- |
 | [![Pattern with a pitch trace above chrome notes on black keys, gate pulses, accent diamonds and slide arrows](slink-sp16-thorn.webp)](slink-sp16-thorn.webp) | [![Voice with the cutoff and resonance cursor over the Twin Peak filter response](slink-sp16-voice.webp)](slink-sp16-voice.webp) |
 | **Perform** | **Slide** |
-| [![Perform with cutoff, resonance and a numbered pitch ribbon](slink-sp16-perform.webp)](slink-sp16-perform.webp) | [![Slide with TB-3PO and 303 buttons, pitch transitions and gate lengths](slink-sp16-glide.webp)](slink-sp16-glide.webp) |
+| [![Perform with two XY pads and a compact sequence](slink-sp16-perform.webp)](slink-sp16-perform.webp) | [![Slide with TB-3PO and 303 buttons, pitch transitions and gate lengths](slink-sp16-glide.webp)](slink-sp16-glide.webp) |
 | **LFO** | **Clock** |
-| [![LFO with separate pitch and cutoff modulation curves](slink-sp16-lfo.webp)](slink-sp16-lfo.webp) | [![Clock with a swing ruler, transport settings and the playing steps](slink-sp16-clock.webp)](slink-sp16-clock.webp) |
+| [![LFO with two modulation pads, five waveform indicators per pad and axis locks](slink-sp16-lfo.webp)](slink-sp16-lfo.webp) | [![Clock with a swing ruler, transport settings and the playing steps](slink-sp16-clock.webp)](slink-sp16-clock.webp) |
 
-The freesp16 edition opens on the **Thorn Crown** Pattern page. Its first frame shows the steps for the current seed, including saved per-step edits, even while transport is stopped. The score uses Razor Choir. Each pitch has a hooked chrome letter, with its octave at the lower right and its sharp directly above. Null Port Regular labels the Pattern lanes and step numbers, transport, Regen, page keys and scale. The counter and parameter values use Barlow SemiBold. The Pattern page plots pitch above the black note keys. Solid marks show gated notes and dashed marks show rests. Below the notes, a square pulse denotes an open gate, a diamond marks an accent and a curved arrow marks a slide. A curve connects a sliding step to the next pitch in view. Both halves of a long pattern share the same vertical scale. Drag a point or its note key to change pitch in semitones. A blue-violet outline follows the selected note, and the same finish marks the transport, active tab and selected step header. The step counter layers violet outlines behind its silver digits. The crest follows a twenty-second camera move. The footer frames an eight-second loop of the chrome whip panorama in a 168 × 31 pixel aperture. The scale, animation and six page keys share the same top and bottom edges. The upper-right smiley blends between 33 chrome poses on a 4.8-second cycle, independently of playback. The three animations are rendered at four times the panel resolution, downsampled offline, and played at up to 60 frames per second. Each tile repaints when its frame changes. All six SP-16 pages share the crest, animated smiley, whip strip, transport and bank tabs. The three pitch ribbons show chrome notes on black keys, with a separate numbered row for audition. Voice places four equal-width touch controls above the filter response. Filter selects the model, Peak Spread lights up for Twin Peak, and the X and Y readouts correspond to the cutoff and resonance axes of the pad. The lower axis shows frequency, the left scale shows gain in dB and the right scale shows resonance. LFO plots its curves on dark violet glass. Slide shows gate lengths and the selected slide’s pitch transitions. Clock shows the straight grid and shifted swing ticks above the pitch cells. [SP-16 controls](../README.md#freesp16-on-sp-16)
+**Pattern** opens with the generated score and any edits saved for its seed. Solid pitch marks indicate gates, dashed marks indicate rests, and connectors show slides. Tap a header or turn SELECT to choose a step. The four bottom encoders change pitch, gate, accent and slide. Press SELECT while stopped to audition in Sequence mode.
+
+**Perform** shows cutoff and resonance on the left XY pad, with the filter response behind the cursor. The right pad controls Env Mod and Decay. Its circle grows with the filter envelope. Below the pads, the sequence fits one row through 16 steps. A longer pattern adds a second row. Press SELECT to frame the current step, then turn to change its pitch.
+
+**LFO** offers five waveforms for each of the pitch and cutoff modulators. Touch the waveform itself to select it. Touch X or Y to lock an axis for finer movement on the other. **Voice** shows the selected filter’s response, **Slide** shows gate lengths and pitch transitions, and **Clock** shows each swing offset against the straight timing grid.
+
+On any page, **Edit** below **Regen** switches the encoders to Pattern Generation. Turn Density while stopped to preview the score, or during playback to apply the change on the next clock. Tap Edit again to resume the page’s assignments. [Complete controls and encoder assignments](../README.md#hdslaveos-sp16)
 
 ## Silver panel on MPC
 

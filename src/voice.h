@@ -166,9 +166,17 @@ public:
             auto& lfo = id == ParamId::pitchLfoSpeed ? pitchLfo : cutoffLfo;
             lfo.setRate (v, lfoClock.beatAt (frame));
 #ifdef TBMPC_SP16
-            sharedLfoPhase = pitchLfo.samePhase (cutoffLfo);
+            sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
 #endif
         }
+#ifdef TBMPC_SP16
+        else if (id == ParamId::pitchLfoShape || id == ParamId::cutoffLfoShape)
+        {
+            auto& lfo = id == ParamId::pitchLfoShape ? pitchLfo : cutoffLfo;
+            lfo.setShape(static_cast<LfoShape>(v));
+            sharedLfoWave = pitchLfo.sameWave(cutoffLfo);
+        }
+#endif
         else
         {
             dirty = true;
@@ -228,6 +236,7 @@ public:
         accentOn = open && accent;
     }
 
+    float filterEnvelope() const { return meg; }
     bool silent() const { return ! gateOpen && veg == 0.0f; }
 
     // A state was loaded: every smoothed knob is at its new value now (and a note's glide arrived), rather than
@@ -291,7 +300,7 @@ private:
         pitchLfo.sync();
         cutoffLfo.sync();
 #ifdef TBMPC_SP16
-        sharedLfoPhase = pitchLfo.samePhase (cutoffLfo);
+        sharedLfoWave = pitchLfo.sameWave (cutoffLfo);
 #endif
     }
 
@@ -537,7 +546,7 @@ private:
         if (cutoffMod)
         {
 #ifdef TBMPC_SP16
-            const float modulation = pitchMod && sharedLfoPhase ? pitchLfoSample : cutoffLfo.valueAt (beat);
+            const float modulation = pitchMod && sharedLfoWave ? pitchLfoSample : cutoffLfo.valueAt (beat);
 #else
             const float modulation = cutoffLfo.valueAt (beat);
 #endif
@@ -707,7 +716,7 @@ private:
     float knob[ParamId::count] {};
     float target[smoothed] {}, smooth[smoothed] {};
     LfoClock lfoClock;
-    SineLfo pitchLfo, cutoffLfo;
+    ToneLfo pitchLfo, cutoffLfo;
     float phase = 0.0f, dt = 0.0f;
     float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f, t4 = 0.0f;
     int filterKind = filter303;
@@ -727,7 +736,7 @@ private:
     uint64_t dirtyKnobs = ~uint64_t {0};
     float lastClipIntegral = 0.0f;
     bool clipIntegralValid = false;
-    bool sharedLfoPhase = true;
+    bool sharedLfoWave = true;
 #endif
 };
 } // namespace tbmpc

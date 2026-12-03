@@ -65,7 +65,9 @@ uint64_t render (const Scenario& s)
     {
         clap_param_info info {};
         params->get_info (plugin, i, &info);
-        ids[info.name] = info.id;
+        // Each SP-16 step has its own Gate, Accent and Slide. These scenarios drive the global controls.
+        if (std::strncmp(info.module, "Pattern/Step ", 13) != 0)
+            ids[info.name] = info.id;
     }
     if (! s.preset.empty())
     {
@@ -190,7 +192,8 @@ std::vector<std::pair<std::string, double>> randomValues (uint32_t seed, const s
     {
         clap_param_info info {};
         params->get_info (plugin, i, &info);
-        byName[info.name] = info;
+        if (std::strncmp(info.module, "Pattern/Step ", 13) != 0)
+            byName[info.name] = info;
     }
     for (const auto& name : order)
     {

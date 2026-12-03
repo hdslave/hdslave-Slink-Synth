@@ -31,6 +31,9 @@ enum : uint32_t
     gate, mutate, // 0.3.0
     drive, slideTime, accentDecay, filter, peakSpread, // 0.4.0
     pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed, // 0.5.5
+#ifdef TBMPC_SP16
+    pitchLfoShape, cutoffLfoShape,
+#endif
     count
 };
 }
@@ -315,6 +318,10 @@ inline constexpr Param paramTable[] = {
     CONT (pitchLfoSpeed, "Pitch LFO Speed", "Tone", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
     CONT (cutoffLfoAmount, "Cutoff LFO Amt", "Voice", 0.0f, 1.0f, 0.0f, percent),
     CONT (cutoffLfoSpeed, "Cutoff LFO Speed", "Voice", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
+#ifdef TBMPC_SP16
+    CHOICE (pitchLfoShape, "Pitch LFO Shape", "Tone", lfoShapeNames, 0.0f),
+    CHOICE (cutoffLfoShape, "Cutoff LFO Shape", "Voice", lfoShapeNames, 0.0f),
+#endif
 };
 #undef CONT
 #undef INT

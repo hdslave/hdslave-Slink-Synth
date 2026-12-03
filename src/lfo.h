@@ -66,7 +66,13 @@ private:
     double held = -1.0e300; // the beat it holds at until the song is past it (none: -1e300)
 };
 
-class SineLfo
+#ifdef TBMPC_SP16
+enum class LfoShape : uint8_t { sine, triangle, square, rampUp, rampDown, count };
+inline constexpr const char* lfoShapeNames[] = {"Sine", "Triangle", "Square", "Ramp Up", "Ramp Down"};
+static_assert(sizeof(lfoShapeNames) / sizeof(lfoShapeNames[0]) == unsigned(LfoShape::count));
+#endif
+
+class ToneLfo
 {
 public:
     void sync() { phase = beat = 0.0; }
@@ -85,34 +91,50 @@ public:
     }
 
 #ifdef TBMPC_SP16
-    bool samePhase (const SineLfo& other) const
+    void setShape (LfoShape next) { shape = next; }
+
+    bool sameWave(const ToneLfo& other) const
     {
-        // Equal knob rates are insufficient after only one oscillator has changed rate.
-        return std::memcmp (&phase, &other.phase, sizeof (phase)) == 0
-            && std::memcmp (&beat, &other.beat, sizeof (beat)) == 0
-            && std::memcmp (&cycles, &other.cycles, sizeof (cycles)) == 0;
+        return shape == other.shape && std::memcmp(&phase,&other.phase,sizeof(phase)) == 0
+            && std::memcmp(&beat,&other.beat,sizeof(beat)) == 0
+            && std::memcmp(&cycles,&other.cycles,sizeof(cycles)) == 0;
     }
+
+    static float waveValue (double phase, LfoShape wave)
+    {
+        if (wave == LfoShape::sine) return sineValue(phase);
+        const float cycle = float(phase - wholeCycle(phase));
+        switch (wave)
+        {
+            case LfoShape::triangle: return cycle < .25f ? 4 * cycle : cycle < .75f ? 2 - 4 * cycle : 4 * cycle - 4;
+            case LfoShape::square: return cycle < .5f ? 1.0f : -1.0f;
+            case LfoShape::rampUp: return 2 * cycle - 1;
+            case LfoShape::rampDown: return 1 - 2 * cycle;
+            default: return sineValue(phase);
+        }
+    }
+    float valueAt (double at) const { return waveValue(phaseAt(at), shape); }
+#else
+    float valueAt (double at) const { return sineValue(phaseAt(at)); }
 #endif
 
-    float valueAt (double at) const
+private:
+    static double wholeCycle(double value)
     {
-        const double p = phaseAt (at);
-        const double shifted = p + 0.5;
 #if defined(TBMPC_SP16) && defined(__arm__)
-        // In the signed conversion range, truncation plus a correction gives the same floor.
-        constexpr double integerLimit = 0x1p31;
-        double whole;
-        if (std::fabs (shifted) < integerLimit)
+        // ARMv7 can truncate a bounded phase inline. Preserve floor for negative and large positions.
+        if (std::fabs(value) < 0x1p31)
         {
-            const double truncated = static_cast<int32_t>(shifted);
-            whole = truncated - (truncated > shifted ? 1.0 : 0.0);
+            const double truncated = static_cast<int32_t>(value);
+            return truncated - (truncated > value ? 1.0 : 0.0);
         }
-        else
-            whole = std::floor(shifted);
-#else
-        const double whole = std::floor(shifted);
 #endif
-        const float cycle = (float) (p - whole);
+        return std::floor(value);
+    }
+
+    static float sineValue (double p)
+    {
+        const float cycle = (float) (p - wholeCycle(p + 0.5));
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
         const float x = 6.283185307179586f * std::copysign (std::fmin (half, 0.5f - half), cycle);
@@ -120,9 +142,11 @@ public:
         return x * (1.0f + x2 * (-1.0f / 6.0f + x2 * (1.0f / 120.0f + x2 * (-1.0f / 5040.0f + x2 / 362880.0f))));
     }
 
-private:
     double phaseAt (double at) const { return phase + (at - beat) * cycles; }
 
     double phase = 0.0, beat = 0.0, cycles = lfoDefaultRate;
+#ifdef TBMPC_SP16
+    LfoShape shape = LfoShape::sine;
+#endif
 };
 } // namespace tbmpc

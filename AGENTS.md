@@ -1,6 +1,6 @@
 # Notes for coding agents
 
-**hdslave Slink** is a 303-style bass synth played by a port of the TB-3PO random acid sequencer: a CLAP instrument for hdslaveOS on MPC Sample, freesp16 on SP-16, macOS and Windows. The MPC and SP-16 targets share the root engine. The desktop build lives in `mac-clap/`. The current desktop release (0.9.12, CLAP and VST3) is on branch `feat/slink-vst3`, tag `desktop-v0.9.12`: its `AGENTS.md` has the VST3 rules. `main`'s `mac-clap/` is an older desktop copy. Its CLAP id is `com.hdslave.tb-mpc-3-p-0`, and it builds to `build/Slink.clap`.
+**hdslave Slink** is a 303-style bass synth played by a port of the TB-3PO random acid sequencer: a CLAP instrument for hdslaveOS on MPC Sample, hdslaveOS-SP16 on SP-16, macOS and Windows. The MPC and SP-16 targets share the root engine. The desktop build lives in `mac-clap/`. The current desktop release (0.9.14, CLAP and VST3) is on branch `feat/slink-vst3`, tag `desktop-v0.9.14`: its `AGENTS.md` has the VST3 rules. `main`'s `mac-clap/` is an older desktop copy. Its CLAP id is `com.hdslave.tb-mpc-3-p-0`, and it builds to `build/Slink.clap`.
 
 ## Read the workspace guide first
 
@@ -16,7 +16,7 @@ Read `../AGENTS.md`, then `../Workflow/plugins.md` and `../Workflow/host-facts.m
 ## Build and test
 
 - `./build.sh` builds the plug-in in a Linux arm64 container (image `melodee-builder`, Colima VM `melodee`). It runs `make all test`: the host tests in `tests/host.cpp` and the sound's fingerprint. Pass make targets to run others (`./build.sh scales` regenerates `src/scales.h` with `tools/gen_scales.py`).
-- The freesp16 toolchain’s `make sp16-test` target exercises the ARMv7 SP-16 build under QEMU. See the README for the target and panel controls.
+- The freesp16 toolchain’s `make sp16-test` target exercises the ARMv7 SP-16 build under QEMU and compares its audio with the published ARM reference in `tests/fingerprint-sp16.txt`. See the README for the target and panel controls.
 - `./build.sh sanitize` runs the tests and the fingerprint's scenarios under AddressSanitizer and UBSan.
 - `tools/bench.sh` counts the instructions of a 128-frame block with callgrind. A block is about 4.8 M cycles on one of the MPC's Cortex-A55 cores.
 - Check the build's own exit code: `./build.sh | grep …` hides a failure.

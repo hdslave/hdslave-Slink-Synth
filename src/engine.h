@@ -179,6 +179,7 @@ public:
     void setStepEdits(const sp16::StepEdits& edits) { seq.setStepEdits(edits); }
 #endif
     const Tb3po& sequencer() const { return seq; }
+    float filterEnvelope() const { return voice.filterEnvelope(); }
     bool running() const { return playing && ! notesMode; }
 
     // A MIDI note. TB-3PO: a step pad plays its step (at the next sound, after this frame's other events, so a knob
@@ -227,8 +228,8 @@ public:
 
     // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), reset all controllers
     // (CC 121: bend and the wheel centred), All Sound Off (CC 120: panic in sequencer mode, below; in Notes
-    // mode CC 120 and All Notes Off (CC 123) release the held notes).
-    void midi (int status, int data1, int data2)
+    // mode CC 120 and All Notes Off (CC 123) release the notes on their channel).
+    void midi (int status, int data1, int data2, int channel)
     {
         if (status == 0xe0)
             voice.bendTo ((float) (((data2 << 7) | data1) - 8192) * (bendSemitones / 8192.0f));
@@ -236,12 +237,8 @@ public:
             voice.modWheelTo ((float) data2 / 127.0f);
         else if (status == 0xb0 && data1 == 121)
             voice.bendTo (0.0f), voice.modWheelTo (0.0f);
-        else if (status == 0xb0 && (data1 == 120 || data1 == 123) && notesMode && (held > 0 || shortOffPending))
-        {
-            held = 0;
-            shortOffPending = false;
-            voice.gate (false, false);
-        }
+        else if (status == 0xb0 && (data1 == 120 || data1 == 123) && notesMode)
+            choke (-1, channel);
         else if (status == 0xb0 && data1 == 120 && ! notesMode)
             panic(); // All Sound Off only: All Notes Off leaves a pad's one-shot step to its end, as its note off does
     }

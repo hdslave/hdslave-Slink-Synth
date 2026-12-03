@@ -18,14 +18,18 @@ mkdir -p "$stage/docs/licenses"
 
 cp "$2" "$stage/TB-MPC-3-P-0.clap"
 cp "$repo/README.md" "$stage/docs/"
+cp "$repo/LICENSE.txt" "$stage/docs/"
 cp "$repo/THIRD_PARTY.md" "$stage/docs/"
 cp "$repo"/licenses/*.txt "$stage/docs/licenses/"
 cp "$repo/LICENSE.txt" "$stage/docs/licenses/LICENSE-hdslave-plugin.txt"
 cp "$repo/third_party/clap/LICENSE" "$stage/docs/licenses/MIT-CLAP.txt"
 
 cat > "$stage/docs/INSTALL.txt" <<'EOF'
-Unzip this archive at the root of the USB stick you use to start the SP-16 app.
-The shared plug-in file is Plugins/TB-MPC-3-P-0.clap.
+Unzip the archive at the root of the USB stick you use with hdslaveOS-SP16.
+Keep the installed filename Plugins/TB-MPC-3-P-0.clap so existing projects can find it.
+Open Track Type > Plugin > Select Plugin > hdslave Slink > Open UI.
+The controls and encoder assignments are in the hdslaveOS-SP16 section of README.md.
+LICENSE.txt and THIRD_PARTY.md sit beside this file.
 EOF
 
 sh "$1/template/package.sh" --name "hdslave Slink" "$stage/TB-MPC-3-P-0.clap" "$stage/docs" "$3"

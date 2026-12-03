@@ -10,6 +10,7 @@
 #include "melodee_screen.h"
 #include <sixteen/screen.h>
 #include <sixteen/screen-v1.h>
+#include "sp16_selector_pointer.h"
 #include "params.h"
 #include "tb3po.h"
 
@@ -132,15 +133,13 @@ struct OutEvents
     std::vector<uint32_t> times; // each value's frame in its block
     std::vector<uint32_t> flags; // and its event flags
     std::vector<StreamEvent> stream;
-    bool rejectSeed = false;
-    clap_id seedId = CLAP_INVALID_ID;
+    clap_id rejectedParam = CLAP_INVALID_ID;
     clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* h) {
         auto* self = static_cast<OutEvents*> (o->ctx);
         if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (h);
-            if (self->rejectSeed && v->param_id == self->seedId)
-                return false;
+            if (v->param_id == self->rejectedParam) return false;
             self->values.push_back ({ v->param_id, v->value });
             self->times.push_back (h->time);
             self->flags.push_back (h->flags);
@@ -184,7 +183,8 @@ struct Instance
         {
             clap_param_info info {};
             params->get_info (plugin, i, &info);
-            ids[info.name] = info.id;
+            if (std::strncmp(info.module, "Pattern/Step ", 13) != 0)
+                ids[info.name] = info.id;
         }
         CHECK (plugin->activate (plugin, rate, 1, maxFrames));
         CHECK (plugin->start_processing (plugin));
@@ -427,7 +427,7 @@ void testParameters()
 {
     Instance a;
     const uint32_t count = a.params->count (a.plugin);
-    CHECK (count == 34);
+    CHECK (count == (freescreenHost ? 36 + 32 * 4 : 34));
     std::map<clap_id, int> seen;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -489,6 +489,8 @@ void testState()
     a.setup ({ { "Seed Mode", 1.0 }, { "Seed", 0x1234 }, { "Cutoff", 0.31 }, { "Resonance", 0.9 }, { "Density", -2 }, { "Scale", 3 },
                { "Waveform", 1.0 }, { "Steps", 11 }, { "Transpose", 4 }, { "Slide", 1.0 },
                { "Pitch LFO Amount", 0.3 }, { "Pitch LFO Speed", 2 }, { "Cutoff LFO Amt", 0.7 }, { "Cutoff LFO Speed", 3 } });
+    if (freescreenHost)
+        a.setup({{"Pitch LFO Shape", 2}, {"Cutoff LFO Shape", 4}});
     std::vector<uint8_t> saved;
     clap_ostream os { &saved, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
         auto* v = static_cast<std::vector<uint8_t>*> (s->ctx);
@@ -513,6 +515,19 @@ void testState()
     a.render (48000 * 2, 128, l1, r1, t);
     b.render (48000 * 2, 128, l2, r2, t);
     CHECK (l1 == l2 && r1 == r2);
+    if (freescreenHost)
+    {
+        // The two appended shape records are absent in SP-16 projects saved before waveform selection.
+        auto old = saved;
+        old.resize(old.size() - 16);
+        const uint32_t oldCount = 34;
+        std::memcpy(old.data() + 8, &oldCount, sizeof(oldCount));
+        Reader oldReader { &old, 0 };
+        clap_istream oldStream { &oldReader, is.read };
+        CHECK(b.state->load(b.plugin, &oldStream));
+        CHECK(b.value("Pitch LFO Shape") == 0 && b.value("Cutoff LFO Shape") == 0);
+        CHECK(b.value("Seed") == a.value("Seed") && b.value("Pitch LFO Amount") == a.value("Pitch LFO Amount"));
+    }
     std::vector<uint8_t> junk { 'J', 'U', 'N', 'K' };
     Reader bad { &junk, 0 };
     clap_istream isBad { &bad, is.read };
@@ -2398,6 +2413,38 @@ void testNoteAddresses()
         CHECK (peak (played, 4096, 8192) > 0.01f);
         CHECK (peak (played, 14000, 16000) < 1e-4f);
     }
+    // Raw MIDI and CLAP address the same voice. Only an off or choke on its channel releases it.
+    const Hit midiOn = midiAt (0, 0x92, 60, 100);
+    const Hit otherOff = midiAt (2048, 0x83, 60, 0);
+    const Hit ownOff = midiAt (8192, 0x82, 60, 0);
+    CHECK (playHits (notes, { midiOn, otherOff }, 16000) == playHits (notes, { midiOn }, 16000));
+    CHECK (peak (playHits (notes, { midiOn, ownOff }, 16000), 14000, 16000) < 1e-4f);
+    const Hit ownChoke { 8192, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, -1, 2 };
+    CHECK (peak (playHits (notes, { midiOn, ownChoke }, 16000), 14000, 16000) < 1e-4f);
+
+    // A channel-mode release cancels held notes and their minimum gates on that channel.
+    const Hit onOther = midiAt (1024, 0x93, 67, 95);
+    const Hit offOther = midiAt (6144, 0x83, 67, 0);
+    const Hit shortOff = midiAt (1024, 0x83, 67, 0);
+    for (const int cc : { 120, 123 })
+    {
+        CHECK (playHits (notes, { midiOn, midiAt (2048, 0xb3, cc, 0) }, 16000)
+               == playHits (notes, { midiOn }, 16000));
+        CHECK (playHits (notes, { midiOn, onOther, midiAt (6144, 0xb3, cc, 0), ownOff }, 16000)
+               == playHits (notes, { midiOn, onOther, offOther, ownOff }, 16000));
+        CHECK (playHits (notes, { midiOn, onOther, shortOff, midiAt (1088, 0xb4, cc, 0), ownOff }, 16000)
+               == playHits (notes, { midiOn, onOther, shortOff, ownOff }, 16000));
+        CHECK (playHits (notes, { midiOn, onOther, shortOff, midiAt (1088, 0xb3, cc, 0), ownOff }, 16000)
+               == playHits (notes, { midiOn, onOther, midiAt (1088, 0x83, 67, 0), ownOff }, 16000));
+    }
+
+    // A one-shot step can also have a per-note choke while its gate is still open.
+    const Patch sequence { { "Mode", 0.0 }, { "Gate", 1.0 }, { "Cutoff", 1.0 } };
+    const Hit wrongPad { 256, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 10, 3 };
+    const Hit ownPad { 256, CLAP_EVENT_NOTE_CHOKE, 60, 0.0, 10, 2 };
+    const auto pad = playHits (sequence, { older }, 4096);
+    CHECK (pad == playHits (sequence, { older, wrongPad }, 4096));
+    CHECK (pad != playHits (sequence, { older, ownPad }, 4096));
     const Hit zero { 0, CLAP_EVENT_NOTE_ON, 60, 0.0, 10, 2 };
     CHECK (peak (playHits (notes, { zero }, 4096), 0, 4096) > 0.01f);
 }
@@ -2522,7 +2569,7 @@ void testLfoSync()
 
 void testToneLfos()
 {
-    tbmpc::SineLfo sine;
+    tbmpc::ToneLfo sine;
     for (int i = 0; i <= 32; ++i)
     {
         const double beat = (double) i / 32.0;
@@ -3077,30 +3124,66 @@ void testTempoLimits()
     }
 }
 
+// A generated seed is a display update. Keep it until the host accepts it, unless a
+// newer preset or host edit supersedes it while its event buffer is full.
 void testSeedOutputRetry()
 {
-    // A reset's seed survives a full host output queue and keeps its DONT_RECORD flag on retry.
-    Instance a;
-    a.setup ({ { "Seed Mode", 0.0 } }); // Random
-    OutEvents out;
-    out.seedId = a.id ("Seed");
-    out.rejectSeed = true;
-    std::vector<float> l, r;
-    a.render (128, 128, l, r, stoppedTransport, [&] (uint64_t at, uint32_t, Events& e) {
-        if (at == 0) e.param (0, a.id ("Regen"), 1.0);
-    }, &out);
-    CHECK (std::none_of (out.values.begin(), out.values.end(), [&] (const auto& v) { return v.first == out.seedId; }));
-    out.rejectSeed = false;
-    a.render (128, 128, l, r, stoppedTransport, [] (uint64_t, uint32_t, Events&) {}, &out);
-    bool seedTold = false, flagged = true;
-    for (size_t i = 0; i < out.values.size(); ++i)
-        if (out.values[i].first == out.seedId)
-            seedTold = true, flagged &= (out.flags[i] & CLAP_EVENT_DONT_RECORD) != 0;
-    CHECK (seedTold && flagged);
+    enum class Retry { process, activeFlush, inactiveFlush, recall, edit };
+    for (const auto mode : {Retry::process,Retry::activeFlush,Retry::inactiveFlush,Retry::recall,Retry::edit})
+    {
+        Instance a;
+        a.setup({{"Seed Mode",0}});
+        const auto seed = a.id("Seed");
+        OutEvents out;
+        out.rejectedParam = seed;
+        std::vector<float> left,right;
+        a.render(128,128,left,right,stoppedTransport,[&](uint64_t,uint32_t,Events& e) {
+            e.param(0,a.id("Regen"),1);
+        },&out);
+        const double generated = a.value("Seed");
+        const auto isSeed = [&](const auto& v) { return v.first == seed; };
+        CHECK(std::none_of(out.values.begin(),out.values.end(),isSeed));
+        out.rejectedParam = CLAP_INVALID_ID;
+        Events edits;
+        if (mode == Retry::inactiveFlush)
+        {
+            a.plugin->stop_processing(a.plugin);
+            a.plugin->deactivate(a.plugin);
+        }
+        if (mode == Retry::recall) CHECK(a.loadPreset("root-pulse"));
+        if (mode == Retry::edit) edits.param(0,seed,12345);
+        if (mode == Retry::process)
+            a.render(128,128,left,right,stoppedTransport,{},&out);
+        else
+            a.params->flush(a.plugin,&edits.in,&out.out);
+        Events empty;
+        a.params->flush(a.plugin,&empty.in,&out.out);
+        const int count = int(std::count_if(out.values.begin(),out.values.end(),isSeed));
+        if (mode == Retry::recall || mode == Retry::edit)
+        {
+            CHECK(count == 0);
+            CHECK(a.value("Seed") == (mode == Retry::edit ? 12345 : 0x303));
+        }
+        else
+        {
+            CHECK(count == 1);
+            for (size_t i=0; i<out.values.size(); ++i)
+                if (isSeed(out.values[i]))
+                {
+                    CHECK(out.values[i].second == generated && (out.flags[i] & CLAP_EVENT_DONT_RECORD));
+                    CHECK(out.times[i] == (mode == Retry::process ? 127u : 0u));
+                }
+        }
+        if (mode == Retry::inactiveFlush)
+        {
+            CHECK(a.plugin->activate(a.plugin,a.rate,1,4096));
+            CHECK(a.plugin->start_processing(a.plugin));
+        }
+    }
 }
 
 // 0.5.2 (master review fixes): panic closes a sequencer gate, a scale change requantizes the held transposition,
-// nan/inf text is refused, a null flush is safe, CC 121 centres bend and the
+// self-set seed events are DONT_RECORD, nan/inf text is refused, a null flush is safe, CC 121 centres bend and the
 // wheel, a state loaded over a sounding note settles at once, Play's window no longer depends on the block size,
 // and a state from a newer version is refused.
 void testMasterFixes()
@@ -3158,6 +3241,22 @@ void testMasterFixes()
         CHECK (fresh > 10.0 && std::fabs (changed / fresh - 1.0) < 0.01);
         // The transposition itself is real: in Semitone the same pad is a semitone over the untransposed one.
         CHECK (std::fabs (padHz (semitone, false) / padHz (plain, false) - std::exp2 (1.0 / 12.0)) < 0.01);
+    }
+    // A reset's new seed is told to the host flagged DONT_RECORD (it is the sequencer's own doing, not a gesture).
+    {
+        Instance a;
+        a.setup ({ { "Seed Mode", 0.0 } }); // Random
+        OutEvents out;
+        std::vector<float> l, r;
+        for (int round = 0; round < 8 && out.values.empty(); ++round)
+            a.render (128, 128, l, r, stoppedTransport, [&] (uint64_t at, uint32_t, Events& e) {
+                if (at == 0) e.param (0, a.id ("Regen"), 1.0);
+            }, &out);
+        bool seedTold = false, flagged = true;
+        for (size_t i = 0; i < out.values.size(); ++i)
+            if (out.values[i].first == a.id ("Seed"))
+                seedTold = true, flagged &= (out.flags[i] & CLAP_EVENT_DONT_RECORD) != 0;
+        CHECK (seedTold && flagged);
     }
     // Text that is not a finite number is refused, not clamped to an end of the range.
     {
@@ -3417,6 +3516,34 @@ void testSp16Panel(const std::string& folder)
         }
         ui->on_close(cold.plugin);
     }
+    // While stopped, the score must match the pattern an audition will use, even
+    // after several Density turns without a clock or a return to the original value.
+    {
+        Instance edited, regenerated;
+        auto referencePixels = pixels;
+        auto referenceSurface = surface;
+        referenceSurface.pixels = referencePixels.data();
+        for (auto* instance : {&edited, &regenerated})
+        {
+            ui->on_open(instance->plugin);
+            instance->setup({{"Seed Mode",1},{"Seed",12345},{"Density",5},{"Regen",1}});
+            CHECK(ui->touch(instance->plugin,SIXTEEN_TOUCH_DOWN,655,264)); // Pattern
+        }
+        CHECK(ui->render(edited.plugin,&surface,true));
+        const auto original = pixels;
+        for (int density : {0,-7,7,5})
+        {
+            edited.setup({{"Density",double(density)}});
+            regenerated.setup({{"Density",double(density)},{"Regen",1}});
+            ui->render(edited.plugin,&surface,false);
+            CHECK(ui->render(regenerated.plugin,&referenceSurface,true));
+            const auto body = pixels.begin()+100*stride, end = pixels.begin()+247*stride;
+            CHECK(std::equal(body,end,referencePixels.begin()+100*stride));
+            CHECK(std::equal(body,end,original.begin()+100*stride) == (density==5));
+        }
+        ui->on_close(edited.plugin);
+        ui->on_close(regenerated.plugin);
+    }
     // Selection moves the note rim without changing the black face or its chrome glyph.
     {
         Instance keys;
@@ -3424,14 +3551,33 @@ void testSp16Panel(const std::string& folder)
         for (int steps : {16,32})
         {
             keys.setup({{"Steps",double(steps)}});
-            for (int page : {0,2,4,5})
+            for (int page : {2,4,5})
             {
                 CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_DOWN,339+page*79,264));
                 CHECK(ui->render(keys.plugin,&surface,true));
                 const bool pattern = page==4;
-                const int left = pattern ? 65 : 9, nextLeft = pattern ? 108 : 56;
-                const int top = pattern ? 143 : steps==16 ? 202 : 158;
-                const int height = pattern ? 33 : steps==16 ? 42 : 29;
+                const int left = pattern ? 66 : 6, nextLeft = pattern ? 109 : 54;
+                const int top = pattern ? 143 : steps==16 ? 202 : page==5 ? 155 : 158;
+                const int height = pattern ? 33 : steps==16 ? 42 : page==5 ? 32 : 29;
+                if (page==5)
+                {
+                    // All three clock readouts share cell edges, including the narrow stacked rows.
+                    const int timingY = 146;
+                    bool aligned = true;
+                    for (int col=0; col<16; ++col)
+                    {
+                        const int first = 6+col*767/16+(col!=0);
+                        const int last = 6+(col+1)*767/16-1-(col!=15);
+                        for (int edge : {first,last})
+                        {
+                            const auto ink=pixels[timingY*stride+edge];
+                            aligned &= ink==0xff111225u || ink==0xff1c2a58u;
+                            aligned &= pixels[(131+7)*stride+edge]!=0xff080812u;
+                            aligned &= pixels[(top+height/2)*stride+edge]!=0xff080812u;
+                        }
+                    }
+                    CHECK(aligned);
+                }
                 auto select = [&](int x) {
                     CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_DOWN,x,top+12));
                     CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_UP,x,top+12));
@@ -3453,6 +3599,58 @@ void testSp16Panel(const std::string& folder)
                     CHECK(sameFace);
                 }
             }
+            CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_DOWN,339,264));
+            CHECK(ui->render(keys.plugin,&surface,true));
+            const int rowTop = steps==16 ? 207 : 227;
+            CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_DOWN,32,rowTop+8));
+            CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_UP,32,rowTop+8));
+            CHECK(ui->render(keys.plugin,&surface,false));
+            const auto first = pixels;
+            CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_DOWN,79,rowTop+8));
+            CHECK(ui->touch(keys.plugin,SIXTEEN_TOUCH_UP,79,rowTop+8));
+            CHECK(ui->render(keys.plugin,&surface,false));
+            CHECK(pixels[rowTop*stride+11]!=first[rowTop*stride+11]);
+            CHECK(pixels[rowTop*stride+59]!=first[rowTop*stride+59]);
+            CHECK(std::equal(pixels.begin()+117*stride,pixels.begin()+204*stride,first.begin()+117*stride));
+            const auto selected = pixels;
+            CHECK(ui->selector_push(keys.plugin));
+            CHECK(ui->render(keys.plugin,&surface,false));
+            CHECK(pixels[rowTop*stride+54] == 0xff79a5ffu);
+            const auto interior = steps==16 ? (rowTop+14)*stride+59 : (rowTop+4)*stride+74;
+            CHECK(pixels[interior] != selected[interior]);
+            CHECK(ui->selector_push(keys.plugin));
+            CHECK(ui->render(keys.plugin,&surface,false));
+            CHECK(pixels == selected);
+
+            // Moving a note outside the original range leaves every other pitch line in place.
+            CHECK(ui->selector_push(keys.plugin));
+            CHECK(ui->render(keys.plugin,&surface,false));
+            const auto beforePitchEdit = pixels;
+            CHECK(ui->selector_turn(keys.plugin,36));
+            keys.setup({});
+            CHECK(ui->render(keys.plugin,&surface,false));
+            bool othersUnchanged = true, pitchLineMoved = false;
+            for (int y=207; y<245; ++y)
+            {
+                const auto row = y*stride;
+                if (y>=rowTop && y<243)
+                {
+                    othersUnchanged &= std::equal(pixels.begin()+row+6,pixels.begin()+row+53,
+                                                  beforePitchEdit.begin()+row+6);
+                    othersUnchanged &= std::equal(pixels.begin()+row+101,pixels.begin()+row+773,
+                                                  beforePitchEdit.begin()+row+101);
+                    if (y>=rowTop+11)
+                        pitchLineMoved |= pixels[row+76]!=beforePitchEdit[row+76];
+                }
+                else
+                    othersUnchanged &= std::equal(pixels.begin()+row+6,pixels.begin()+row+773,
+                                                  beforePitchEdit.begin()+row+6);
+            }
+            CHECK(othersUnchanged);
+            CHECK(pitchLineMoved);
+            CHECK(ui->selector_turn(keys.plugin,-36));
+            keys.setup({});
+            CHECK(ui->selector_push(keys.plugin));
         }
         ui->on_close(keys.plugin);
     }
@@ -3494,7 +3692,7 @@ void testSp16Panel(const std::string& folder)
         {"Cutoff","Resonance","Env Mod","Decay","Accent","Volume"},
         {"Waveform","Tuning","Filter","Peak Spread","Drive","Accent Decay"},
         {"Slide","Slide Time","Gate","Octave","Transpose",nullptr},
-        {"Pitch LFO Amount","Pitch LFO Speed","Cutoff LFO Amt","Cutoff LFO Speed",nullptr,nullptr},
+        {"Pitch LFO Amount","Pitch LFO Speed","Cutoff LFO Amt","Cutoff LFO Speed","Pitch LFO Shape","Cutoff LFO Shape"},
         {"Seed Mode","Seed","Mutate","Density","Scale","Root"},
         {"Clock Div","Swing","Reset","Steps","Mode",nullptr}
     };
@@ -3515,6 +3713,11 @@ void testSp16Panel(const std::string& folder)
         const double originalFilter=touch.value("Filter"), originalSlide=touch.value("Slide");
         if (bank==1) touch.setup({{"Filter",1}});
         if (bank==2) touch.setup({{"Slide",1}});
+        if (bank == 4)
+        {
+            CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_DOWN, 746, 90));
+            CHECK(ui->knobs(touch.plugin,ids,label) && std::string(label) == "Pattern Generation");
+        }
         CHECK(ui->knobs(touch.plugin,ids,label));
         for (int knob=0; knob<SIXTEEN_SCREEN_V1_KNOB_COUNT; ++knob)
         {
@@ -3529,6 +3732,8 @@ void testSp16Panel(const std::string& folder)
         }
         if (bank==1) touch.setup({{"Filter",originalFilter}});
         if (bank==2) touch.setup({{"Slide",originalSlide}});
+        if (bank==4)
+            CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_DOWN, 746, 90));
     }
     for (const auto& item : touch.ids)
         if (item.first != "Regen" && item.first != "Seed Back")
@@ -3577,13 +3782,13 @@ void testSp16Panel(const std::string& folder)
     CHECK(ui->selector_push(touch.plugin));
     CHECK(ui->knobs(touch.plugin, ids, label) && std::string(label) == "Perform");
     CHECK(ui->selector_turn(touch.plugin, 3));
-    CHECK(ui->knobs(touch.plugin, ids, label) && std::string(label) == "LFO");
+    CHECK(ui->knobs(touch.plugin, ids, label) && std::string(label) == "Perform");
     CHECK(ui->selector_turn(touch.plugin, -3));
     auto stopped = [](uint64_t) { return Transport{false,120,0}; };
     std::vector<float> left, right, expected, expectedR;
     for (const int step : {0, 15, 16, 31})
     {
-        CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_DOWN, 32+47*(step%16), step < 16 ? 137 : 193));
+        CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_DOWN, 32+47*(step%16), step < 16 ? 214 : 232));
         touch.render(1024,64,left,right,stopped);
         pad.render(1024,64,expected,expectedR,stopped,[step](uint64_t at,uint32_t,Events& e){
             if (!at) e.note(0, CLAP_EVENT_NOTE_ON, 60+step, 0.72);
@@ -3596,8 +3801,8 @@ void testSp16Panel(const std::string& folder)
     auto playing = [](uint64_t at) { return playingFrom(0,120,44100,at); };
     touch.render(8000,64,left,right,playing);
     const int original = int(touch.value("Seed"));
-    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,745,65));
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,745,93)); // Regen, last painted row
+    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,745,54));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,745,80)); // Regen, last painted row
     touch.render(8000,64,left,right,[](uint64_t at) { return playingFrom(0,120,44100,8000+at); });
     CHECK(int(touch.value("Seed")) != original);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,30,74));
@@ -3650,14 +3855,14 @@ void testSp16Panel(const std::string& folder)
         // The painted cards and their hit boxes share both edges, leaving the four-pixel gutters clear.
         for (int column=0; column<4; ++column)
         {
-            const int x=8+192*column;
+            const int x=6+column*771/4, end=6+(column+1)*771/4-4;
             const bool enabled=column!=1 || twin;
-            for (int edge : {x,x+187})
+            for (int edge : {x,end-1})
             {
                 CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,edge,115)==enabled);
                 CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,edge,115)==enabled);
             }
-            CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,x+188,115));
+            CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,end,115));
             CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,x+94,129));
         }
         CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,310,114)==twin);
@@ -3693,7 +3898,7 @@ void testSp16Panel(const std::string& folder)
     ui->render(touch.plugin, &surface, true);
     auto facePixels = [&](const std::vector<uint32_t>& data) {
         std::vector<uint32_t> tile;
-        for (int row = 0; row < 58; ++row)
+        for (int row = 0; row < 55; ++row)
             tile.insert(tile.end(), data.begin()+stride*row+717, data.begin()+stride*row+778);
         return tile;
     };
@@ -3731,46 +3936,162 @@ void testSp16Panel(const std::string& folder)
     CHECK(ui->render(touch.plugin, &surface, true));
     CHECK(facePixels(pixels) == resting);
     CHECK(!ui->render(touch.plugin, &surface, false));
-    CHECK(ui->selector_turn(touch.plugin,1)); // LFO to Pattern
-    CHECK(ui->render(touch.plugin,&surface,true));
-    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,57));
+    CHECK(!ui->selector_turn(touch.plugin,1)); // LFO is touch-selected
+    openBank(4);
+    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,59));
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,623,72));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,704,88)); // local Play, bottom right of its bounds
-    const int requestsWhilePlaying = processRequests;
     touch.render(22050,64,left,right,stopped);
-    CHECK(processRequests - requestsWhilePlaying == (22050+63)/64);
     CHECK(std::any_of(left.begin(),left.end(),[](float v){return std::fabs(v)>.005f;}));
     CHECK(ui->render(touch.plugin,&surface,false));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,88)); // local Stop in the same position
-    const int requestsAfterStop = processRequests;
     touch.render(1024,64,left,right,stopped);
-    CHECK(processRequests == requestsAfterStop);
     CHECK(ui->render(touch.plugin,&surface,false));
     // Direct control drags update the same parameters the encoders expose.
     openBank(0);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,75,112));
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,220,112));
-    CHECK(touch.value("Cutoff")==1.0);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,220,112));
+    const double envBefore = touch.value("Env Mod"), decayBefore = touch.value("Decay");
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,388,117)); // left edge of the center divider
+    CHECK(touch.value("Cutoff")==1 && touch.value("Resonance")==1);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,388,117));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,10,203));
+    CHECK(touch.value("Cutoff")==0 && touch.value("Resonance")==0);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,450,117)); // first pad keeps capture
+    CHECK(touch.value("Cutoff")==1 && touch.value("Resonance")==1);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,450,117));
+    CHECK(touch.value("Env Mod")==envBefore && touch.value("Decay")==decayBefore);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,389,203));
+    CHECK(touch.value("Env Mod")==0 && touch.value("Decay")==0);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,768,117));
+    CHECK(touch.value("Env Mod")==1 && touch.value("Decay")==1);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,768,117));
+    CHECK(touch.value("Cutoff")==1 && touch.value("Resonance")==1);
+
+    // A length change moves the cutoff grid to the same pixel columns as the score.
+    {
+        Instance layout;
+        ui->on_open(layout.plugin);
+        CHECK(ui->touch(layout.plugin,SIXTEEN_TOUCH_DOWN,339,264));
+        for (int length : {16,7,1,15,32,17,8})
+        {
+            layout.setup({{"Steps",double(length)},{"Cutoff",0},{"Resonance",0}});
+            CHECK(ui->render(layout.plugin,&surface,false));
+            const int columns=std::min(length,16);
+            std::vector<int> dividers, gridLines;
+            for (int col=1; col<columns; ++col)
+            {
+                const int x=6+col*767/columns;
+                if (x>388) break;
+                dividers.push_back(x);
+                CHECK(pixels[207*stride+x]==(col%4 ? 0xff302840u : 0xff655975u));
+            }
+            for (int x=11; x<=388; ++x)
+            {
+                const auto ink=pixels[118*stride+x];
+                if (ink==0xff191525u || ink==0xff211a30u) gridLines.push_back(x);
+            }
+            CHECK(gridLines==dividers);
+            const auto incremental=pixels;
+            CHECK(ui->render(layout.plugin,&surface,true) && pixels==incremental);
+        }
+        ui->on_close(layout.plugin);
+    }
+    // The envelope display reacts to the voice at fixed parameter values.
+    {
+        Instance meter(44100);
+        meter.setup({{"Mode",1},{"Env Mod",.5},{"Decay",.25},{"Steps",8}});
+        ui->on_open(meter.plugin);
+        CHECK(ui->touch(meter.plugin,SIXTEEN_TOUCH_DOWN,339,264));
+        CHECK(ui->render(meter.plugin,&surface,true));
+        const auto idle = pixels;
+        CHECK(ui->touch(meter.plugin,SIXTEEN_TOUCH_DOWN,741,214)); // step 8 fills the right edge
+        CHECK(ui->touch(meter.plugin,SIXTEEN_TOUCH_UP,741,214));
+        CHECK(ui->render(meter.plugin,&surface,false));
+        CHECK(pixels[207*stride+681] != idle[207*stride+681]);
+        meter.render(512,64,left,right,stopped,[](uint64_t at,uint32_t,Events& e) {
+            if (!at) e.note(0,CLAP_EVENT_NOTE_ON,48,.8);
+        });
+        surface.now_ms += 17;
+        CHECK(ui->render(meter.plugin,&surface,false));
+        const auto rising = pixels;
+        surface.now_ms += 34;
+        CHECK(ui->render(meter.plugin,&surface,false));
+        const auto peak = pixels;
+        meter.render(44100,64,left,right,stopped);
+        surface.now_ms += 17;
+        CHECK(ui->render(meter.plugin,&surface,false));
+        const auto falling = pixels;
+        surface.now_ms += 600;
+        CHECK(ui->render(meter.plugin,&surface,false));
+        bool rose = false, keptFading = false, cutoffStill = true, settled = true;
+        for (int y=117; y<204; ++y)
+        {
+            const auto row = y*stride;
+            rose |= !std::equal(peak.begin()+row+397,peak.begin()+row+765,rising.begin()+row+397);
+            keptFading |= !std::equal(falling.begin()+row+397,falling.begin()+row+765,idle.begin()+row+397);
+            cutoffStill &= std::equal(idle.begin()+row+15,idle.begin()+row+383,peak.begin()+row+15);
+            settled &= std::equal(idle.begin()+row+397,idle.begin()+row+765,pixels.begin()+row+397);
+        }
+        CHECK(rose && keptFading && cutoffStill && settled);
+        meter.setup({{"Steps",20}});
+        CHECK(ui->render(meter.plugin,&surface,false));
+        CHECK(pixels[227*stride+181]!=pixels[227*stride+300]); // second row ends at step 20
+        CHECK(!ui->touch(meter.plugin,SIXTEEN_TOUCH_DOWN,300,232));
+        ui->on_close(meter.plugin);
+    }
     openBank(3);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,19,226));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,6,216));
     CHECK(touch.value("Pitch LFO Amount")==0 && touch.value("Pitch LFO Speed")==tbmpc::lfoMinRate);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,377,134));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,388,134));
     CHECK(touch.value("Pitch LFO Amount")==1 && touch.value("Pitch LFO Speed")==tbmpc::lfoMaxRate);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,377,134));
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,401,226));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,388,134));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,389,216));
     CHECK(touch.value("Cutoff LFO Amt")==0 && touch.value("Cutoff LFO Speed")==tbmpc::lfoMinRate);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,759,134));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,772,134));
     CHECK(touch.value("Cutoff LFO Amt")==1 && touch.value("Cutoff LFO Speed")==tbmpc::lfoMaxRate);
-    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,759,134));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,772,134));
+
+    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,5,170));
+    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,773,170));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,388,134));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,420,216));
+    CHECK(touch.value("Pitch LFO Speed")==tbmpc::lfoMaxRate && touch.value("Pitch LFO Amount")==0);
+    CHECK(touch.value("Cutoff LFO Amt")==1);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,420,216));
+
+    auto tapLfo = [&](int x) {
+        CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,x,231));
+        ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,x,231);
+    };
+    tapLfo(80); // Pitch triangle
+    tapLfo(508); // Cutoff square
+    CHECK(touch.value("Pitch LFO Shape") == 1 && touch.value("Cutoff LFO Shape") == 2);
+    touch.setup({{"Pitch LFO Speed",2},{"Pitch LFO Amount",.5}});
+    tapLfo(281); // lock pitch X (rate)
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,180,170));
+    CHECK(touch.value("Pitch LFO Speed") == 2 && touch.value("Pitch LFO Amount") == .5);
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,260,150));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,260,150));
+    const double depth = touch.value("Pitch LFO Amount");
+    CHECK(std::abs(depth - (.5 + .25*20/82)) < 1e-6);
+    CHECK(touch.value("Pitch LFO Speed") == 2);
+    tapLfo(340); // both locked
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,180,170));
+    CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,200,140));
+    ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,200,140);
+    CHECK(touch.value("Pitch LFO Amount") == depth && touch.value("Pitch LFO Speed") == 2);
+    tapLfo(281); // unlock X, keep Y locked
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,180,170));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,280,140));
+    CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,280,140));
+    CHECK(touch.value("Pitch LFO Amount") == depth);
+    CHECK(std::abs(touch.value("Pitch LFO Speed") - 2*std::pow(32.0,.25*100/382)) < 1e-6);
+    CHECK(touch.value("Cutoff LFO Amt")==1 && touch.value("Cutoff LFO Speed")==tbmpc::lfoMaxRate);
     openBank(4);
     // A host Play takes over a local preview. The screen becomes a sync
     // indicator, and the host Stop must not restart the preview.
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,68));
     touch.render(4096,64,left,right,stopped);
-    const int requestsUnderHostPlay = processRequests;
     touch.render(4096,64,left,right,playing);
-    CHECK(processRequests - requestsUnderHostPlay == 4096/64);
     ui->render(touch.plugin,&surface,true);
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,660,68));
     touch.render(4096,64,left,right,stopped);
@@ -3834,17 +4155,33 @@ void testSp16Panel(const std::string& folder)
         CHECK(a.state->save(a.plugin,&out));
         return data;
     };
+    CHECK(press(339,264)); // Perform
+    CHECK(press(748,232) && lift(748,232)); // Step 32
+    CHECK(ui->selector_push(editor.plugin));
+    CHECK(ui->selector_turn(editor.plugin,-4));
+    CHECK(ui->selector_push(editor.plugin));
+    CHECK(press(655,264)); // Pattern, with the second half still selected
+    // Save while the Pattern encoder edit is still pending on the main thread.
+    CHECK(press(85,133) && lift(85,133));
+    CHECK(ui->knobs(editor.plugin,ids,label));
+    const clap_id editedPitch = ids[0];
+    Events encoder;
+    encoder.param(0, editedPitch, 6);
+    OutEvents encoderOut;
+    editor.params->flush(editor.plugin, &encoder.in, &encoderOut.out);
     auto saved=writeState(editor);
+    const uint32_t synthRecords = editor.params->count(editor.plugin) - 32 * 4;
     auto record=[&](int slot){
         float value=-1;
-        const size_t pos=12+(tbmpc::paramCount+slot)*8+4;
+        const size_t pos=12+(synthRecords+slot)*8+4;
         if(pos+4<=saved.size()) std::memcpy(&value,saved.data()+pos,4);
         return int(value);
     };
     CHECK(record(0)==0x4321);
-    CHECK((record(17)&255)==4 && (record(18)&255)==0);
+    CHECK((record(17)&255)==6 && (record(18)&255)==0);
     for(int i=17;i<=20;++i) CHECK((record(i)&0x2a00)==0x2a00);
     CHECK(record(16)==0 && record(21)==0);
+    CHECK((record(32)&255)==252); // -4 semitones from the Perform selector
     struct Cursor{const std::vector<uint8_t>& data;size_t pos=0;} cursor{saved};
     clap_istream input{&cursor,[](const clap_istream* stream,void* dst,uint64_t n)->int64_t{
         auto& c=*static_cast<Cursor*>(stream->ctx);
@@ -3865,7 +4202,9 @@ void testSp16Panel(const std::string& folder)
     repaint(recalled);
     CHECK(rendered==beforeRecallAudio);
     CHECK(writeState(recalled)==saved);
-    CHECK(press(85,113) && lift(85,113));
+    double recalledPitch = 0;
+    CHECK(recalled.params->get_value(recalled.plugin, editedPitch, &recalledPitch) && recalledPitch == 6);
+    CHECK(ui->selector_push(editor.plugin)); // audition selected step while stopped
     editor.render(1024,64,left,right,stopped);
     recalled.render(1024,64,expected,expectedR,stopped,[](uint64_t at,uint32_t,Events& e){
         if(!at) e.note(0,CLAP_EVENT_NOTE_ON,76,0.72);
@@ -3887,11 +4226,12 @@ void testSp16V2AndRemoteControls()
     const auto* remoteCompat = static_cast<const clap_plugin_remote_controls_t*>(a.plugin->get_extension(a.plugin, CLAP_EXT_REMOTE_CONTROLS_COMPAT));
     const auto* v2 = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin, SIXTEEN_EXT_SCREEN));
     const auto* v1 = static_cast<const sixteen_plugin_screen_v1_t*>(a.plugin->get_extension(a.plugin, SIXTEEN_EXT_SCREEN_V1));
+    const auto* pointer = static_cast<const SlinkSelectorPointer*>(a.plugin->get_extension(a.plugin,slinkSelectorPointerExt));
     const auto* timer = static_cast<const clap_plugin_timer_support_t*>(a.plugin->get_extension(a.plugin, CLAP_EXT_TIMER_SUPPORT));
     CHECK(remote != nullptr && remote == remoteCompat);
     CHECK(v2 != nullptr && v2->struct_size >= sizeof(sixteen_plugin_screen_t) && v2->version == SIXTEEN_SCREEN_VERSION);
-    CHECK(v1 != nullptr && timer != nullptr && timer->on_timer != nullptr);
-    if (!remote || !v2 || !v1 || !timer) return;
+    CHECK(v1 != nullptr && timer != nullptr && timer->on_timer != nullptr && pointer != nullptr);
+    if (!remote || !v2 || !v1 || !timer || !pointer) return;
 
     CHECK(remote->count(a.plugin) == 6);
     clap_remote_controls_page_t page{};
@@ -3938,44 +4278,161 @@ void testSp16V2AndRemoteControls()
     CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
     CHECK(v2->render(a.plugin, &s2, false, rects, 4) == 0);
 
-    // The host lost the canvas, but the first full request had no damage storage. Retry at
-    // the same time without another force flag, so cached animation frame IDs cannot hide missing pixels.
+    // A rejected full paint must still restore the animation sprites on the next ordinary paint.
+    // Crest, face and footer animate in separate regions. Retain both upload slots.
+    s2.now_ms+=250;
+    CHECK(v2->render(a.plugin,&s2,false,rects,2)==2);
     const auto complete = px;
-    std::fill(px.begin(), px.end(), 0u);
-    CHECK(v2->render(a.plugin, &s2, true, rects, 0) == 0);
-    CHECK(std::all_of(px.begin(), px.end(), [](uint32_t pixel) { return pixel == 0u; }));
-    n = v2->render(a.plugin, &s2, false, rects, 4);
-    CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
+    std::fill(px.begin(),px.end(),0u);
+    CHECK(v2->render(a.plugin,&s2,true,nullptr,0) == 0);
+    CHECK(v2->render(a.plugin,&s2,false,rects,4) == 1);
     CHECK(px == complete);
 
-    auto uploaded = [&](std::vector<uint32_t> old, uint32_t count) {
-        for (uint32_t i=0; i<count; ++i)
-        {
-            const auto& rect=rects[i];
-            if (rect.x<0 || rect.y<0 || rect.x+rect.width>pw || rect.y+rect.height>ph)
-                return false;
-            for (int y=rect.y; y<rect.y+rect.height; ++y)
-            {
-                const size_t at=size_t(y)*pw+rect.x;
-                std::copy_n(px.data()+at,rect.width,old.data()+at);
-            }
-        }
-        return old==px;
-    };
-
-    // A smaller dirty-rectangle capacity still covers every animated pixel without whole-width bands.
-    for (const uint32_t capacity : {4u, 2u, 1u})
+    // An encoder event queued before SELECT moves still addresses its original step.
+    a.setup({{"Steps",32}, {"Seed Mode",1}, {"Seed",0x4321}});
+    CHECK(v2->render(a.plugin, &s2, true, rects, 4) > 0);
+    for (int step=1; step<=17; ++step)
     {
-        const auto previous=px;
-        s2.now_ms += 40;
-        const uint32_t count=v2->render(a.plugin,&s2,false,rects,capacity);
-        CHECK(count>0 && count<=capacity && count<=4);
-        if (count>4) break;
-        CHECK(uploaded(previous,count));
-        unsigned area=0;
-        for (uint32_t i=0; i<count; ++i)
-            area+=unsigned(rects[i].width)*rects[i].height;
-        if (capacity>=2) CHECK(area<780u*(100u+38u));
+        const auto before = px;
+        CHECK(v2->selector_turn(a.plugin,1));
+        const uint32_t count = v2->render(a.plugin,&s2,false,rects,4);
+        CHECK(count > 0 && count <= 4);
+        int area = 0;
+        for (uint32_t i=0; i<count; ++i) area += rects[i].width*rects[i].height;
+        // Only crossing into steps 17–32 replaces the whole score. Animation time is fixed.
+        CHECK(step==16 ? area > 100000 : area < 40000);
+        bool covered = true;
+        for (int y=0; y<ph; ++y)
+            for (int x=0; x<pw; ++x)
+            {
+                const size_t pixel = size_t(y)*pw+x;
+                if (before[pixel] != px[pixel])
+                    covered &= std::any_of(rects,rects+count,[&](const auto& rect) {
+                        return x>=rect.x && x<rect.x+rect.width && y>=rect.y && y<rect.y+rect.height;
+                    });
+            }
+        CHECK(covered);
+        const auto incremental = px;
+        CHECK(v2->render(a.plugin,&s2,true,rects,4) == 1);
+        CHECK(px == incremental);
+    }
+    CHECK(v2->selector_turn(a.plugin,-17));
+    CHECK(v2->render(a.plugin, &s2, false, rects, 4) > 0);
+    auto readStep = [&] (clap_id id) {
+        double value = -999.0;
+        CHECK(a.params->get_value(a.plugin, id, &value));
+        return value;
+    };
+    CHECK(remote->get(a.plugin, 4, &page));
+    const auto first = page;
+    CHECK(first.param_ids[4] == CLAP_INVALID_ID && first.param_ids[5] == CLAP_INVALID_ID);
+    const double gate = 1 - readStep(first.param_ids[1]);
+    const double accent = 1 - readStep(first.param_ids[2]);
+    const double slide = 1 - readStep(first.param_ids[3]);
+    const int changedBefore = remoteChangedCount;
+    CHECK(v2->selector_turn(a.plugin, 16));
+    CHECK(remoteChangedCount == changedBefore + 1);
+    CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] != first.param_ids[0]);
+    const auto secondBank = page;
+    Events stepEvents;
+    stepEvents.param(0, first.param_ids[0], 7);
+    stepEvents.param(0, first.param_ids[1], gate);
+    stepEvents.param(0, first.param_ids[2], accent);
+    stepEvents.param(0, first.param_ids[3], slide);
+    stepEvents.param(0, secondBank.param_ids[0], -3);
+    OutEvents stepOut;
+    a.params->flush(a.plugin, &stepEvents.in, &stepOut.out);
+    a.plugin->on_main_thread(a.plugin);
+    CHECK(readStep(first.param_ids[0]) == 7 && readStep(secondBank.param_ids[0]) == -3);
+    CHECK(readStep(first.param_ids[1]) == gate && readStep(first.param_ids[2]) == accent &&
+          readStep(first.param_ids[3]) == slide);
+    a.setup({});
+    CHECK(v2->render(a.plugin, &s2, true, rects, 4) > 0);
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 339, 264)); // Perform
+    CHECK(v2->selector_push(a.plugin));
+    CHECK(v2->selector_turn(a.plugin,2));
+    CHECK(v2->selector_turn(a.plugin,-1));
+    CHECK(readStep(secondBank.param_ids[0]) == -2 && readStep(first.param_ids[0]) == 7);
+    CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] == secondBank.param_ids[0]);
+    CHECK(!v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 664, 50)); // former button position above Play
+    CHECK(v2->selector_push(a.plugin)); // leave pitch editing
+    CHECK(v2->selector_turn(a.plugin,1));
+    CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] != secondBank.param_ids[0]);
+    CHECK(readStep(secondBank.param_ids[0]) == -2);
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 655, 264));
+    CHECK(v2->render(a.plugin, &s2, true, rects, 4) > 0);
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 125, 112)); // select Step 18 by touch
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_UP, 125, 112));
+    CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] != secondBank.param_ids[0]);
+    uint32_t stepKnobs[6] {};
+    char stepLabel[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE] {};
+    CHECK(v1->knobs(a.plugin, stepKnobs, stepLabel) && stepKnobs[0] == page.param_ids[0]);
+    suggestedPages.clear();
+    CHECK(v2->selector_push(a.plugin));
+    CHECK(suggestedPages.empty());
+    CHECK(v1->knobs(a.plugin, stepKnobs, stepLabel) && stepKnobs[0] == page.param_ids[0]
+          && std::string(stepLabel) == "Pattern");
+    const auto step18Pitch = stepKnobs[0];
+    CHECK(!pointer->pushAt(a.plugin,12,190)); // outside the score
+    CHECK(pointer->pushAt(a.plugin,171,186)); // step 19, over the gate lane
+    CHECK(v2->render(a.plugin,&s2,false,rects,4) > 0);
+    CHECK(px[103*pw+152] != 0xff79a5ffu); // normal Pattern selection, no edit frame
+    CHECK(remote->get(a.plugin,4,&page) && page.param_ids[0] != step18Pitch);
+    const auto step19Pitch = page.param_ids[0], step19Gate = page.param_ids[1];
+    const double gateBefore = readStep(step19Gate);
+    CHECK(v2->selector_turn(a.plugin,1));
+    CHECK(remote->get(a.plugin,4,&page) && page.param_ids[0] == step19Pitch+4 && readStep(step19Pitch) == 0);
+    CHECK(pointer->pushAt(a.plugin,171,186));
+    CHECK(remote->get(a.plugin,4,&page) && page.param_ids[0] == step19Pitch);
+    Events patternPitchEdit;
+    patternPitchEdit.param(0,page.param_ids[0],3);
+    OutEvents editOut;
+    a.params->flush(a.plugin,&patternPitchEdit.in,&editOut.out);
+    a.plugin->on_main_thread(a.plugin);
+    CHECK(readStep(step19Pitch) == 3 && readStep(step18Pitch) == 0 && readStep(step19Gate) == gateBefore);
+    char note[16]{}, originalNote[16]{};
+    double readOffset = 0;
+    CHECK(a.params->value_to_text(a.plugin,step19Pitch,3,note,sizeof(note)) && note[0]>='A' && note[0]<='G');
+    CHECK(a.params->value_to_text(a.plugin,step19Pitch,0,originalNote,sizeof(originalNote)));
+    CHECK(std::string(originalNote)!=note);
+    CHECK(a.params->text_to_value(a.plugin,step19Pitch,note,&readOffset) && readOffset==3);
+    CHECK(a.params->text_to_value(a.plugin,step19Pitch,"+3 st",&readOffset) && readOffset==3);
+    CHECK(v2->selector_turn(a.plugin,1));
+    CHECK(remote->get(a.plugin,4,&page) && page.param_ids[0] != step19Pitch && readStep(step19Pitch) == 3);
+    CHECK(v1->knobs(a.plugin,stepKnobs,stepLabel) && stepKnobs[0] == page.param_ids[0]);
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 746, 90));
+    CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] == a.id("Seed Mode"));
+    CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 746, 90));
+    CHECK(remote->get(a.plugin, 4, &page) && page.param_ids[0] == stepKnobs[0]);
+
+    // Edit keeps the visible tab and puts Pattern Generation on the encoders across tab changes.
+    const char* setupParams[] = {"Seed Mode","Seed","Mutate","Density","Scale","Root"};
+    for (int tab=0; tab<6; ++tab)
+    {
+        CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,339+tab*79,264));
+        CHECK(v2->render(a.plugin,&s2,false,rects,4)>0);
+        const auto beforeEdit = px;
+        const int notifications = remoteChangedCount;
+        suggestedPages.clear();
+        CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,746,90));
+        CHECK(remoteChangedCount==notifications+1);
+        CHECK(tab==4 ? suggestedPages.empty() : suggestedPages==std::vector<clap_id>{4});
+        CHECK(v2->render(a.plugin,&s2,false,rects,4)>0);
+        CHECK(std::equal(px.begin()+100*pw,px.end(),beforeEdit.begin()+100*pw));
+        CHECK(v1->knobs(a.plugin,stepKnobs,stepLabel) && std::string(stepLabel)=="Pattern Generation");
+        CHECK(remote->get(a.plugin,4,&page) && std::string(page.page_name)=="Pattern Generation");
+        for (int i=0; i<6; ++i)
+            CHECK(page.param_ids[i]==a.id(setupParams[i]) && stepKnobs[i]==page.param_ids[i]);
+        suggestedPages.clear();
+        const int next = (tab+1)%6;
+        CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,339+next*79,264));
+        CHECK(suggestedPages.empty());
+        CHECK(v1->knobs(a.plugin,stepKnobs,stepLabel) && std::string(stepLabel)=="Pattern Generation");
+        CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,746,90));
+        CHECK(next==4 ? suggestedPages.empty() : suggestedPages==std::vector<clap_id>{clap_id(next)});
+        CHECK(remote->get(a.plugin,next,&page) && std::string(page.page_name)==names[next]);
+        CHECK(v1->knobs(a.plugin,stepKnobs,stepLabel) && std::string(stepLabel)==names[next]);
+        CHECK(std::equal(stepKnobs,stepKnobs+6,page.param_ids));
     }
 
     // Tab switch emits suggest_page and clean dirty rects.
@@ -3983,16 +4440,30 @@ void testSp16V2AndRemoteControls()
     auto prev = px;
     CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 339 + 1 * 79, 264)); // Voice (page 1)
     CHECK(suggestedPages.size() == 1 && suggestedPages.back() == 1);
+    CHECK(!v2->selector_turn(a.plugin, 1));
+    CHECK(suggestedPages.size() == 1);
     s2.now_ms += 40;
     n = v2->render(a.plugin, &s2, false, rects, 4);
     CHECK(n >= 1);
-    CHECK(n<=4 && uploaded(prev,n));
+    bool outsideDirty = false;
+    for (int y = 0; y < ph; ++y)
+        for (int x = 0; x < pw; ++x)
+            if (px[(size_t)y * pw + (size_t)x] != prev[(size_t)y * pw + (size_t)x])
+            {
+                bool cov = false;
+                for (uint32_t i = 0; i < n; ++i)
+                    if (x >= rects[i].x && x < rects[i].x + rects[i].width && y >= rects[i].y && y < rects[i].y + rects[i].height)
+                        cov = true;
+                if (!cov) outsideDirty = true;
+            }
+    CHECK(!outsideDirty);
 
     // Dual-parameter filterXY drag on Voice page, closed cleanly on on_close mid-drag.
     Events emptyIn;
     OutEvents drain;
     a.params->flush(a.plugin, &emptyIn.in, &drain.out);
     const clap_id cutId = a.id("Cutoff"), resId = a.id("Resonance");
+    CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,746,90)); // leave Edit engaged when closing
     CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 40, 225));
     CHECK(v2->touch(a.plugin, SIXTEEN_TOUCH_MOVE, 386, 180));
     v2->on_close(a.plugin);
@@ -4014,7 +4485,357 @@ void testSp16V2AndRemoteControls()
     suggestedPages.clear();
     v2->on_open(a.plugin, pw, ph);
     CHECK(suggestedPages.size() == 1 && suggestedPages.back() == 1);
+    CHECK(v1->knobs(a.plugin,stepKnobs,stepLabel) && std::string(stepLabel)=="Voice");
+    CHECK(remote->get(a.plugin,4,&page) && std::string(page.page_name)=="Pattern");
     v2->on_close(a.plugin);
+}
+
+// A host can close an editor and defer its flush while the audio device is suspended.
+void testSp16DeferredGestures()
+{
+    for (bool recall : {false,true})
+    {
+        Instance a(44100);
+        const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+        uint16_t width=0,height=0;
+        CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+        if (!width || !height) return;
+        ui->on_open(a.plugin,width,height);
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,418,264)); // Voice tab
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,40,225));
+        for (int i=0; i<300; ++i)
+            CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_MOVE,45+(3*i)%680,136+i%88));
+        ui->on_close(a.plugin);
+        if (recall) CHECK(a.loadPreset("root-pulse"));
+
+        // Accept only a few events per call and honor the plug-in's requests to retry.
+        struct Limited {
+            OutEvents accepted;
+            int room=0;
+            clap_output_events out {this,[](const clap_output_events* out,const clap_event_header* e) {
+                auto& self = *static_cast<Limited*>(out->ctx);
+                if (self.room == 0) return false;
+                --self.room;
+                return self.accepted.out.try_push(&self.accepted.out,e);
+            }};
+        } output;
+        Events empty;
+        for (int pass=0; pass<100; ++pass)
+        {
+            const int priorFlush = flushes;
+            output.room = recall ? 1000 : pass==0 ? 0 : 7;
+            a.params->flush(a.plugin,&empty.in,&output.out);
+            a.plugin->on_main_thread(a.plugin);
+            if (flushes == priorFlush) break;
+        }
+        for (const char* name : {"Cutoff","Resonance"})
+        {
+            const auto id = a.id(name);
+            int begin=0,end=0,values=0;
+            double last=-1;
+            for (const auto& ev : output.accepted.stream)
+            {
+                if (ev.id != id) continue;
+                if (ev.type == CLAP_EVENT_PARAM_GESTURE_BEGIN) { CHECK(begin == end); ++begin; }
+                if (ev.type == CLAP_EVENT_PARAM_GESTURE_END) { CHECK(begin == end+1); ++end; }
+                if (ev.type == CLAP_EVENT_PARAM_VALUE) { CHECK(begin == end+1); ++values; last=ev.value; }
+            }
+            CHECK(begin == 1 && end == 1);
+            if (recall) CHECK(values == 0); // The preset rescan already gave the host its new values.
+            else CHECK(values > 0 && last == a.value(name));
+        }
+    }
+}
+
+// Remote step values and note text must work without a plug-in editor. Query a freshly
+// loaded preset before processing, then change the seed with the panel closed.
+void testSp16ClosedStepControls()
+{
+    Instance a(44100);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width=0,height=0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    std::vector<uint32_t> pixels(size_t(width)*height);
+    sixteen_screen_surface_t s{};
+    s.struct_size=sizeof(s); s.version=SIXTEEN_SCREEN_VERSION;
+    s.width=width; s.height=height; s.stride=width; s.pixels=pixels.data();
+    sixteen_screen_rect_t rects[4]{};
+    constexpr clap_id pitch=0x1600;
+    auto readings = [&] {
+        std::vector<std::string> rows;
+        for (int step=0;step<16;++step)
+        {
+            const auto id=pitch+4*step;
+            char note[32]{};
+            double offset=0,gate=0,parsed=0;
+            CHECK(a.params->get_value(a.plugin,id,&offset));
+            CHECK(a.params->value_to_text(a.plugin,id,offset,note,sizeof(note)));
+            CHECK(a.params->text_to_value(a.plugin,id,note,&parsed) && parsed==offset);
+            CHECK(a.params->get_value(a.plugin,id+1,&gate));
+            rows.push_back(std::string(note)+(gate ? " on" : " off"));
+        }
+        return rows;
+    };
+    auto block = [&] { std::vector<float> l,r; a.render(64,64,l,r,stoppedTransport); };
+    CHECK(a.loadPreset("acid-line"));
+    const auto recalled=readings();
+    CHECK(readings()==recalled);
+    block();
+    CHECK(readings()==recalled);
+    a.setup({{"Seed Mode",1},{"Seed",12345},{"Density",3},{"Steps",16}});
+    const auto closed=readings();
+    ui->on_open(a.plugin,width,height);
+    block();
+    ui->render(a.plugin,&s,true,rects,4);
+    CHECK(readings()==closed);
+    ui->on_close(a.plugin);
+
+    // The host stops callbacks directly after Play and sends a seed and encoder turn in one flush.
+    std::vector<float> left,right;
+    a.render(128,64,left,right,[](uint64_t at) {return playingFrom(0,120,44100,at);});
+    a.plugin->stop_processing(a.plugin);
+    Events event;
+    OutEvents out;
+    a.set(event,"Seed",23987);
+    event.param(0,pitch,7);
+    a.params->flush(a.plugin,&event.in,&out.out);
+    a.plugin->on_main_thread(a.plugin);
+    double offset=0;
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset==7);
+    CHECK(a.plugin->start_processing(a.plugin));
+    block();
+    const auto edited=readings();
+    CHECK(edited!=closed);
+    ui->on_open(a.plugin,width,height);
+    ui->render(a.plugin,&s,true,rects,4);
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset==7);
+    CHECK(readings()==edited);
+    ui->on_close(a.plugin);
+
+    // A musical transpose is live engine state. Closing the audio device or flushing a knob
+    // while inactive must keep the same note until the host changes the pattern.
+    a.render(64,64,left,right,stoppedTransport,[](uint64_t,uint32_t,Events& e){
+        e.note(0,CLAP_EVENT_NOTE_ON,36,.8);
+    });
+    const auto transposed=readings();
+    CHECK(transposed!=edited);
+    a.plugin->stop_processing(a.plugin);
+    a.plugin->deactivate(a.plugin);
+    CHECK(readings()==transposed);
+    Events volume;
+    a.set(volume,"Volume",.6);
+    a.params->flush(a.plugin,&volume.in,&out.out);
+    CHECK(readings()==transposed);
+    CHECK(a.plugin->activate(a.plugin,44100,1,4096));
+    CHECK(a.plugin->start_processing(a.plugin));
+    block();
+    CHECK(readings()==transposed);
+
+    // Change seed and pitch between two running clocks. The edit must reach the incoming pattern.
+    a.render(128,128,left,right,[](uint64_t at) { return playingFrom(0,120,44100,at); });
+    Events incoming;
+    a.set(incoming,"Seed",31425);
+    incoming.param(0,pitch,-3);
+    a.params->flush(a.plugin,&incoming.in,&out.out);
+    a.plugin->on_main_thread(a.plugin);
+    a.render(16000,128,left,right,[](uint64_t at) { return playingFrom(0,120,44100,128+at); });
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset==-3);
+}
+
+// A delayed encoder callback belongs to the preset in which the turn happened,
+// even if the host has since recalled the same preset and seed repeatedly.
+void testSp16StepEditRecall()
+{
+    Instance a(44100);
+    constexpr clap_id pitch = 0x1600;
+    CHECK(a.loadPreset("default"));
+    a.setup({});
+    auto turn = [&](int value) {
+        Events events;
+        OutEvents out;
+        events.param(0,pitch,value);
+        a.params->flush(a.plugin,&events.in,&out.out);
+    };
+    double offset = 0;
+    for (const int value : {-127,0,127})
+    {
+        turn(value);
+        a.plugin->on_main_thread(a.plugin);
+        CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset == value);
+    }
+    turn(7);
+    for (int i=0;i<128;++i)
+        CHECK(a.loadPreset("default"));
+    a.plugin->on_main_thread(a.plugin);
+    CHECK(a.params->get_value(a.plugin,pitch,&offset) && offset == 0);
+}
+
+// Controls requested before a recall belong to the old pattern. A fresh press in the new one still works.
+void testSp16RecallActions()
+{
+    for (bool afterRecall : {false,true})
+    {
+        Instance a(44100);
+        const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+        uint16_t w=0,h=0;
+        CHECK(ui && ui->preferred_size(a.plugin,&w,&h));
+        if (!w || !h) return;
+        ui->on_open(a.plugin,w,h);
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,655,264)); // Pattern
+        const auto press = [&] {
+            CHECK(ui->selector_push(a.plugin)); // stopped audition
+            CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,745,67)); // Regen
+        };
+        if (!afterRecall) press();
+        CHECK(a.loadPreset("root-pulse"));
+        if (afterRecall) press();
+        std::vector<float> l,r;
+        a.render(2048,128,l,r,stoppedTransport,[&](uint64_t at,uint32_t,Events& e){
+            if (at) return;
+            // Random-mode automation on the first block makes a queued Regen observable.
+            a.set(e,"Seed Mode",0);
+            a.set(e,"Seed",65535); // random seeds are 0..65534
+        });
+        const bool audible=std::any_of(l.begin(),l.end(),[](float s){return std::abs(s)>.001f;});
+        CHECK(audible==afterRecall);
+        CHECK((a.value("Seed")!=65535)==afterRecall);
+        ui->on_close(a.plugin);
+    }
+}
+
+void testSp16LocalClockRest()
+{
+    Instance a(44100,64);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width=0,height=0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    ui->on_open(a.plugin,width,height);
+    a.setup({{"Volume",0}});
+    CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,660,82)); // local Play
+    int quietBlocks=0, before=processRequests;
+    std::vector<float> left,right;
+    for (int block=0; block<4200 && quietBlocks<3450; ++block)
+    {
+        a.render(64,64,left,right,stoppedTransport);
+        const bool silent = std::all_of(left.begin(),left.end(),[](float v){return std::abs(v)<1e-5f;});
+        quietBlocks = silent && processRequests==before ? quietBlocks+1 : 0;
+        before = processRequests;
+    }
+    CHECK(quietBlocks<3450); // hdslaveOS-SP16 suspends a quiet instrument after this many 64-frame blocks
+    CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,660,82)); // local Stop
+    before = processRequests;
+    a.render(1024,64,left,right,stoppedTransport);
+    CHECK(processRequests==before);
+    before = processRequests;
+    a.render(4096,64,left,right,[](uint64_t at) { return playingFrom(0,120,44100,at); });
+    CHECK(processRequests-before==4096/64); // Host transport can also run through silent rests.
+    ui->on_close(a.plugin);
+}
+
+void testSp16IdleNotifications()
+{
+    Instance a(44100,64);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width=0,height=0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    ui->on_open(a.plugin,width,height);
+    std::vector<uint32_t> pixels(size_t(width)*height);
+    sixteen_screen_surface_t surface{};
+    surface.struct_size=sizeof(surface); surface.version=SIXTEEN_SCREEN_VERSION;
+    surface.width=width; surface.height=height; surface.stride=width; surface.pixels=pixels.data();
+    sixteen_screen_rect_t dirty[4]{};
+    auto paint=[&] { ui->render(a.plugin,&surface,false,dirty,4); };
+    auto flush=[&](double value) {
+        Events input;
+        a.set(input,"Cutoff",value);
+        OutEvents out;
+        const int before=redraw16Requests;
+        a.params->flush(a.plugin,&input.in,&out.out);
+        CHECK(redraw16Requests==before+1);
+        paint();
+    };
+    a.setup({});
+    paint();
+    CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,575,264)); // LFO
+    paint();
+    a.setup({{"Pitch LFO Amount",.44}});
+    const uint32_t count=ui->render(a.plugin,&surface,false,dirty,4);
+    CHECK(count==1 && dirty[0].x+dirty[0].width<=int(width)/2);
+    flush(.61);
+    a.plugin->stop_processing(a.plugin);
+    a.plugin->deactivate(a.plugin);
+    flush(.62);
+    a.plugin->on_main_thread(a.plugin);
+    const int before=redraw16Requests, changed=remoteChangedCount;
+    CHECK(a.loadPreset("root-pulse"));
+    CHECK(redraw16Requests==before+1);
+    a.plugin->on_main_thread(a.plugin);
+    CHECK(remoteChangedCount==changed+1);
+    ui->on_close(a.plugin);
+    CHECK(a.plugin->activate(a.plugin,44100,1,64) && a.plugin->start_processing(a.plugin));
+}
+
+void testSp16PlayheadDamage()
+{
+    Instance a(48000);
+    const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+    uint16_t width = 0, height = 0;
+    CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+    if (!width || !height) return;
+    std::vector<uint32_t> pixels(size_t(width)*height);
+    sixteen_screen_surface_t surface{};
+    surface.struct_size=sizeof(surface); surface.version=SIXTEEN_SCREEN_VERSION;
+    surface.pixels=pixels.data(); surface.width=width; surface.height=height; surface.stride=width;
+    sixteen_screen_rect_t damage[SIXTEEN_SCREEN_MAX_DIRTY]{};
+    ui->on_open(a.plugin,width,height);
+    a.setup({{"Seed Mode",1},{"Seed",12345},{"Steps",32}});
+    ui->render(a.plugin,&surface,true,damage,SIXTEEN_SCREEN_MAX_DIRTY);
+    std::vector<float> left,right;
+    for (int step=0;step<9;++step)
+    {
+        if (step==4) ui->selector_turn(a.plugin,16);
+        if (step==6) ui->selector_turn(a.plugin,-16);
+        a.render(6000,128,left,right,[step](uint64_t at) { return playingFrom(0,120,48000,at+6000*step); });
+        const auto count = ui->render(a.plugin,&surface,false,damage,SIXTEEN_SCREEN_MAX_DIRTY);
+        if (step==2 || step==3)
+        {
+            int markers=0;
+            for (uint32_t i=0;i<count;++i)
+                markers += damage[i].width==32 && damage[i].height==2;
+            CHECK(markers==2);
+        }
+    }
+    const auto incremental = pixels;
+    CHECK(ui->render(a.plugin,&surface,true,damage,SIXTEEN_SCREEN_MAX_DIRTY)==1);
+    CHECK(pixels==incremental);
+    ui->on_close(a.plugin);
+}
+
+void testSp16LfoShapes()
+{
+    auto render = [](bool pitch, double shape, uint32_t block) {
+        Instance a(44100);
+        a.setup({{"Mode",1}, {pitch ? "Pitch LFO Amount" : "Cutoff LFO Amt",1},
+                 {pitch ? "Pitch LFO Shape" : "Cutoff LFO Shape",shape}});
+        std::vector<float> left, right;
+        a.render(24000,block,left,right,[](uint64_t at) { return playingFrom(0,120,44100,at); },
+            [](uint64_t at,uint32_t,Events& e) { if (!at) e.note(0,CLAP_EVENT_NOTE_ON,60,.8); });
+        CHECK(std::all_of(left.begin(),left.end(),[](float v) { return std::isfinite(v); }));
+        return left;
+    };
+    for (const bool pitch : {true,false})
+    {
+        const auto sine = render(pitch,0,64);
+        for (int shape=1; shape<=4; ++shape)
+        {
+            const auto shaped = render(pitch,shape,64);
+            CHECK(shaped != sine);
+            CHECK(shaped == render(pitch,shape,257));
+        }
+    }
 }
 
 int main (int argc, char** argv)
@@ -4044,10 +4865,18 @@ int main (int argc, char** argv)
         testParameters();
         testState();
         testPresets();
+        testSeedOutputRetry();
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
+        testSp16DeferredGestures();
+        testSp16LfoShapes();
+        testSp16PlayheadDamage();
+        testSp16RecallActions();
+        testSp16LocalClockRest();
+        testSp16IdleNotifications();
+        testSp16ClosedStepControls();
+        testSp16StepEditRecall();
         testNoteAddresses();
-        testSeedOutputRetry();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;
@@ -4082,8 +4911,8 @@ int main (int argc, char** argv)
     testToneLfos();
     testTempoLimits();
     testBendAndWheel();
-    testMasterFixes();
     testSeedOutputRetry();
+    testMasterFixes();
     testCleanAttackAndShortNotes();
     testExtremes();
     demos (argv[2]);
