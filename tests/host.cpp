@@ -3886,6 +3886,16 @@ void testSp16V2AndRemoteControls()
     CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
     CHECK(v2->render(a.plugin, &s2, false, rects, 4) == 0);
 
+    // The host lost the canvas, but the first full request had no damage storage. Retry at
+    // the same time without another force flag, so cached animation frame IDs cannot hide missing pixels.
+    const auto complete = px;
+    std::fill(px.begin(), px.end(), 0u);
+    CHECK(v2->render(a.plugin, &s2, true, rects, 0) == 0);
+    CHECK(std::all_of(px.begin(), px.end(), [](uint32_t pixel) { return pixel == 0u; }));
+    n = v2->render(a.plugin, &s2, false, rects, 4);
+    CHECK(n == 1 && rects[0].x == 0 && rects[0].y == 0 && rects[0].width == pw && rects[0].height == ph);
+    CHECK(px == complete);
+
     auto uploaded = [&](std::vector<uint32_t> old, uint32_t count) {
         for (uint32_t i=0; i<count; ++i)
         {

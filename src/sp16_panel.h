@@ -176,6 +176,7 @@ class Panel
 {
     static constexpr int ribbonY = 103, ribbonHeight = 25;
     struct Card { int x, w; };
+    bool forceRedrawPending = false;
 
     int ribbonControls() const
     {
@@ -328,9 +329,12 @@ public:
             return 0;
         if (dirtyOut == nullptr || maxDirty == 0)
         {
-            if (full) dirty = true;
+            forceRedrawPending |= full;
             return 0;
         }
+        // A rejected full redraw must also redraw sprites whose animation frame has not advanced.
+        full |= forceRedrawPending;
+        forceRedrawPending = false;
         const bool layoutChanged = full || dirty;
         const bool sequenceChanged = !(shown == next);
         const bool scoreContentChanged = layoutChanged || shown.steps!=next.steps || shown.gates!=next.gates
