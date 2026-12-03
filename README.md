@@ -180,7 +180,7 @@ once, not twice on one frame.
 
 ## MIDI notes and pads
 
-This section describes the MPC Sample build. The SP-16 build keeps a window of step pads from note 60. On macOS and Windows (CLAP and VST3), every key transposes the pattern in Mode: Sequence, and there are no step pads ([desktop MIDI](https://github.com/hdslave/hdslave-Slink-Synth/tree/desktop-v0.9.12/mac-clap#midi)).
+This section describes the MPC Sample build. The SP-16 build keeps a window of step pads from note 60. On macOS and Windows (CLAP and VST3), every key transposes the pattern in Mode: Sequence, and there are no step pads ([desktop MIDI](mac-clap/README.md#midi)).
 
 The plug-in carries Melodee's drum map (`"pad_layout":"drums"`, sixteen voices **Step 1** – **Step 16** on notes
 36 – 51). With it, hdslaveOS plays a plug-in track on Slink as **Drums**: pads A01 – A16 send notes 36 – 51 whatever
