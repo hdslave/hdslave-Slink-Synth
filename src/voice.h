@@ -146,6 +146,12 @@ public:
             pitchLfo.setRate (v, lfoClock.beatAt (frame));
         else if (id == ParamId::cutoffLfoSpeed)
             cutoffLfo.setRate (v, lfoClock.beatAt (frame));
+#ifdef TBMPC_SP16
+        else if (id == ParamId::pitchLfoShape)
+            pitchLfo.setShape (static_cast<LfoShape>(v));
+        else if (id == ParamId::cutoffLfoShape)
+            cutoffLfo.setShape (static_cast<LfoShape>(v));
+#endif
         else
             dirty = true;
     }
@@ -204,6 +210,7 @@ public:
     }
 
     bool silent() const { return ! gateOpen && veg == 0.0f; }
+    float filterEnvelope() const { return meg; }
 
     // A state was loaded: every smoothed knob is at its new value now (and a note's glide arrived), rather than
     // easing there over the next hundred samples. The sequencer's own slide is timing, not a knob: it goes on.
@@ -601,7 +608,7 @@ private:
     float knob[ParamId::count] {};
     float target[smoothed] {}, smooth[smoothed] {};
     LfoClock lfoClock;
-    SineLfo pitchLfo, cutoffLfo;
+    ToneLfo pitchLfo, cutoffLfo;
     float phase = 0.0f, dt = 0.0f;
     float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f, t4 = 0.0f;
     int filterKind = filter303;

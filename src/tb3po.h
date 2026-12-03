@@ -329,7 +329,7 @@ public:
     bool octaveDown (int s) const { return (octDowns >> s) & 1u; }
     int note (int s) const { return notes[s]; }
     int stepCount() const { return numSteps; }
-    int32_t pitchOfStep (int s) const { return pitchFor (s); } // its pitch CV (1/128 semitone), for the screen
+    int32_t pitchOfStep (int s, int32_t* generated = nullptr) const { return pitchFor (s, generated); }
     int effectiveRoot() const
     {
         const int maxRoot = scaleSize > 12 ? 12 : scaleSize;
@@ -400,7 +400,7 @@ private:
         }
     }
 
-    int32_t pitchFor (int s) const
+    int32_t pitchFor (int s, int32_t* generated = nullptr) const
     {
         int quantNote = 64 + int (notes[s]) + effectiveRoot();
         quantNote += int (octaveOffset) * int (scaleSize);
@@ -411,6 +411,7 @@ private:
             quantNote -= scaleSize;
         const int outNote = quantNote < 0 ? 0 : (quantNote > 127 ? 127 : quantNote);
         int cv = quantizer.lookup (outNote) + transposeCv;
+        if (generated) *generated = cv;
 #ifdef TBMPC_SP16
         cv = std::clamp(cv + 128 * sp16::StepEdits::pitch(cellEdit(s)), -32768, 32767);
 #endif

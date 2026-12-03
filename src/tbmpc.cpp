@@ -10,13 +10,16 @@
 #include "melodee_screen.h"
 #ifdef TBMPC_SP16
 #include "sp16_panel.h"
+#include "sp16_selector_pointer.h"
 #endif
 
 #include <clap/clap.h>
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <string_view>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -96,14 +99,21 @@ struct Plugin
     uint32_t openGestures[2] = { hdui::noParam, hdui::noParam };
     sp16::Panel panel;
     sp16::StepEdits manual; // main thread
+    // Host encoder events arrive on the audio thread. Each stable step/lane id has a
+    // mailbox for its latest absolute value, which the main thread merges with touch edits.
+    std::array<std::atomic<uint32_t>, sp16::stepParamCount> stepRequests {};
+    std::atomic<bool> stepRequestsPending { false };
     sp16::StepEditExchange stepExchange;
     uint32_t audioEditVersion = 0;
     std::atomic<bool> panelOpen { false };
+    std::atomic<bool> showEnvelope { false };
+    std::atomic<unsigned> envelopeLevel { 0 };
     std::atomic<bool> previewRequested { false };
     // A recalled score can be drawn on the UI thread before the host runs another audio block.
     std::atomic<uint32_t> recallSerial {1}, publishedRecall {0};
     bool recallDirty = true; // UI thread
     bool previewRunning = false; // audio thread only
+    int shownPendingDensity = -1; // 0..14 for a stopped audition preview, -1 for the live score
     std::atomic<int> touchedStep { -1 };
     std::atomic<uint64_t> touchedAt { 0 };
 #endif
@@ -239,12 +249,77 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
 
 // Parameters --------------------------------------------------------------------------------------------------
 
-uint32_t paramsCount (const clap_plugin*) { return paramCount; }
+#ifdef TBMPC_SP16
+int stepLane (int index) { return index % sp16::stepParamSlots; }
+int stepNumber (int index) { return index / sp16::stepParamSlots; }
+
+uint32_t stepBits (const PatternView& score, sp16::StepLane lane)
+{
+    if (lane == sp16::StepLane::gate) return score.gates;
+    if (lane == sp16::StepLane::accent) return score.accents;
+    return score.slides;
+}
+
+int stepParamValue (const Plugin& p, int index)
+{
+    const int step = stepNumber(index);
+    const auto& score = p.panel.shown;
+    const uint16_t cell = p.manual.seed == score.seed ? p.manual.cells[step] : 0;
+    const auto lane = sp16::StepLane(int(sp16::StepLane::pitch) + stepLane(index));
+    return lane == sp16::StepLane::pitch ? sp16::StepEdits::pitch(cell)
+        : sp16::StepEdits::flag(cell, lane, (stepBits(score, lane) >> step) & 1u);
+}
+
+void queueStepParam (Plugin& p, int index, double value)
+{
+    if (!std::isfinite(value)) return;
+    const bool isPitch = stepLane(index) == 0;
+    const int next = int(std::round(std::clamp(value, isPitch ? -127. : 0., isPitch ? 127. : 1.)));
+    const uint32_t seed = uint16_t(valueOf(p, ParamId::seed));
+    const uint32_t recall = p.recallSerial.load(std::memory_order_acquire) & 127u;
+    const uint32_t request = (1u << 31) | (recall << 24) | (seed << 8) | uint32_t(next + 127);
+    p.stepRequests[index].store(request, std::memory_order_release);
+    if (!p.stepRequestsPending.exchange(true, std::memory_order_acq_rel))
+        p.host->request_callback(p.host);
+}
+
+void applyStepRequests (Plugin& p);
+void rescanStepValues (Plugin& p)
+{
+    if (p.hostParams != nullptr && p.hostParams->rescan != nullptr)
+        p.hostParams->rescan(p.host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+}
+#endif
+
+uint32_t paramsCount (const clap_plugin*)
+{
+#ifdef TBMPC_SP16
+    return paramCount + sp16::stepParamCount;
+#else
+    return paramCount;
+#endif
+}
 
 bool paramsInfo (const clap_plugin*, uint32_t index, clap_param_info* info)
 {
     if (index >= paramCount)
+    {
+#ifdef TBMPC_SP16
+        if (index >= paramCount + sp16::stepParamCount) return false;
+        const int stepIndex = int(index - paramCount);
+        const int lane = stepLane(stepIndex);
+        *info = {};
+        info->id = sp16::stepParamBase + stepIndex;
+        info->flags = CLAP_PARAM_IS_STEPPED | (lane == 0 ? 0u : uint32_t(CLAP_PARAM_IS_ENUM));
+        std::snprintf(info->name, sizeof(info->name), "%s", sp16::stepParamNames[lane]);
+        std::snprintf(info->module, sizeof(info->module), "Pattern/Step %02d", stepNumber(stepIndex) + 1);
+        info->min_value = lane == 0 ? -127 : 0;
+        info->max_value = lane == 0 ? 127 : 1;
+        return true;
+#else
         return false;
+#endif
+    }
     const auto& p = paramTable[index];
     *info = {};
     info->id = p.id;
@@ -260,6 +335,13 @@ bool paramsInfo (const clap_plugin*, uint32_t index, clap_param_info* info)
 
 bool paramsValue (const clap_plugin* plugin, clap_id id, double* value)
 {
+#ifdef TBMPC_SP16
+    if (const int stepIndex = sp16::stepParamIndex(id); stepIndex >= 0)
+    {
+        *value = stepParamValue(of(plugin), stepIndex);
+        return true;
+    }
+#endif
     const int index = paramIndex (id);
     if (index < 0)
         return false;
@@ -269,6 +351,21 @@ bool paramsValue (const clap_plugin* plugin, clap_id id, double* value)
 
 bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* text, uint32_t size)
 {
+#ifdef TBMPC_SP16
+    if (const int stepIndex = sp16::stepParamIndex(id); stepIndex >= 0)
+    {
+        if (size == 0 || !std::isfinite(value)) return false;
+        if (stepLane(stepIndex) == 0)
+        {
+            const int pitch = of(plugin).panel.shown.generatedPitch[stepNumber(stepIndex)];
+            const int semitones = int(std::round(std::clamp(value,-127.,127.)));
+            sp16::formatStepNote(std::clamp(pitch+128*semitones,-32768,32767),text,size);
+        }
+        else
+            std::snprintf(text, size, "%s", value >= 0.5 ? "On" : "Off");
+        return true;
+    }
+#endif
     const int index = paramIndex (id);
     if (index < 0 || size == 0)
         return false;
@@ -278,6 +375,50 @@ bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* te
 
 bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, double* value)
 {
+#ifdef TBMPC_SP16
+    if (const int stepIndex = sp16::stepParamIndex(id); stepIndex >= 0)
+    {
+        std::string_view input(text);
+        if (stepLane(stepIndex) != 0)
+        {
+            if (input != "On" && input != "Off" && input != "0" && input != "1") return false;
+            *value = input == "On" || input == "1";
+            return true;
+        }
+        if (!input.empty() && input.front()>='A' && input.front()<='G')
+        {
+            const size_t nameLength = input.size()>1 && input[1]=='#' ? 2 : 1;
+            const auto name = input.substr(0,nameLength);
+            const auto* pc = std::find(std::begin(rootChoices),std::end(rootChoices),name);
+            input.remove_prefix(nameLength);
+            int octave = 0;
+            const auto parsed = std::from_chars(input.data(),input.data()+input.size(),octave);
+            if (pc==std::end(rootChoices) || parsed.ec!=std::errc{} || parsed.ptr!=input.data()+input.size()
+                || octave < -20 || octave > 23)
+                return false;
+            const int cv = of(plugin).panel.shown.generatedPitch[stepNumber(stepIndex)];
+            const int target = (octave+1)*12+int(pc-std::begin(rootChoices))-36;
+            const int estimate = target-sp16::pitchSemitone(cv);
+            // Half-semitone values round away from zero on the same ruler used by the grid.
+            for (const int offset : {estimate,estimate-1,estimate+1})
+                if (offset>=-127 && offset<=127
+                    && sp16::pitchSemitone(std::clamp(cv+128*offset,-32768,32767))==target)
+                {
+                    *value = offset;
+                    return true;
+                }
+            return false;
+        }
+        if (!input.empty() && input.front() == '+') input.remove_prefix(1);
+        if (input.size() > 3 && input.substr(input.size()-3) == " st") input.remove_suffix(3);
+        int semitones = 0;
+        const auto parsed = std::from_chars(input.data(), input.data()+input.size(), semitones);
+        if (parsed.ec != std::errc{} || parsed.ptr != input.data()+input.size() || semitones < -127 || semitones > 127)
+            return false;
+        *value = semitones;
+        return true;
+    }
+#endif
     const int index = paramIndex (id);
     if (index < 0)
         return false;
@@ -299,6 +440,13 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         case CLAP_EVENT_PARAM_VALUE:
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
+#ifdef TBMPC_SP16
+            if (const int stepIndex = sp16::stepParamIndex(v->param_id); stepIndex >= 0)
+            {
+                queueStepParam(p, stepIndex, v->value);
+                break;
+            }
+#endif
             const int index = paramIndex (v->param_id);
             if (index < 0)
                 break;
@@ -403,6 +551,13 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
         if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
+#ifdef TBMPC_SP16
+            if (const int stepIndex = sp16::stepParamIndex(v->param_id); stepIndex >= 0)
+            {
+                queueStepParam(p, stepIndex, v->value);
+                continue;
+            }
+#endif
             const int index = paramIndex (v->param_id);
             if (index >= 0 && paramTable[index].kind != Kind::button)
             {
@@ -464,12 +619,39 @@ PatternView scoreOf(const Tb3po& seq)
     score.seed = seq.playingSeed();
     for (int s=0; s<Tb3po::maxSteps; ++s)
     {
+#ifdef TBMPC_SP16
+        int32_t generated;
+        score.pitch[s] = int16_t(seq.pitchOfStep(s,&generated));
+        score.generatedPitch[s] = int16_t(generated);
+#else
         score.pitch[s] = int16_t(std::clamp<int32_t>(seq.pitchOfStep(s),-32768,32767));
+#endif
         score.gates |= uint32_t(seq.gated(s)) << s;
         score.slides |= uint32_t(seq.slid(s)) << s;
         score.accents |= uint32_t(seq.accented(s)) << s;
     }
     return score;
+}
+
+PatternView displayedScore(Plugin& p, const Tb3po& seq)
+{
+    bool changed = seq.revision()!=p.shownRevision || seq.stepCount()!=p.shownPattern.steps;
+    p.shownRevision = seq.revision();
+#ifdef TBMPC_SP16
+    // A stopped pad auditions the pending pattern. Show that same pattern once
+    // per edit, without advancing the clock or replacing the live sequencer.
+    const int pendingDensity = !p.engine.running() && seq.patternWaiting()
+        ? int(p.applied[paramIndex(ParamId::density)]) + 7 : -1;
+    changed |= pendingDensity != p.shownPendingDensity;
+    p.shownPendingDensity = pendingDensity;
+    if (changed && pendingDensity >= 0)
+    {
+        auto audition = seq;
+        audition.regenerate();
+        return scoreOf(audition);
+    }
+#endif
+    return changed ? scoreOf(seq) : p.shownPattern;
 }
 
 // Every value at once, from the main thread (a state or a preset loaded).
@@ -503,6 +685,7 @@ bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
     auto& p = of (plugin);
     uint32_t records = paramCount;
 #ifdef TBMPC_SP16
+    applyStepRequests(p);
     const bool edited = std::any_of(p.manual.cells.begin(), p.manual.cells.end(), [](uint16_t w){ return w != 0; });
     if (edited) records += 33;
 #endif
@@ -856,14 +1039,18 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     // The screen: the pattern, where it is, the seed; a paint when that changed or a step is still lighting.
     bool publishPattern = p.hostScreen != nullptr;
 #ifdef TBMPC_SP16
+    if (p.showEnvelope.load(std::memory_order_relaxed))
+    {
+        const auto level = unsigned(std::clamp(p.engine.filterEnvelope(),0.f,1.f)*63.f + .5f);
+        if (p.envelopeLevel.exchange(level,std::memory_order_relaxed) != level)
+            askRedraw16(p);
+    }
     publishPattern |= p.panelOpen.load(std::memory_order_acquire);
 #endif
     if (publishPattern)
     {
         const Tb3po& seq = p.engine.sequencer();
-        const bool scoreChanged = seq.revision()!=p.shownRevision || seq.stepCount()!=p.shownPattern.steps;
-        auto v = scoreChanged ? scoreOf(seq) : p.shownPattern;
-        p.shownRevision = seq.revision();
+        auto v = displayedScore(p,seq);
         v.current = seq.currentStep();
         v.running = p.engine.running() ? 1 : 0;
         if (! (v == p.shownPattern))
@@ -884,8 +1071,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
 #endif
         }
 #ifdef TBMPC_SP16
-        // With a matching seed but a new density or scale size, the engine regenerates on the next clock.
-        if (p.publishedRecall.load(std::memory_order_relaxed)!=recallSerial && (v.running || !seq.patternWaiting()))
+        if (p.publishedRecall.load(std::memory_order_relaxed)!=recallSerial)
             p.publishedRecall.store(recallSerial,std::memory_order_release);
 #endif
     }
@@ -1103,16 +1289,43 @@ void syncPanelGestures (Plugin& p, const uint32_t nextIds[2], int nextCount, con
         p.host->request_process (p.host);
 }
 
-void suggestPanelPage (Plugin& p, int prevBank)
+int panelSteps (const Plugin& p) { return int(valueOf(p, ParamId::steps)); }
+
+void notifyStepBank (Plugin& p)
 {
-    if (p.panel.bank != prevBank && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
-        p.hostRemote->suggest_page (p.host, (clap_id) p.panel.bank);
+    if (p.hostRemote != nullptr && p.hostRemote->changed != nullptr)
+        p.hostRemote->changed(p.host);
+}
+
+void suggestPanelPage (Plugin& p, int previousKnobPage)
+{
+    if (p.panel.knobPage() != previousKnobPage && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
+        p.hostRemote->suggest_page (p.host, (clap_id) p.panel.knobPage());
+}
+
+void updateStepReadbacks (Plugin& p, const PatternView& previous)
+{
+    const auto& now = p.panel.shown;
+    if (previous.seed != now.seed || previous.gates != now.gates
+        || previous.accents != now.accents || previous.slides != now.slides
+        || !std::equal(std::begin(previous.generatedPitch),std::end(previous.generatedPitch),
+                       std::begin(now.generatedPitch)))
+        rescanStepValues(p);
+    if (previous.steps != now.steps) notifyStepBank(p);
 }
 
 void panelCloseCommon (Plugin& p)
 {
     p.panelOpen.store(false, std::memory_order_release);
+    p.showEnvelope.store(false,std::memory_order_relaxed);
+    p.envelopeLevel.store(0,std::memory_order_relaxed);
     p.panel.release();
+    p.panel.performPitchEdit = false;
+    if (p.panel.patternSetup)
+    {
+        p.panel.patternSetup = false;
+        notifyStepBank(p);
+    }
     p.previewRequested.store(false, std::memory_order_release);
     p.touchedStep.store(-1, std::memory_order_release);
     if (p.openGestureCount > 0)
@@ -1171,7 +1384,12 @@ bool panelRender(const void* plugin, const sixteen_screen_surface_v1_t* s, bool 
     const bool preview=p.previewRequested.load(std::memory_order_acquire);
     p.panel.dirty |= preview!=p.panel.localPlay;
     p.panel.localPlay=preview;
-    return p.panel.render(*s, full, panelPattern(p), p.values);
+    const auto before = p.panel.shown;
+    p.showEnvelope.store(p.panel.bank == sp16::performPage,std::memory_order_relaxed);
+    const bool painted = p.panel.render(*s, full, panelPattern(p), p.values,
+                                        p.envelopeLevel.load(std::memory_order_relaxed));
+    updateStepReadbacks(p, before);
+    return painted;
 }
 bool panelControlEnabled(const Plugin& p,uint32_t id)
 {
@@ -1181,10 +1399,11 @@ bool panelKnobs(const void* plugin, uint32_t ids[6], char label[SIXTEEN_SCREEN_V
 {
     if (plugin == nullptr || ids == nullptr || label == nullptr) return false;
     const auto& p=panelPlugin(plugin);
-    const auto& bank=sp16::banks[p.panel.bank];
-    for (std::size_t i=0; i<bank.ids.size(); ++i)
-        ids[i]=panelControlEnabled(p,bank.ids[i]) ? bank.ids[i] : SIXTEEN_SCREEN_V1_INVALID_PARAM_ID;
-    std::snprintf(label, SIXTEEN_SCREEN_V1_TAB_NAME_SIZE, "%s", bank.name);
+    const int page = p.panel.knobPage();
+    const auto knobs = p.panel.knobIds(page, panelSteps(p));
+    for (std::size_t i=0; i<knobs.size(); ++i)
+        ids[i]=panelControlEnabled(p,knobs[i]) ? knobs[i] : SIXTEEN_SCREEN_V1_INVALID_PARAM_ID;
+    std::snprintf(label, SIXTEEN_SCREEN_V1_TAB_NAME_SIZE, "%s", p.panel.knobPageName(page));
     return true;
 }
 
@@ -1195,14 +1414,14 @@ bool remoteControlsGet (const clap_plugin* plugin, uint32_t index, clap_remote_c
     if (plugin == nullptr || page == nullptr || index >= std::size (sp16::banks))
         return false;
     const auto& p = of (plugin);
-    const auto& bank = sp16::banks[index];
+    const auto knobs = p.panel.knobIds(int(index), panelSteps(p));
     *page = {};
     std::snprintf (page->section_name, sizeof (page->section_name), "SLINK");
     page->page_id = index;
-    std::snprintf (page->page_name, sizeof (page->page_name), "%s", bank.name);
+    std::snprintf (page->page_name, sizeof (page->page_name), "%s", p.panel.knobPageName(int(index)));
     for (std::size_t i = 0; i < 6; ++i)
     {
-        const uint32_t id = bank.ids[i];
+        const uint32_t id = knobs[i];
         page->param_ids[i] = (id != SIXTEEN_SCREEN_V1_INVALID_PARAM_ID && panelControlEnabled (p, id)) ? id : CLAP_INVALID_ID;
     }
     page->param_ids[6] = CLAP_INVALID_ID;
@@ -1221,33 +1440,81 @@ void pluginOnTimer (const clap_plugin* plugin, clap_id timerId)
 }
 const clap_plugin_timer_support_t timerExtension { pluginOnTimer };
 
+void publishStepEdit (Plugin& p);
+
 bool panelTurnCommon(const void* plugin, int32_t delta, bool suggest)
 {
     if (plugin == nullptr) return false;
     auto& p = panelPlugin(plugin);
-    const int prevBank = p.panel.bank;
-    const bool used = p.panel.turn(delta);
-    if (used)
+    auto& panel = p.panel;
+    if (panel.performPitchEdit && delta != 0)
     {
-        uint32_t ids[2] = { hdui::noParam, hdui::noParam };
-        hdui::Edits none;
-        syncPanelGestures(p, ids, p.panel.activeDragParams(ids), none);
+        const auto& score = panel.shown;
+        if (panel.gesture != sp16::Panel::Gesture::none || score.steps == 0) return true;
+        applyStepRequests(p);
+        const int step = panel.thorn.selectedStep(score);
+        const uint16_t seed = uint16_t(score.seed);
+        const int before = p.manual.seed == seed ? sp16::StepEdits::pitch(p.manual.cells[step]) : 0;
+        const int after = int(std::clamp<int64_t>(int64_t(before)+delta,-127,127));
+        if (before != after)
+        {
+            if (p.manual.seed != seed) p.manual = {};
+            p.manual.seed = seed;
+            p.manual.setPitch(step,after);
+            publishStepEdit(p);
+        }
+        return true;
+    }
+    const int selected = panel.thorn.selected;
+    const bool used = panel.turn(delta, panelSteps(p));
+    if (used && selected != p.panel.thorn.selected)
+    {
+        if (suggest && p.panel.bank == sp16::patternPage && !p.panel.patternSetup)
+            notifyStepBank(p);
         if (p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
     }
-    if (suggest) suggestPanelPage(p, prevBank);
     return used;
 }
-bool panelPushCommon(const void* plugin, bool suggest)
+void auditionPanelStep(Plugin& p, int step)
+{
+    if (valueOf(p,ParamId::mode)>=.5f) return;
+    p.touchedAt.store(steadyMs(),std::memory_order_release);
+    p.touchedStep.store(step,std::memory_order_release);
+    wakePanel(p);
+}
+bool panelPushCommon(const void* plugin, bool suggest, int target = -1)
 {
     if (plugin == nullptr) return false;
     auto& p = panelPlugin(plugin);
-    const int prevBank = p.panel.bank;
-    p.panel.select((p.panel.bank+1) % std::size(sp16::banks));
+    auto& panel = p.panel;
+    const int previousKnobPage = panel.knobPage();
+    const int prevBank = panel.bank, previous = panel.thorn.selectedStep(panel.shown);
+    const bool newStep = target >= 0 && target != previous;
+    if (prevBank == sp16::patternPage)
+    {
+        if (newStep)
+        {
+            panel.release();
+            panel.thorn.selected = target;
+            if (suggest && !panel.patternSetup) notifyStepBank(p);
+        }
+        if (!panel.shown.running)
+            auditionPanelStep(p,std::clamp(panel.thorn.selected,0,panelSteps(p)-1));
+        if (!newStep) return true;
+    }
+    else if (prevBank == sp16::performPage)
+    {
+        if (newStep)
+            panel.thorn.selected = target;
+        panel.setPerformPitchEdit(newStep || !panel.performPitchEdit);
+    }
+    else
+        panel.select((prevBank+1) % std::size(sp16::banks));
     uint32_t ids[2] = { hdui::noParam, hdui::noParam };
     hdui::Edits none;
     syncPanelGestures(p, ids, p.panel.activeDragParams(ids), none);
     if (p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
-    if (suggest) suggestPanelPage(p, prevBank);
+    if (suggest) suggestPanelPage(p, previousKnobPage);
     return true;
 }
 bool panelTurn(const void* plugin, int32_t delta) { return panelTurnCommon(plugin, delta, false); }
@@ -1265,12 +1532,45 @@ void publishStepEdit(Plugin& p)
     }
     p.stepExchange.publish(p.manual);
     p.recallDirty = true;
+    rescanStepValues(p);
     const auto* state=static_cast<const clap_host_state*>(p.host->get_extension(p.host,CLAP_EXT_STATE));
     if (state && state->mark_dirty) state->mark_dirty(p.host);
     wakePanel(p);
 }
 
-bool dragStep(Plugin& p,int x,int y,bool down)
+void applyStepRequests (Plugin& p)
+{
+    if (!p.stepRequestsPending.exchange(false, std::memory_order_acq_rel)) return;
+    const auto score = panelPattern(p);
+    const uint32_t recall = p.recallSerial.load(std::memory_order_acquire) & 127u;
+    auto edited = p.manual.seed == score.seed ? p.manual : sp16::StepEdits {};
+    edited.seed = uint16_t(score.seed);
+    bool changed = false;
+    for (int i = 0; i < sp16::stepParamCount; ++i)
+    {
+        const uint32_t request = p.stepRequests[i].exchange(0, std::memory_order_acq_rel);
+        if (!request) continue;
+        const int step = stepNumber(i), next = int(request & 255u) - 127;
+        if (((request >> 24) & 127u) != recall || uint16_t(request >> 8) != score.seed || step >= score.steps)
+            continue;
+        const auto lane = sp16::StepLane(int(sp16::StepLane::pitch) + stepLane(i));
+        const uint16_t cell = edited.cells[step];
+        if (lane == sp16::StepLane::pitch)
+            edited.setPitch(step, next);
+        else if (sp16::StepEdits::flag(cell, lane, (stepBits(score, lane) >> step) & 1u) != (next != 0))
+            edited.setFlag(step, lane, next != 0);
+        changed |= cell != edited.cells[step];
+    }
+    if (changed)
+    {
+        p.manual = edited;
+        publishStepEdit(p);
+    }
+    else
+        rescanStepValues(p); // discard stale host values when the displayed pattern has already changed
+}
+
+bool dragStep(Plugin& p,int x,int y,bool down,bool suggest)
 {
     auto& panel=p.panel;
     if (panel.shown.seed!=panel.gestureSeed) { panel.release(); return false; }
@@ -1278,24 +1578,20 @@ bool dragStep(Plugin& p,int x,int y,bool down)
     // Keep the original lane and bank while the finger crosses a cell edge.
     const int step=lane==sp16::StepLane::pitch ? panel.startStep : panel.stepAt(x,panel.startY);
     if (step<0 || step>=panel.shown.steps) return true;
-    if (lane==sp16::StepLane::number && !down && y!=panel.startY)
-    {
-        // Only another numbered header may sound during a horizontal scrub.
-        if (panel.bank==sp16::patternPage ? (y<thorn::scoreRow::step || y>=thorn::scoreRow::pitch)
-              : (y<panel.ribbonTop(step) || y>=panel.ribbonTop(step)+14)) return true;
-    }
+    // A scrub auditions cells only while the finger stays in the original row.
+    if (lane==sp16::StepLane::number && !down && !panel.stepHeaderContains(step,y))
+        return true;
     const int previous=panel.finger;
     panel.finger=step;
+    const bool rebind = suggest && panel.thorn.selected != step && panel.bank == sp16::patternPage && !panel.patternSetup;
     panel.thorn.selected=step;
-    panel.dirty |= previous!=step;
+    if (rebind) notifyStepBank(p);
+    if (panel.bank != sp16::patternPage && panel.bank != sp16::performPage)
+        panel.dirty |= previous!=step;
     if (lane==sp16::StepLane::number)
     {
         if (down || previous!=step)
-        {
-            p.touchedAt.store(steadyMs(),std::memory_order_release);
-            p.touchedStep.store(step,std::memory_order_release);
-            wakePanel(p);
-        }
+            auditionPanelStep(p,step);
         return true;
     }
     const int offset=std::clamp(panel.startOffset+int(std::round((panel.startY-y)/7.0)),-127,127);
@@ -1333,14 +1629,35 @@ bool dragControl(Plugin& p,int x,int y)
         edits.set(cutoff,float(std::clamp(x,Panel::plotLeft,Panel::plotRight)-Panel::plotLeft)/(Panel::plotRight-Panel::plotLeft));
         edits.set(resonance,float(Panel::plotBottom-std::clamp(y,Panel::plotTop,Panel::plotBottom))/(Panel::plotBottom-Panel::plotTop));
     }
+    else if (panel.gesture==Panel::Gesture::performXY)
+    {
+        const int pad = panel.performLane;
+        const auto bounds = Panel::performPad(pad);
+        const int horizontal = std::clamp(x,bounds.x,bounds.x+bounds.w-1)-bounds.x;
+        const int vertical = bounds.y+bounds.h-1-std::clamp(y,bounds.y,bounds.y+bounds.h-1);
+        edits.set(Panel::performAxes[pad][0],float(horizontal)/(bounds.w-1));
+        edits.set(Panel::performAxes[pad][1],float(vertical)/(bounds.h-1));
+    }
     else if (panel.gesture==Panel::Gesture::lfoXY)
     {
-        const int left=Panel::lfoLeft(panel.lfoLane), right=Panel::lfoRight(panel.lfoLane);
-        const float u=float(std::clamp(x,left,right)-left)/(right-left);
-        edits.set(panel.lfoLane ? cutoffLfoSpeed : pitchLfoSpeed,lfoMinRate*std::pow(lfoMaxRate/lfoMinRate,u));
-        const float depth=float(Panel::lfoBottom-std::clamp(y,Panel::lfoTop,Panel::lfoBottom))
-                          /(Panel::lfoBottom-Panel::lfoTop);
-        edits.set(panel.lfoLane ? cutoffLfoAmount : pitchLfoAmount,depth);
+        const int lane=panel.lfoLane, left=Panel::padLeft(lane), right=Panel::padLeft(lane+1)-1;
+        constexpr float rateRange = lfoMaxRate / lfoMinRate;
+        constexpr int height = Panel::lfoBottom - Panel::lfoTop;
+        constexpr float fine = .25f;
+        const auto& locks = panel.lfoLocks[lane];
+        if (!locks.rate)
+        {
+            const float rate = locks.depth
+                ? panel.lfoStartRate * std::pow(rateRange, fine * (std::clamp(x,left,right)-panel.startX) / (right-left))
+                : lfoMinRate * std::pow(rateRange, float(std::clamp(x,left,right)-left) / (right-left));
+            edits.set(Panel::lfoRateParam(lane),rate);
+        }
+        if (!locks.depth)
+        {
+            const float depth = locks.rate ? panel.lfoStartDepth + fine * (panel.startY-std::clamp(y,Panel::lfoTop,Panel::lfoBottom)) / height
+                : float(Panel::lfoBottom-std::clamp(y,Panel::lfoTop,Panel::lfoBottom)) / height;
+            edits.set(Panel::lfoDepthParam(lane),depth);
+        }
     }
     else if (panel.gesture==Panel::Gesture::parameter)
     {
@@ -1363,29 +1680,32 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     using Panel=sp16::Panel;
     auto& p = panelPlugin(plugin);
     auto& panel = p.panel;
-    const int prevBank = panel.bank;
+    const int previousKnobPage = panel.knobPage();
     auto finalize = [&] (bool used) {
         uint32_t ids[2] = { hdui::noParam, hdui::noParam };
         hdui::Edits none;
         syncPanelGestures(p, ids, panel.activeDragParams(ids), none);
         if (used && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
-        if (suggest) suggestPanelPage(p, prevBank);
+        if (suggest) suggestPanelPage(p, previousKnobPage);
         return used;
     };
     if (phase == SIXTEEN_TOUCH_UP)
     {
         const bool held=panel.gesture!=Panel::Gesture::none;
+        const bool partialStep = panel.gesture==Panel::Gesture::steps
+            && (panel.bank==sp16::patternPage || panel.bank==sp16::performPage);
         panel.release();
-        panel.dirty |= held;
+        panel.dirty |= held && !partialStep;
         return finalize(held);
     }
     if (phase==SIXTEEN_TOUCH_MOVE)
     {
-        const bool used = panel.gesture==Panel::Gesture::steps ? dragStep(p,x,y,false) : dragControl(p,x,y);
+        const bool used = panel.gesture==Panel::Gesture::steps ? dragStep(p,x,y,false,suggest) : dragControl(p,x,y);
         if (used && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
         return used;
     }
     if (phase!=SIXTEEN_TOUCH_DOWN) return false;
+    applyStepRequests(p);
     panel.release();
     panel.startX=x;
     panel.startY=y;
@@ -1402,10 +1722,17 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         panel.thorn.heldCamera=!panel.thorn.heldCamera;
         return finalize(true);
     }
-    if (panel.bank==sp16::patternPage && x>=528 && x<620 && y>=6 && y<96 && panel.shown.steps>16 && !panel.shown.running)
+    if (sp16::patternSetupButton.contains(x,y))
+    {
+        panel.patternSetup = !panel.patternSetup;
+        panel.dirty = true;
+        notifyStepBank(p);
+        return finalize(true);
+    }
+    if (panel.bank==sp16::patternPage && x>=528 && x<620 && y>=6 && y<96 && panel.shown.steps>16)
     {
         panel.thorn.selected=panel.thorn.selected>=16?0:16;
-        panel.dirty=true;
+        if (suggest && !panel.patternSetup) notifyStepBank(p);
         return finalize(true);
     }
     if (sp16::transportButton.contains(x,y))
@@ -1416,7 +1743,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         wakePanel(p);
         return finalize(true);
     }
-    const bool regen = sp16::regenButton.contains(x,y,2);
+    const bool regen = sp16::regenButton.contains(x,y);
     const bool back = x>=7 && x<72 && y>=50 && y<96;
     if (regen || back)
     {
@@ -1435,7 +1762,18 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         return finalize(true);
     };
     if (x>=72 && x<179 && y>=50 && y<96) return captureParam(ParamId::seed);
-    if (x>=7 && x<122 && y>=252 && y<279) return captureParam(x<37 ? ParamId::root : ParamId::scale);
+    if (x>=sp16::gridLeft && x<sp16::gridLeft+sp16::controls::scaleKey.w && y>=252 && y<279) return captureParam(x<37 ? ParamId::root : ParamId::scale);
+    if (panel.bank==sp16::performPage)
+    {
+        const int pad = Panel::performPadAt(x,y);
+        if (pad>=0)
+        {
+            panel.gesture = Panel::Gesture::performXY;
+            panel.performLane = pad;
+            panel.dirty = true;
+            return finalize(dragControl(p,x,y));
+        }
+    }
     if (panel.bank==sp16::voicePage)
     {
         const int card = panel.ribbonColumnAt(x,y);
@@ -1448,13 +1786,39 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     }
     if (panel.bank==sp16::lfoPage)
     {
-        const int lane=x>=394;
-        const int left=Panel::lfoCardLeft(lane);
-        if (x<left || x>=left+Panel::lfoCardWidth || y<103 || y>=244) return finalize(false);
-        if (y<Panel::lfoTop) return captureParam(x<left+242 ? (lane ? ParamId::cutoffLfoSpeed : ParamId::pitchLfoSpeed)
-                                                   : (lane ? ParamId::cutoffLfoAmount : ParamId::pitchLfoAmount));
+        const int lane=x>=Panel::padLeft(1);
+        const int left=Panel::padLeft(lane);
+        if (x<left || x>=Panel::padLeft(lane+1) || y<103 || y>=244) return finalize(false);
+        auto& locks = panel.lfoLocks[lane];
+        if (Panel::lfoLockCell(lane,0).contains(x,y) || Panel::lfoLockCell(lane,1).contains(x,y))
+        {
+            bool& locked = Panel::lfoLockCell(lane,0).contains(x,y) ? locks.rate : locks.depth;
+            locked = !locked;
+            panel.dirty = true;
+            return finalize(true);
+        }
+        for (int i=0; i<int(LfoShape::count); ++i)
+            if (Panel::lfoShapeCell(lane,i).contains(x,y))
+            {
+                hdui::Edits edits;
+                edits.set(Panel::lfoShapeParam(lane),float(i));
+                uint32_t ids[2] = { hdui::noParam, hdui::noParam };
+                syncPanelGestures(p, ids, 0, edits);
+                return finalize(true);
+            }
+        if (y<Panel::lfoTop)
+            return captureParam(x<left+242 ? Panel::lfoRateParam(lane) : Panel::lfoDepthParam(lane));
+        if (y>Panel::lfoBottom)
+            return finalize(false);
+        if (locks.rate && locks.depth) return finalize(true);
         panel.gesture=Panel::Gesture::lfoXY;
         panel.lfoLane=lane;
+        if (locks.rate || locks.depth)
+        {
+            panel.lfoStartRate = valueOf(p,Panel::lfoRateParam(lane));
+            panel.lfoStartDepth = valueOf(p,Panel::lfoDepthParam(lane));
+            return finalize(true);
+        }
         const bool used = dragControl(p,x,y);
         if (used && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
         return used;
@@ -1474,8 +1838,10 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     const int step=panel.stepAt(x,y);
     if (step<0) return finalize(false);
     panel.lane=panel.bank==sp16::patternPage ? Panel::patternLane(y)
-        : y<panel.ribbonTop(step)+14 ? sp16::StepLane::number : sp16::StepLane::pitch;
-    if (panel.lane==sp16::StepLane::number && valueOf(p,ParamId::mode)>=.5f) return finalize(false);
+        : panel.stepHeaderContains(step,y) ? sp16::StepLane::number : sp16::StepLane::pitch;
+    if (panel.lane==sp16::StepLane::number && valueOf(p,ParamId::mode)>=.5f
+        && panel.bank!=sp16::patternPage && panel.bank!=sp16::performPage)
+        return finalize(false);
     panel.gesture=Panel::Gesture::steps;
     panel.startStep=step;
     panel.gestureSeed=uint16_t(panel.shown.seed);
@@ -1488,7 +1854,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     panel.paintOn=!generated;
     if (panel.lane>=sp16::StepLane::gate && p.manual.seed==panel.gestureSeed)
         panel.paintOn=!sp16::StepEdits::flag(p.manual.cells[step],panel.lane,generated);
-    const bool used = dragStep(p,x,y,true);
+    const bool used = dragStep(p,x,y,true,suggest);
     return finalize(used);
 }
 bool panelTouch(const void* plugin, int32_t phase, int32_t x, int32_t y) { return panelTouchCommon(plugin, phase, x, y, false); }
@@ -1515,7 +1881,7 @@ void panelV2Open (const void* plugin, uint16_t, uint16_t)
             p.screenTimerId = id;
     }
     if (p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
-        p.hostRemote->suggest_page (p.host, (clap_id) p.panel.bank);
+        p.hostRemote->suggest_page (p.host, (clap_id) p.panel.knobPage());
     wakePanel(p);
 }
 void panelV2Close (const void* plugin)
@@ -1541,12 +1907,28 @@ uint32_t panelV2Render (const void* plugin, const sixteen_screen_surface_t* s, b
     const bool preview = p.previewRequested.load(std::memory_order_acquire);
     p.panel.dirty |= preview != p.panel.localPlay;
     p.panel.localPlay = preview;
-    return p.panel.renderV2(s->pixels, s->width, s->height, s->stride, s->now_ms, full, panelPattern(p), p.values, dirty, maxDirty);
+    const auto before = p.panel.shown;
+    p.showEnvelope.store(p.panel.bank == sp16::performPage,std::memory_order_relaxed);
+    const uint32_t painted = p.panel.renderV2(s->pixels, s->width, s->height, s->stride, s->now_ms, full,
+                                             panelPattern(p), p.values,
+                                             p.envelopeLevel.load(std::memory_order_relaxed), dirty, maxDirty);
+    if (p.panel.envelopeAnimating()) askRedraw16(p);
+    updateStepReadbacks(p, before);
+    return painted;
 }
 bool panelV2Touch (const void* plugin, int32_t phase, int32_t x, int32_t y) { return panelTouchCommon(plugin, phase, x, y, true); }
 bool panelV2Turn (const void* plugin, int32_t delta) { return panelTurnCommon(plugin, delta, true); }
 bool panelV2Push (const void* plugin) { return panelPushCommon(plugin, true); }
+bool panelPushAt(const void* plugin, int32_t x, int32_t y)
+{
+    if (!plugin) return false;
+    const auto& panel = panelPlugin(plugin).panel;
+    if (panel.bank != sp16::patternPage && panel.bank != sp16::performPage) return false;
+    const int step = panel.stepAt(x,y);
+    return step >= 0 && panelPushCommon(plugin,true,step);
+}
 
+const SlinkSelectorPointer selectorPointerExtension {panelPushAt};
 const sixteen_plugin_screen_t panelV2Extension { sizeof (sixteen_plugin_screen_t),
                                                  SIXTEEN_SCREEN_VERSION,
                                                  panelV2PreferredSize,
@@ -1564,6 +1946,7 @@ const void* pluginExtension (const clap_plugin*, const char* id)
 #ifdef TBMPC_SP16
     if (std::strcmp(id, SIXTEEN_EXT_SCREEN) == 0) return &panelV2Extension;
     if (std::strcmp(id, SIXTEEN_EXT_SCREEN_V1) == 0) return &panelExtension;
+    if (std::strcmp(id, slinkSelectorPointerExt) == 0) return &selectorPointerExtension;
     if (std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0)
         return &remoteControlsExtension;
     if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerExtension;
@@ -1585,6 +1968,7 @@ void pluginMainThread (const clap_plugin* plugin)
     if (p.textStale.exchange (false, std::memory_order_acquire) && p.hostParams != nullptr && p.hostParams->rescan != nullptr)
         p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_TEXT);
 #ifdef TBMPC_SP16
+    applyStepRequests(p);
     if (p.remoteStale.exchange (false, std::memory_order_acquire) && p.hostRemote != nullptr && p.hostRemote->changed != nullptr)
         p.hostRemote->changed (p.host);
 #endif

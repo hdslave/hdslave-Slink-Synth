@@ -65,7 +65,13 @@ private:
     double held = -1.0e300; // the beat it holds at until the song is past it (none: -1e300)
 };
 
-class SineLfo
+#ifdef TBMPC_SP16
+enum class LfoShape : uint8_t { sine, triangle, square, rampUp, rampDown, count };
+inline constexpr const char* lfoShapeNames[] = {"Sine", "Triangle", "Square", "Ramp Up", "Ramp Down"};
+static_assert(sizeof(lfoShapeNames) / sizeof(lfoShapeNames[0]) == unsigned(LfoShape::count));
+#endif
+
+class ToneLfo
 {
 public:
     void sync() { phase = beat = 0.0; }
@@ -83,9 +89,30 @@ public:
         }
     }
 
-    float valueAt (double at) const
+#ifdef TBMPC_SP16
+    void setShape (LfoShape next) { shape = next; }
+
+    static float waveValue (double phase, LfoShape wave)
     {
-        const double p = phaseAt (at);
+        if (wave == LfoShape::sine) return sineValue(phase);
+        const float cycle = float(phase - std::floor(phase));
+        switch (wave)
+        {
+            case LfoShape::triangle: return cycle < .25f ? 4 * cycle : cycle < .75f ? 2 - 4 * cycle : 4 * cycle - 4;
+            case LfoShape::square: return cycle < .5f ? 1.0f : -1.0f;
+            case LfoShape::rampUp: return 2 * cycle - 1;
+            case LfoShape::rampDown: return 1 - 2 * cycle;
+            default: return sineValue(phase);
+        }
+    }
+    float valueAt (double at) const { return waveValue(phaseAt(at), shape); }
+#else
+    float valueAt (double at) const { return sineValue(phaseAt(at)); }
+#endif
+
+private:
+    static float sineValue (double p)
+    {
         const float cycle = (float) (p - std::floor (p + 0.5));
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
@@ -94,9 +121,11 @@ public:
         return x * (1.0f + x2 * (-1.0f / 6.0f + x2 * (1.0f / 120.0f + x2 * (-1.0f / 5040.0f + x2 / 362880.0f))));
     }
 
-private:
     double phaseAt (double at) const { return phase + (at - beat) * cycles; }
 
     double phase = 0.0, beat = 0.0, cycles = lfoDefaultRate;
+#ifdef TBMPC_SP16
+    LfoShape shape = LfoShape::sine;
+#endif
 };
 } // namespace tbmpc

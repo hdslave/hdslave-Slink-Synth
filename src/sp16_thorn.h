@@ -8,20 +8,23 @@ namespace tbmpc::sp16
 class ThornPage
 {
 public:
+    // The first three baked rows are padding above the animated face.
+    static constexpr int faceX = 717, faceY = -3, faceBottom = faceY+thorn::face.h;
+
     int selected = 0, capturedBank = -1;
     bool heldCamera = false;
 
-    static int columnX(int i) { return 65 + (i*693+8)/16 + (i/4)*5; }
+    // The baked score starts one pixel to the left of the header title card.
+    static constexpr int scoreShift = gridLeft-5;
+    static int columnX(int i) { return 65+scoreShift + (i*693+8)/16 + (i/4)*5; }
 
-    int focusStep(const PatternView& v) const
-    {
-        return v.running ? v.current : std::min(selected,int(v.steps)-1);
-    }
+    int selectedStep(const PatternView& v) const { return std::clamp(selected, 0, std::max(0,int(v.steps)-1)); }
+    int focusStep(const PatternView& v) const { return v.running ? v.current : selectedStep(v); }
 
     int first(const PatternView& v) const
     {
         if (capturedBank>=0) return capturedBank;
-        return v.steps>16 && focusStep(v)>=16 ? 16 : 0;
+        return v.steps>16 && selectedStep(v)>=16 ? 16 : 0;
     }
     int stepAt(const PatternView& v,int x,int y) const
     {
@@ -35,9 +38,9 @@ public:
     }
     static void pitchLabel(const Raster& r, int cv, int x, int y)
     {
-        const int pitch = std::clamp(int(std::lround(cv / 128.0)) + 256, 0, 512);
-        image(r, thorn::pitch, pitch, x, y);
+        image(r,thorn::pitch,pitchFrame(cv),x,y);
     }
+
     static void bankLabel(const Raster& r, int bank, int x, int y)
     {
         image(r, thorn::bankLabel, bank, x, y);
@@ -48,10 +51,14 @@ public:
         image(r, thorn::plotTitle, index, x, y);
     }
 
-    struct DrawFlags { bool header = false, score = false, crest = false, face = false, storm = false; };
+    struct DrawFlags
+    {
+        bool header = false, stepHeader = false, score = false, crest = false, face = false, storm = false;
+        uint16_t columns = 0;
+    };
 
-    bool draw(const Raster& r,const PatternView& v,uint32_t now,bool full,bool updateHeader,bool updateScore,
-              int seed,int button,DrawFlags* flags=nullptr)
+    bool draw(const Raster& r,const PatternView& v,uint32_t now,bool full,bool updateHeader,bool updateStepHeader,
+              bool scoreVisible,bool fullScore,int seed,int button,DrawFlags& flags)
     {
         const uint32_t elapsed = initialized ? now-lastMs : 0;
         initialized = true;
@@ -73,21 +80,27 @@ public:
                 restore(r,186,0,332,6);
                 restore(r,186,96,332,bodyTop-96);
                 restore(r,518,0,199,bodyTop);
-                restore(r,717,58,63,bodyTop-58);
-                restore(r,778,0,2,58);
+                restore(r,faceX,faceBottom,780-faceX,bodyTop-faceBottom);
+                restore(r,faceX+thorn::face.w,0,780-faceX-thorn::face.w,faceBottom);
             }
-            const int offset=first(v), count=std::clamp(int(v.steps)-offset,0,16);
-            const int focus=focusStep(v);
-            const int col=focus-offset;
-            r.tile(controls::counter,std::clamp(focus,0,31),528,20);
-            r.tile(controls::stepTitle,0,533,10);
-            r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),599,78);
-            drawActions(r,button,focus,v.steps);
+            r.tile(controls::regen,0,regenButton.x,regenButton.y);
             r.tile(controls::seedTitle,0,14,55);
             for (int i=0; i<4; ++i)
                 r.tile(controls::hexDigit,(unsigned(seed) >> ((3-i)*4)) & 15,14+11*i,70);
-            for (int i=0;i<20;++i)
+            for (int i=0; i<20; ++i)
                 r.box(72+i*98/20,59,((seed>>(i%16))&1)?4:1,26,i%6?0xff919fbe:0xffced7ff);
+        }
+        else if (updateStepHeader)
+            restore(r,518,0,199,bodyTop);
+        if (updateHeader || updateStepHeader)
+        {
+            const int offset=first(v), count=std::clamp(int(v.steps)-offset,0,16);
+            const int focus=focusStep(v);
+            const int col=selectedStep(v)-offset;
+            r.tile(controls::counter,std::clamp(focus,0,31),528,20);
+            r.tile(controls::stepTitle,0,533,10);
+            r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),599,78);
+            drawTransport(r,button,focus,v.steps);
             if (count)
             {
                 auto trace=[&](int x,int y,int w,int h) {
@@ -104,38 +117,70 @@ public:
                 trace(625,17,77,23);
             }
         }
-        if (updateScore)
+        uint16_t columns = 0;
+        if (scoreVisible)
         {
-            restore(r,0,bodyTop,780,tabTop-bodyTop);
             const int offset = first(v), count = std::clamp(int(v.steps)-offset,0,16);
-            const int focus = focusStep(v);
-            drawScore(r,v,offset,count,focus-offset);
+            const int selection = selectedStep(v), playhead = v.running ? v.current : -1;
+            fullScore |= offset != lastScoreOffset;
+            if (fullScore)
+            {
+                r.box(0,bodyTop,scoreShift,tabTop-bodyTop,bg);
+                restore(r,scoreShift,bodyTop,780-scoreShift,tabTop-bodyTop,scoreShift);
+                r.tile(controls::lane,0,gridLeft,102);
+                drawScore(r,v,offset,count,selection-offset,0,16);
+            }
+            else
+            {
+                const auto changed = [&](int previous, int next) {
+                    if (previous != next)
+                        for (int step : {previous,next})
+                            if (step >= offset && step < offset+count)
+                                columns |= uint16_t(1u << (step-offset));
+                };
+                changed(lastSelection,selection);
+                changed(lastPlayhead,playhead);
+                for (int col=0; col<16; ++col)
+                    if (columns & (1u<<col))
+                    {
+                        restore(r,columnX(col),bodyTop,42,tabTop-bodyTop,scoreShift);
+                        drawScore(r,v,offset,count,selection-offset,col,col+1);
+                    }
+            }
+            lastScoreOffset=offset;
+            lastSelection=selection;
+            lastPlayhead=playhead;
         }
         const bool crestChanged = full || camera!=lastCamera;
         const bool faceChanged = full || face!=lastFace;
         const bool stormChanged = full || storm!=lastStorm;
         if (crestChanged) image(r,thorn::crest,camera,186,6);
-        if (faceChanged) image(r,thorn::face,face,717,0);
+        if (faceChanged) image(r,thorn::face,face,faceX,faceY);
         if (stormChanged)
         {
             r.box(stormX,footerTop,thorn::storm.w,1,bg);
             r.box(stormX,footerBottom-1,thorn::storm.w,1,bg);
             image(r,thorn::storm,storm,stormX,footerTop+1);
-            r.tile(controls::stormRim,0,stormX,footerTop);
+            r.tile(controls::stormRim,0,stormX,footerTop,controls::stormRimClear);
         }
         lastCamera=camera; lastFace=face; lastStorm=storm;
-        if (flags != nullptr)
-            *flags = { updateHeader, updateScore, crestChanged, faceChanged, stormChanged };
-        return updateHeader || updateScore || crestChanged || faceChanged || stormChanged;
+        flags = { updateHeader, updateStepHeader, scoreVisible && fullScore, crestChanged, faceChanged, stormChanged, columns };
+        return updateHeader || updateStepHeader || flags.score || columns != 0 || crestChanged || faceChanged || stormChanged;
     }
 
 private:
+    static int pitchFrame(int cv)
+    {
+        return std::clamp(int(std::lround(cv / 128.0)) + 256, 0, thorn::pitch.count-1);
+    }
+
     uint32_t lastMs = 0;
     uint64_t cameraMs = 0;
     bool initialized = false;
     int lastCamera=-1, lastFace=-1, lastStorm=-1;
+    int lastScoreOffset=-1, lastSelection=-1, lastPlayhead=-1;
 
-    static void drawActions(const Raster& r,int mode,int focus,int steps)
+    static void drawTransport(const Raster& r,int mode,int focus,int steps)
     {
         const auto& t=transportButton;
         r.tile(controls::transport,mode,t.x,t.y);
@@ -143,50 +188,59 @@ private:
         const int visible=std::min(16,steps-(focus/16)*16);
         for (int i=0; i<visible; ++i)
         {
-            const int x=t.x+11+int(std::lround(i*3.72+(i/4)*.92));
+            const int x=t.x+14+int(std::lround(i*3.72+(i/4)*.92));
             if (i==slot) r.box(x,t.y+22,3,2,0xffd6ddff);
             else if (i<slot && (mode==1 || mode==2)) r.box(x,t.y+23,3,1,0xff8f9edc);
         }
-        r.tile(controls::regen,0,regenButton.x,regenButton.y);
     }
 
-    static void restore(const Raster& r,int x,int y,int w,int h)
+    static void restore(const Raster& r,int x,int y,int w,int h,int shiftX=0)
     {
         const auto* plate = slink_sp16_thorn_bank+thorn::backdropOffsets[0];
         for (int row=y; row<y+h; ++row)
-            std::memcpy(r.px+row*r.w+x,plate+4*(row*thorn::backdrop.w+x),4*w);
+            std::memcpy(r.px+row*r.w+x,plate+4*(row*thorn::backdrop.w+x-shiftX),4*w);
     }
 
-    static void drawPitchRail(const Raster& r,const PatternView& v,int offset,int count,int col)
+    static void drawPitchRail(const Raster& r,const PatternView& v,int offset,int count,int col,int first,int last)
     {
         constexpr int top=thorn::scoreRow::pitch, bottom=thorn::scoreRow::note;
-        r.box(columnX(0),top,columnX(15)+42-columnX(0),bottom-top,0xff0b0b19);
-        if (count<=0) return;
+        const int clipLeft=columnX(first), clipRight=columnX(last-1)+41;
+        r.box(clipLeft,top,clipRight-clipLeft+1,bottom-top,0xff0b0b19);
+        const int end = std::min(count,last);
+        if (first>=end) return;
         const auto limits=std::minmax_element(v.pitch,v.pitch+v.steps);
         const int span=std::max(128,int(*limits.second)-int(*limits.first));
         const int mid=(top+bottom)/2;
-        int previousEnd=0, previousY=0;
-        for (int i=0; i<count; ++i)
+        const auto pitchY = [&](int i) {
+            return bottom-4-(int(v.pitch[offset+i])-*limits.first)*(bottom-top-8)/span;
+        };
+        const auto link = [&](int from) {
+            if (((v.slides>>(offset+from))&1u)==0) return;
+            const int x0=columnX(from)+37, x1=columnX(from+1)+4;
+            const int y0=pitchY(from), y1=pitchY(from+1);
+            const auto at = [&](int x) {
+                const double t=double(x-x0)/(x1-x0);
+                return y0+(y1-y0)*t*t*(3-2*t);
+            };
+            const int start=std::max(x0,clipLeft), stop=std::min(x1,clipRight);
+            double previous=at(std::max(x0,start-1));
+            for (int x=start; x<=stop; ++x)
+            {
+                const double y=at(x);
+                r.trace(x,previous,y,0xffb69ce8,10);
+                previous=y;
+            }
+        };
+        for (int i=first; i<end; ++i)
         {
-            const int step=offset+i, x=columnX(i), left=x+4, right=x+37;
-            const int y=bottom-4-(int(v.pitch[step])-*limits.first)*(bottom-top-8)/span;
+            const int step=offset+i, x=columnX(i), y=pitchY(i), left=x+4, right=x+37;
             const bool focus=i==col, gated=(v.gates>>step)&1u;
             const Ink edge=focus ? 0xffe1edff : 0xffb0c8ff;
             if (focus) r.box(x,top,42,bottom-top-1,0xff22223f);
             r.box(x,mid,42,1,focus ? 0xff3a3658 : 0xff211e36);
             r.box(x,mid-1,1,3,0xff49415e);
             if (i%4==0) r.box(x,top,1,bottom-top-1,0xff514760);
-            if (i && ((v.slides>>(step-1))&1u))
-            {
-                double last=previousY;
-                for (int px=previousEnd; px<=left; ++px)
-                {
-                    const double t=double(px-previousEnd)/(left-previousEnd);
-                    const double next=previousY+(y-previousY)*t*t*(3-2*t);
-                    r.trace(px,last,next,0xffb69ce8,10);
-                    last=next;
-                }
-            }
+            if (i>0) link(i-1);
             if (gated)
             {
                 r.box(left,y+1,right-left-2,1,0xff51549a);
@@ -195,9 +249,9 @@ private:
             }
             else
                 for (int px=left; px<right; px+=5) r.box(px,y,3,1,0xff8886b0);
-            previousEnd=right;
-            previousY=y;
         }
+        // Repaint the part of the next connector inside a dirty column.
+        if (end < count) link(end-1);
     }
 
     static void drawSwitches(const Raster& r,int x,uint32_t stepBit,const PatternView& v,bool focus)
@@ -232,13 +286,12 @@ private:
         r.tile(controls::slideMark,state+bool(v.slides&stepBit),x+6,row::slide+3);
     }
 
-    static void drawScore(const Raster& r,const PatternView& v,int offset,int count,int col)
+    static void drawScore(const Raster& r,const PatternView& v,int offset,int count,int col,int first,int last)
     {
         namespace row=thorn::scoreRow;
-        if (col>=0 && col<count) image(r,thorn::selected,0,columnX(col),row::step);
-        r.tile(controls::lane,0,5,102);
-        drawPitchRail(r,v,offset,count,col);
-        for (int i=0; i<16; ++i)
+        if (col>=first && col<last && col<count) image(r,thorn::selected,0,columnX(col),row::step);
+        drawPitchRail(r,v,offset,count,col,first,last);
+        for (int i=first; i<last; ++i)
         {
             const int index=offset+i, x=columnX(i);
             const bool active=i==col && i<count;
@@ -247,6 +300,7 @@ private:
             drawSwitches(r,x,i<count ? (1u<<index) : 0u,v,active);
             if (i>=count) continue;
             r.tile(controls::stepNumber,index,x,row::step);
+            if (v.running && v.current == index) r.box(x+5,row::pitch-2,32,2,paper);
             pitchLabel(r,v.pitch[index],x,(row::note+row::gate-thorn::pitch.h)/2);
         }
     }
@@ -258,7 +312,15 @@ private:
         const auto* palette=reinterpret_cast<const uint32_t*>(
             img.paletteOffset ? slink_sp16_thorn_bank+img.paletteOffset : data);
         if (!img.paletteOffset) data+=1024;
-        for (int row=0;row<img.h;++row)
+        const int firstRow = std::max(0,-y);
+        for (int row=0; row<firstRow; ++row)
+            for (int col=0; col<img.w;)
+            {
+                const int code=*data++, len=(code&127)+1;
+                data += (code&128) ? 1 : len;
+                col += len;
+            }
+        for (int row=firstRow;row<img.h;++row)
         {
             auto* dest=r.px+(row+y)*r.w+x;
             for(int col=0;col<img.w;)

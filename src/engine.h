@@ -161,6 +161,7 @@ public:
     void setStepEdits(const sp16::StepEdits& edits) { seq.setStepEdits(edits); }
 #endif
     const Tb3po& sequencer() const { return seq; }
+    float filterEnvelope() const { return voice.filterEnvelope(); }
     bool running() const { return playing && ! notesMode; }
 
     // A MIDI note. TB-3PO: a step pad plays its step (at the next sound, after this frame's other events, so a knob
