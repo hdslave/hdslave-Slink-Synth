@@ -45,6 +45,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -658,7 +659,12 @@ struct Host : Unknown<IHostApplication>
 struct Handler : IComponentHandler, IComponentHandler2
 {
     int restarts = 0, begins = 0, ends = 0, dirty = 0;
+    // The host's view of each edit: a begin for an edit already open, an end for none, or a value outside its edit
+    // breaks it. And where each end came: the edits the host had been told by then.
+    std::set<ParamID> open;
+    int nested = 0, stray = 0, outside = 0;
     std::vector<std::pair<ParamID, ParamValue>> edits;
+    std::vector<std::pair<ParamID, size_t>> endsAt;
     uint32 PLUGIN_API addRef() override { return 1; }
     uint32 PLUGIN_API release() override { return 1; }
     tresult PLUGIN_API queryInterface (const TUID id, void** object) override
@@ -670,19 +676,23 @@ struct Handler : IComponentHandler, IComponentHandler2
             *object = static_cast<IComponentHandler2*> (this);
         return *object ? kResultOk : kNoInterface;
     }
-    tresult PLUGIN_API beginEdit (ParamID) override
+    tresult PLUGIN_API beginEdit (ParamID id) override
     {
         ++begins;
+        nested += open.insert (id).second ? 0 : 1;
         return kResultOk;
     }
     tresult PLUGIN_API performEdit (ParamID id, ParamValue v) override
     {
+        outside += open.count (id) ? 0 : 1;
         edits.emplace_back (id, v);
         return kResultOk;
     }
-    tresult PLUGIN_API endEdit (ParamID) override
+    tresult PLUGIN_API endEdit (ParamID id) override
     {
         ++ends;
+        stray += open.erase (id) ? 0 : 1;
+        endsAt.emplace_back (id, edits.size());
         return kResultOk;
     }
     tresult PLUGIN_API restartComponent (int32) override
@@ -869,6 +879,12 @@ struct VstSynth
     {
         processor->setProcessing (false);
         component->setActive (false);
+        // Whatever a check did, the host never saw a begin for an edit already open, an end for none, or a value
+        // outside its edit.
+        if (handler.nested || handler.stray || handler.outside)
+            std::fprintf (stderr, "the host saw %d nested begins, %d stray ends and %d values outside an edit\n",
+                          handler.nested, handler.stray, handler.outside);
+        CHECK (!handler.nested && !handler.stray && !handler.outside);
         midi->release();
         controller->release();
         processor->release();
@@ -2009,6 +2025,11 @@ int main (int argc, char** argv)
         //    the drag is one new edit the host is told about, and the release ends it once.
         VstSynth vst;
         processVst (vst, 256, {}, {}, nullptr);
+        // Idle ticks until the host has the edit events a check expects. Under Rosetta the editor's first frames can
+        // keep the main thread busy past a single tick.
+        auto pumpUntil = [] (const std::function<bool()>& done) {
+            for (int i = 0; i < 200 && !done(); ++i) pumpMainThread (0.01);
+        };
         withPanel (vst, [&] {
             const auto r = layout().slots[size_t (cutoff)];
             const float x = r.x + r.w / 2.0f, y = r.y + r.h / 2.0f;
@@ -2016,17 +2037,17 @@ int main (int argc, char** argv)
             vstMouse (0, x, y);
             vstMouse (1, x, y + 20);
             processVst (vst, 256, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.begins == begins + 1; });
             CHECK (vst.handler.begins == begins + 1 && vst.handler.ends == ends);
             vst.processor->setProcessing (false);
             vst.component->setActive (false);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.ends == ends + 1; });
             CHECK (vst.handler.ends == ends + 1);
             vst.start();
             vst.handler.edits.clear();
             vstMouse (1, x, y + 40);
             processVst (vst, 256, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.begins == begins + 2 && !vst.handler.edits.empty(); });
             const bool told = std::any_of (vst.handler.edits.begin(), vst.handler.edits.end(),
                                            [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
             if (!told || vst.handler.begins != begins + 2)
@@ -2035,7 +2056,7 @@ int main (int argc, char** argv)
             CHECK (told && vst.handler.begins == begins + 2 && vst.handler.ends == ends + 1);
             vstMouse (2, x, y + 40);
             processVst (vst, 256, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.ends == ends + 2; });
             CHECK (vst.handler.begins == begins + 2 && vst.handler.ends == ends + 2);
 
             // The host deactivates, the drag goes on while it is inactive, and the host calls setActive(false) once
@@ -2043,13 +2064,14 @@ int main (int argc, char** argv)
             vstMouse (0, x, y);
             vstMouse (1, x, y - 20);
             processVst (vst, 256, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.begins == begins + 3; });
             const int begins2 = vst.handler.begins, ends2 = vst.handler.ends;
             vst.processor->setProcessing (false);
             vst.component->setActive (false);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.ends == ends2 + 1; });
             vstMouse (1, x, y - 30);
-            pumpMainThread (0.3); // the idle tick hands the inactive plug-in's edit to the host
+            // the idle tick hands the inactive plug-in's edit to the host
+            pumpUntil ([&] { return vst.handler.begins == begins2 + 1; });
             CHECK (vst.handler.begins == begins2 + 1 && vst.handler.ends == ends2 + 1);
             vst.component->setActive (false);
             pumpMainThread (0.05);
@@ -2057,7 +2079,8 @@ int main (int argc, char** argv)
             vst.handler.edits.clear();
             vstMouse (1, x, y - 40);
             processVst (vst, 256, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            // An end the second deactivation queued would reach the host ahead of this value.
+            pumpUntil ([&] { return !vst.handler.edits.empty(); });
             const bool toldAgain = std::any_of (vst.handler.edits.begin(), vst.handler.edits.end(),
                                                 [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
             if (!toldAgain || vst.handler.ends != ends2 + 1)
@@ -2066,10 +2089,68 @@ int main (int argc, char** argv)
             CHECK (toldAgain && vst.handler.begins == begins2 + 1 && vst.handler.ends == ends2 + 1);
             vstMouse (2, x, y - 40);
             processVst (vst, 256, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            pumpUntil ([&] { return vst.handler.ends == ends2 + 2; });
             CHECK (vst.handler.begins == begins2 + 1 && vst.handler.ends == ends2 + 2);
+
+            // The host deactivates after a long drag has filled the adapter's queue to the controller (its idle tick
+            // has not run), and the drag goes on before the next tick. The deactivate's end follows the edits queued
+            // before it, and the rest of the drag is one new edit after that end.
+            CHECK (vst.handler.open.empty() && !vst.handler.nested && !vst.handler.stray && !vst.handler.outside);
+            const int begins3 = vst.handler.begins, ends3 = vst.handler.ends;
+            vst.handler.edits.clear();
+            vst.handler.endsAt.clear();
+            vstMouse (0, x, y);
+            vstMouse (1, x, y - 12);
+            processVst (vst, 128, {}, {}, nullptr);
+            pumpUntil ([&] { return vst.handler.begins == begins3 + 1; });
+            CHECK (vst.handler.begins == begins3 + 1 && vst.handler.ends == ends3);
+            const size_t queuedFrom = vst.handler.edits.size(); // the press has reached the host: the queue is empty
+            for (int batch = 0; batch < 65; ++batch)
+            {
+                for (int move = 0; move < 128; ++move)
+                    vstMouse (1, x, y - (move % 2 ? 8 : 12));
+                processVst (vst, 128, {}, {}, nullptr);
+            }
+            vst.processor->setProcessing (false);
+            vst.component->setActive (false);
+            vst.start();
+            vstMouse (1, x, y - 19);
+            processVst (vst, 128, {}, {}, nullptr);
+            vst.processor->setProcessing (false); // and once more while the end still waits
+            vst.component->setActive (false);
+            vst.start();
+            for (int batch = 0; batch < 4; ++batch)
+            {
+                vstMouse (1, x, y - 20 - batch);
+                processVst (vst, 128, {}, {}, nullptr);
+            }
+            for (int i = 0; i < 5; ++i)
+            {
+                processVst (vst, 128, {}, {}, nullptr);
+                pumpMainThread (0.05);
+            }
+            vstMouse (2, x, y - 23);
+            for (int i = 0; i < 5; ++i)
+            {
+                processVst (vst, 128, {}, {}, nullptr);
+                pumpMainThread (0.05);
+            }
+            pumpUntil ([&] { return vst.handler.ends >= ends3 + 2; });
+            const auto last = std::find_if (vst.handler.edits.rbegin(), vst.handler.edits.rend(),
+                                            [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
+            const bool lastHeld = last != vst.handler.edits.rend() && std::abs (last->second - valueIn (saveVst (vst), cutoff)) < 1e-6;
+            if (vst.handler.nested || vst.handler.stray || !vst.handler.open.empty() || !lastHeld)
+                std::fprintf (stderr, "8n: with a full queue: %d nested begins, %d stray ends, %d left open, %d begins, %d ends, last value %s\n",
+                              vst.handler.nested, vst.handler.stray, int (vst.handler.open.size()), vst.handler.begins - begins3,
+                              vst.handler.ends - ends3, lastHeld ? "held" : "lost");
+            CHECK (!vst.handler.nested && !vst.handler.stray && !vst.handler.outside && vst.handler.open.empty() && lastHeld);
+            CHECK (vst.handler.begins == begins3 + 2 && vst.handler.ends == ends3 + 2);
+            // The queue was full (it holds 8191 events) when the host deactivated, and every one of them reached the
+            // host before the deactivation's end.
+            CHECK (!vst.handler.endsAt.empty() && vst.handler.endsAt[0].first == ParamID (cutoff) &&
+                   vst.handler.endsAt[0].second - queuedFrom == 8191);
         });
-        std::printf ("ok  a drag across host deactivations, even a repeated one, goes on as one new edit and ends once\n");
+        std::printf ("ok  a drag across host deactivations, even a repeated one or one with a full queue, goes on as one new edit and ends once\n");
     }
 #endif
 

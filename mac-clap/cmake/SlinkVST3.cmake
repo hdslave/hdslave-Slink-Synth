@@ -193,6 +193,13 @@ slink_patch(processor [=[  if (!state)
 # 19. The adapter ends the host edits still open only when the plug-in is really deactivated, the moment the plug-in
 #     is told. It ended them on every setActive(false), even when already inactive, without telling the plug-in: a
 #     drag that went on across a second deactivation then reached the host as plain values, not as an edit.
+# 20. And those ends never overwrite the queue to the controller. A long drag can fill it before the host's idle tick
+#     runs, and pushing onto a full queue empties it: every edit in it was lost, and the first end with them, and the
+#     drag's next value began an edit the host still had open. An end that has no room waits for the edits queued
+#     before it, and the idle tick hands it on right after the last of those. Until then the queue is full, so nothing
+#     queued later can come before it. The whole deactivation holds the idle tick's lock: a host that deactivates off
+#     the main thread can't have the tick flush the plug-in's edits between its deactivate and these ends, or use the
+#     process adapter while it is deleted.
 slink_patch(processor [=[    if (_active)
     {
       _plugin->deactivate();
@@ -209,7 +216,8 @@ slink_patch(processor [=[    if (_active)
       onEndEdit(id);
     }
     _gesturedparameters.clear();]=]
-    [=[    const bool wasActive = _active;
+    [=[    std::lock_guard<std::recursive_mutex> mainThreadGuard(_mainThreadLock);
+    const bool wasActive = _active;
     if (_active)
     {
       _plugin->deactivate();
@@ -225,11 +233,32 @@ slink_patch(processor [=[    if (_active)
     {
       for (auto id : _gesturedparameters)
       {
-        onEndEdit(id);
+        if (!_queueToUI.tryPush(endEvent(id)))
+        {
+          // Full: it holds exactly the slots a full queue holds, all of them queued before this end.
+          if (_endsAfterQueued.empty()) _queuedBeforeEnds = queueSlots(_queueToUI);
+          _endsAfterQueued.push_back(id);
+        }
       }
       _gesturedparameters.clear();
     }]=]
     "the edits ended at deactivation")
+slink_patch(processor [=[      case queueEvent::type_t::editend:
+        endEdit(n._data._id);
+        break;
+    }]=]
+    [=[      case queueEvent::type_t::editend:
+        endEdit(n._data._id);
+        break;
+    }
+    if (!_endsAfterQueued.empty() && --_queuedBeforeEnds == 0)
+    {
+      // Taken out first: the host's endEdit could deactivate the plug-in again and queue new waiting ends.
+      const auto ends = std::move(_endsAfterQueued);
+      _endsAfterQueued.clear();
+      for (auto id : ends) endEdit(id);
+    }]=]
+    "the ends that waited for a full queue")
 
 # 11. Parameter flushes the host never processes. A host may leave processing on but stop calling process (a
 #     suspended track): the flush the editor asked for then waits for no block. When no block has come for 100 ms,
@@ -502,7 +531,14 @@ slink_patch(class "  std::atomic<int64_t> _presetIndexInEffect{-1};"
   std::atomic<double> _adoptRate{48000.0};
   std::atomic<int64_t> _hostPick{-1};
   std::atomic<int64_t> _selectorMovedTo{-1};
-  std::atomic<uint64_t> _selectorSettleUntil{0};]=]
+  std::atomic<uint64_t> _selectorSettleUntil{0};
+
+  // Slink: the edits a deactivation ended while the queue to the controller was full, and how many queued events the
+  // idle tick hands on before them. Both are used under _mainThreadLock only.
+  template <typename T, uint32_t Q>
+  static constexpr uint32_t queueSlots(const ClapWrapper::detail::shared::fixedqueue<T, Q> &) { return Q - 1; }
+  std::vector<clap_id> _endsAfterQueued;
+  uint32_t _queuedBeforeEnds = 0;]=]
     "the VST3 wrapper's members")
 set(entry_src "${adapter_src}/wrapasvst3_entry.cpp")
 file(READ "${entry_src}" entry)
