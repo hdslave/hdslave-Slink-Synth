@@ -177,7 +177,6 @@ std::string noteName(int pitch)
 }
 void mark(Canvas& c, int lane, int x, int y, int size, uint32_t color)
 {
-    if (lane == 2) c.fill(x - size, y - 2, 2 * size + 1, 4, color);
     if (lane == 3)
         for (int j = 0; j <= size; ++j)
             c.fill(x - j, y - size / 2 + j, 2 * j + 1, 1, color);
@@ -405,36 +404,23 @@ void PanelUI::paintRibbon()
         controlText(c_, {r.x + r.w - pad - valueW, r.y, valueW, r.h}, readings_[slot].text, font::normal,
                     enabled ? light : disabledValue, .96f, 2);
     }
-    const Rect r = layout_.legend;
-    faceplate(c_, r, 0xff241c34, 0xff141020, 0xff4a405c);
-    constexpr const char* names[]{"Gate", "Accent", "Slide"};
-    const int pad = 5, gap = 14, symbol = 13;
-    int total = gap * 2;
-    for (const char* name : names) total += symbol + pad + textWidth(name, font::normal);
-    int x = r.x + (r.w - total) / 2;
-    for (int i = 0; i < 3; ++i)
-    {
-        const int w = textWidth(names[i], font::normal);
-        mark(c_, i + 2, x + symbol / 2, r.y + r.h / 2, 5, i == 0 ? steel : light);
-        controlText(c_, {x + symbol + pad, r.y, w + 1, r.h}, names[i], font::normal, light);
-        x += symbol + pad + w + gap;
-    }
 }
 
-// A pair of traces runs between the parameter readouts and the score legend.
 // Each gate opens the traces, an accent widens them, and the playhead lights the join.
 Rect PanelUI::paintPulseTrace()
 {
     const int left = layout_.ribbon[1].x + layout_.ribbon[1].w + 3;
-    const Rect area{left,layout_.caption.y,layout_.legend.x-left-3,layout_.caption.h};
+    const Rect row = layout_.caption;
+    const Rect area{left, row.y, row.x + row.w - left, row.h};
     if (area.w < 8) return {};
     c_.fill(area,ground);
     const int count = std::clamp(int(pattern_.steps),0,32);
     if (!count) return area;
     const float cy = area.y+area.h*.53f;
+    const float w = float(area.w) / count;
     for (int i=0; i<count; ++i)
     {
-        const float x=left+area.w*float(i)/count, w=float(area.w)/count;
+        const float x = left + .5f + i * w;
         const bool gate=(pattern_.gates>>i)&1u, accent=(pattern_.accents>>i)&1u;
         const bool live = i==focus();
         const uint32_t upper=live ? ice : 0xff74708e, lower=live ? lilac : 0xff48405c;

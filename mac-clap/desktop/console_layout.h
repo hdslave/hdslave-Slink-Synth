@@ -68,7 +68,7 @@ struct ConsoleLayout
     std::array<Rect, slotCount> slots{};
     std::array<Rect, 2> ribbon{}, keyFields{};
     Rect toolbar, status, mast, brand, logo, crest, transport, facePanel, face, counter, play, regenKey;
-    Rect caption, score, grid, footer, keyScale, storm, legend;
+    Rect caption, score, grid, footer, keyScale, storm;
     int headerHeight = 0, gutter = 0;
 
     static constexpr int headerGap = 4;
@@ -151,8 +151,6 @@ struct ConsoleLayout
         for (int i = 0; i < 2; ++i)
             ribbon[i] = {margin + i * readW, caption.y + 1, readW - 4, captionH - 3};
         arrangeHeader();
-        const int legendW = std::clamp(usable / 4, 225, 288);
-        legend = {margin + usable - legendW, caption.y + 1, legendW, captionH - 3};
 
         score = {margin, caption.y + captionH + 2, usable, std::clamp(height * 24 / 100, 130, 370)};
         gutter = std::clamp(usable * 74 / 1000, 66, 104);
