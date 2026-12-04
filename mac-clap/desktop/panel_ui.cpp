@@ -878,6 +878,14 @@ void PanelUI::mouseExit()
     hover_ = hoverStep_ = hoverLane_ = -1;
 }
 
+void PanelUI::releaseTouches()
+{
+    // No finger is down, so any contact still holding a pad or control lost its lift. The mouse keeps its drag.
+    for (int plot = pitchPlot; plot < slotCount; ++plot)
+        if (const auto owner = padOwners_[plot - pitchPlot]; owner && owner != mouseOwner) endPlot(plot);
+    if (controlTouch_) touch(TouchPhase::cancel, controlTouch_, 0, 0);
+}
+
 void PanelUI::cancelPointer()
 {
     finishDrag();

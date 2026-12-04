@@ -34,7 +34,8 @@ struct PlatformGui
     int lastClientW = 0, lastClientH = 0;
     bool trackingMouse = false;
     bool releasingCapture = false;
-    bool registeredTouch = false, padMouse = false;
+    bool registeredTouch = false;
+    hdslave_desktop::TouchRouter touchRouter;
     bool movePending = false;
     float moveX = 0.f, moveY = 0.f;
     uint32_t moveMods = 0;
@@ -175,11 +176,18 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST &&
         (GetMessageExtraInfo() & kFingerSignatureMask) == kFingerSignature)
     {
-        // Decided once per promoted press, so a later finger cannot strand this press's button-up.
-        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK)
-            gui->padMouse = gui->plugin->ui->isPadAt(GET_X_LPARAM(lParam) * gui->logicalPerPixelX,
-                                                     GET_Y_LPARAM(lParam) * gui->logicalPerPixelY);
-        if (gui->padMouse && !(msg == WM_LBUTTONUP && GetCapture() == hwnd)) return 0;
+        using Mouse = hdslave_desktop::TouchRouter::Mouse;
+        const bool doublePress = msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDBLCLK || msg == WM_MBUTTONDBLCLK;
+        auto kind = doublePress ? Mouse::doublePress
+                  : msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN ? Mouse::press
+                  : msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP ? Mouse::release
+                  : Mouse::move;
+        if (!gui->touchRouter.promoted(kind, GET_X_LPARAM(lParam) * gui->logicalPerPixelX,
+                                       GET_Y_LPARAM(lParam) * gui->logicalPerPixelY, *gui->plugin->ui))
+            return 0;
+        // The first tap of this double tap went to a pad, so the control sees a single press.
+        if (doublePress && kind == Mouse::press)
+            msg = msg == WM_LBUTTONDBLCLK ? WM_LBUTTONDOWN : msg == WM_RBUTTONDBLCLK ? WM_RBUTTONDOWN : WM_MBUTTONDOWN;
     }
 
     switch (msg)
@@ -192,25 +200,21 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (inputs.empty() || !GetTouchInputInfo(handle, UINT(inputs.size()), inputs.data(), sizeof(TOUCHINPUT)))
                 break; // DefWindowProc takes ownership of the handle.
             CloseTouchInputHandle(handle);
+            std::vector<hdslave_desktop::TouchRouter::Contact> contacts;
+            contacts.reserve(inputs.size());
             for (const auto& input : inputs)
             {
-                const uint64_t contact = uint64_t(input.dwID) + 1;
-                const auto phase = (input.dwFlags & TOUCHEVENTF_UP) ? TouchPhase::up :
-                                   (input.dwFlags & TOUCHEVENTF_DOWN) ? TouchPhase::down : TouchPhase::move;
                 POINT pt{TOUCH_COORD_TO_PIXEL(input.x), TOUCH_COORD_TO_PIXEL(input.y)};
                 physicalToLogical(hwnd, pt);
-                if (!ScreenToClient(hwnd, &pt))
-                {
-                    // Never lose a lift: it would leave the pad's gestures open.
-                    if (phase == TouchPhase::up) gui->plugin->ui->touch(TouchPhase::cancel, contact, 0, 0);
-                    continue;
-                }
-                const float x = pt.x * gui->logicalPerPixelX, y = pt.y * gui->logicalPerPixelY;
-                // Promoted mouse is suppressed on pads, so the finger takes focus as a click would.
-                if (phase == TouchPhase::down && (input.dwFlags & TOUCHEVENTF_PRIMARY) && gui->plugin->ui->isPadAt(x, y))
-                    SetFocus(hwnd);
-                gui->plugin->ui->touch(phase, contact, x, y);
+                const bool located = ScreenToClient(hwnd, &pt) != FALSE;
+                contacts.push_back({uint64_t(input.dwID) + 1,
+                                    (input.dwFlags & TOUCHEVENTF_UP) ? TouchPhase::up :
+                                    (input.dwFlags & TOUCHEVENTF_DOWN) ? TouchPhase::down : TouchPhase::move,
+                                    (input.dwFlags & TOUCHEVENTF_PRIMARY) != 0, located,
+                                    pt.x * gui->logicalPerPixelX, pt.y * gui->logicalPerPixelY});
             }
+            // Promoted mouse is dropped on pads, so the finger takes focus as a click would.
+            if (gui->touchRouter.contacts(contacts.data(), contacts.size(), *gui->plugin->ui)) SetFocus(hwnd);
             // Apply audio edits immediately; the existing display timer presents the whole batch.
             return 0;
         }

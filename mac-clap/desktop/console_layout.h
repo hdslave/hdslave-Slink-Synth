@@ -76,17 +76,20 @@ struct ConsoleLayout
     // Wide windows add room between the two controls printed on each side plate.
     // Keep their lettering and click targets at the same scale as the plate artwork.
     static int printWidth(Rect panel) { return std::min(panel.w, panel.h * 5 / 2); }
-    static int split(Rect art) { return art.x == headerArt::brand.x ? 70 : 621; }
-    static int plateX(int x, Rect art, Rect panel)
+    // The art column where the room opens: Seed meets Seed Back at 71, Play follows the counter at 621.
+    static int split(Rect art) { return art.x == headerArt::brand.x ? 71 : 621; }
+    static int plateX(int x, Rect art, Rect panel, bool rightEdge = false)
     {
         const int w = printWidth(panel);
-        return panel.x + ((x - art.x) * w + art.w / 2) / art.w + (x >= split(art) ? panel.w - w : 0);
+        // A control ending at the split stays left of the room, so no click target spans it.
+        const bool after = rightEdge ? x > split(art) : x >= split(art);
+        return panel.x + ((x - art.x) * w + art.w / 2) / art.w + (after ? panel.w - w : 0);
     }
     static Rect placeInPlate(Rect part, Rect art, Rect panel)
     {
         const auto y = [&](int v) { return panel.y + ((v - art.y) * panel.h + art.h / 2) / art.h; };
         const int x = plateX(part.x, art, panel);
-        return {x, y(part.y), plateX(part.x + part.w, art, panel) - x, y(part.y + part.h) - y(part.y)};
+        return {x, y(part.y), plateX(part.x + part.w, art, panel, true) - x, y(part.y + part.h) - y(part.y)};
     }
     Rect brandRect(Rect part) const { return placeInPlate(part, headerArt::brand, brand); }
     Rect transportRect(Rect part) const { return placeInPlate(part, headerArt::transport, transport); }

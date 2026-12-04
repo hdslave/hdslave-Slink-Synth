@@ -3,6 +3,7 @@
 #include "console_layout.h"
 #include "footer_storm.h"
 #include "header_plate.h"
+#include "touch_router.h"
 #include <array>
 
 namespace hdslave_desktop
@@ -14,7 +15,6 @@ enum Mods : uint32_t
     kModCmd = 4,
     kModTouch = 8
 };
-enum class TouchPhase { down, move, up, cancel };
 
 class PanelUI
 {
@@ -38,6 +38,7 @@ class PanelUI
     int height() const { return h_; }
     double lastRenderMs() const { return renderMs_; }
     bool touch(TouchPhase phase, uint64_t contact, float x, float y, bool allowControls = false);
+    void releaseTouches(); // every finger has lifted: let go of what lost lifts still hold
     bool isPadAt(float x, float y) const;
     void mouseDown(float x, float y, int button, uint32_t mods, int clicks);
     void mouseMove(float x, float y, uint32_t mods);

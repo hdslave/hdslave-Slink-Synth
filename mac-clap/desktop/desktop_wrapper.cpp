@@ -1275,6 +1275,7 @@ void debugUiMouse (const clap_plugin_t* p, int kind, float x, float y, int butto
     else if (kind >= 5 && kind <= 8)
         dp.ui->touch(static_cast<TouchPhase>(kind - 5), uint64_t(button), x, y, true);
     else if (kind == 9) dp.ui->key (button);
+    else if (kind == 10) dp.ui->releaseTouches();
 }
 int debugPresetCount (const clap_plugin_t* p) { return int (of (p).presets.size()); }
 bool debugPresetLoad (const clap_plugin_t* p, int index) { return of (p).loadPresetByIndex (index); }

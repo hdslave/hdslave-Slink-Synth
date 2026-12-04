@@ -29,14 +29,14 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 | --- | --- |
 | MPC Sample with hdslaveOS or Melodee | [Slink 0.9.21 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-MPC-Sample.zip) |
 | SP-16 with hdslaveOS-SP16 | [Slink 0.9.21 for hdslaveOS-SP16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-SP-16.zip) |
-| macOS, Apple Silicon and Intel | [Slink 0.9.21 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-macOS-universal.zip) |
-| Windows x64 | [Slink 0.9.21 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-Windows-x64.zip) |
+| macOS, Apple Silicon and Intel | [Slink 0.9.22 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.22/Slink-0.9.22-macOS-universal.zip) |
+| Windows x64 | [Slink 0.9.22 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.22/Slink-0.9.22-Windows-x64.zip) |
 
-[Release notes](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · [SHA-256 checksums](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
+Release notes: [0.9.22 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.22) · [0.9.21 for MPC Sample and SP-16](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · SHA-256 checksums: [0.9.22](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.22/SHA256SUMS.txt) · [0.9.21](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
-On MPC, open **Step Edit** to select and audition steps. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. [Desktop controls and installation](mac-clap/README.md)
+On MPC, open **Step Edit** to select and audition steps. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. Desktop 0.9.22 lets a touch screen play two XY pads at once, one finger each. [Desktop controls and installation](mac-clap/README.md)
 
 Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.21).
 

@@ -1,6 +1,7 @@
 #include <clap/clap.h>
 #include "../desktop/panel_presentation.h"
 #include "../desktop/console_layout.h"
+#include "../desktop/touch_router.h"
 #include "../src/tb3po.h"
 #include <clap/ext/draft/transport-control.h>
 
@@ -77,6 +78,84 @@ bool testProjectSwitch()
 }
 
 // Replay exactly the invalidated logical rectangles into a simulated Retina window.
+// Windows' WM_TOUCH contacts and the mouse it promotes from the primary finger, decided without a digitizer.
+bool testTouchRouter()
+{
+    using hdslave_desktop::TouchPhase;
+    using Router = hdslave_desktop::TouchRouter;
+    using Mouse = Router::Mouse;
+    struct Panel
+    {
+        // A pad covers x < 100; ordinary controls lie to its right.
+        std::vector<std::string> log;
+        bool isPadAt(float x, float) const { return x < 100; }
+        bool touch(TouchPhase phase, uint64_t id, float x, float y)
+        {
+            log.push_back("touch " + std::to_string(int(phase)) + " " + std::to_string(id));
+            (void) y;
+            return phase == TouchPhase::down && isPadAt(x, y);
+        }
+        void releaseTouches() { log.push_back("release"); }
+    };
+    bool ok = true;
+    const auto check = [&](bool pass, const char* what) {
+        if (!pass) std::fprintf(stderr, "FAIL: touch router: %s\n", what);
+        ok = ok && pass;
+    };
+    const auto pass = [](Router& r, Mouse kind, float x, const Panel& panel) { return r.promoted(kind, x, 10, panel); };
+    {
+        // The finger's own contact decides a promoted press, even when the rounded mouse point crosses the pad edge.
+        Router r; Panel panel;
+        const Router::Contact down{7, TouchPhase::down, true, true, 99.6f, 10};
+        check(r.contacts(&down, 1, panel), "a primary finger on a pad takes focus");
+        check(!pass(r, Mouse::move, 100, panel) && !pass(r, Mouse::press, 100, panel) &&
+              !pass(r, Mouse::move, 130, panel) && !pass(r, Mouse::release, 130, panel),
+              "a finger held on a pad keeps its promoted mouse off the control beside it");
+        const Router::Contact up{7, TouchPhase::up, true, true, 130, 10};
+        r.contacts(&up, 1, panel);
+        const Router::Contact beside{8, TouchPhase::down, true, true, 100.4f, 10};
+        check(!r.contacts(&beside, 1, panel), "a finger beside a pad leaves focus to its click");
+        check(pass(r, Mouse::press, 99, panel) && pass(r, Mouse::move, 60, panel) && pass(r, Mouse::release, 60, panel),
+              "a finger that landed on a control drives it through the promoted mouse");
+    }
+    {
+        // Without a live WM_TOUCH decision the press point decides, once per press, including press-and-hold.
+        Router r; Panel panel;
+        check(!pass(r, Mouse::press, 50, panel) && !pass(r, Mouse::release, 50, panel), "a tap on a pad is dropped");
+        check(pass(r, Mouse::press, 150, panel) && pass(r, Mouse::release, 150, panel),
+              "press-and-hold on a control after a pad tap reaches the control");
+        check(!pass(r, Mouse::move, 50, panel) && pass(r, Mouse::move, 150, panel),
+              "a promoted move between presses never reaches a pad");
+        check(pass(r, Mouse::press, 150, panel) && pass(r, Mouse::move, 50, panel) && pass(r, Mouse::release, 50, panel),
+              "a control drag may cross a pad");
+    }
+    {
+        // A double tap counts as one only when its first tap reached the control.
+        Router r; Panel panel;
+        Mouse kind = Mouse::press;
+        r.promoted(kind, 50, 10, panel);
+        r.promoted(kind = Mouse::release, 50, 10, panel);
+        kind = Mouse::doublePress;
+        check(r.promoted(kind, 120, 10, panel) && kind == Mouse::press,
+              "tapping a pad then a control just below it is a single press, not a reset");
+        r.promoted(kind = Mouse::release, 120, 10, panel);
+        kind = Mouse::doublePress;
+        check(r.promoted(kind, 120, 10, panel) && kind == Mouse::doublePress, "a real double tap on a control stays double");
+    }
+    {
+        // A primary contact lands only after every contact lifted. Lifts earlier in its batch apply first.
+        Router r; Panel panel;
+        const Router::Contact batch[] {{5, TouchPhase::up, false, true, 40, 10},
+                                       {6, TouchPhase::down, true, true, 50, 10},
+                                       {9, TouchPhase::down, false, true, 60, 10},
+                                       {6, TouchPhase::up, true, false, 0, 0}};
+        r.contacts(batch, 4, panel);
+        check(panel.log == std::vector<std::string>{"touch 2 5", "release", "touch 0 6", "touch 0 9", "touch 3 6"},
+              "a new primary contact releases stale holds after its batch's lifts and before itself; an unmapped lift cancels");
+    }
+    return ok;
+}
+
 bool testPresentation()
 {
     using namespace hdslave_desktop;
@@ -429,6 +508,13 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
                    regenKey.y+regenKey.h==layout.brand.y+layout.brand.h &&
                    layout.hitSlot(regenKey.x+regenKey.w/2,regenKey.y-1)==int(id::regen),
                    "balanced side plates and one continuous smiley Regen button")) return false;
+        // Wide windows open room between Seed Back and the seed barcode. Neither control may claim it.
+        const Rect seedBack=layout.slots[id::seedBack], seed=layout.slots[id::seed];
+        const int room=layout.brand.w-ConsoleLayout::printWidth(layout.brand);
+        if (!check(seedBack.x+seedBack.w+std::max(room,0)<=seed.x &&
+                   (room<=0 || (layout.hitSlot(seed.x-room/2,seed.y+seed.h/2)!=int(id::seedBack) &&
+                                layout.hitSlot(seed.x-room/2,seed.y+seed.h/2)!=int(id::seed))),
+                   "the seed plate's widened middle belongs to neither Seed Back nor the seed")) return false;
         const Rect opening=layout.crest.inset(slink::keys::windowInset);
         if (!check(std::abs(opening.w*headerArt::crest.h-opening.h*headerArt::crest.w)<=headerArt::crest.h/2,
                    "camera aperture follows the full native frame at every window size")) return false;
@@ -794,6 +880,57 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         contact(2,41,pitchPlot,.6,.6);
         process();
         if (!check(ctx.openGestures.empty(),"the reused contacts lift cleanly")) return false;
+    }
+
+    // A platform's next first contact means every finger has lifted. Whatever lost lifts hold lets go; the mouse keeps its drag.
+    {
+        const auto pitch=axesFor(pitchPlot), cutoff=axesFor(cutoffPlot);
+        const Rect area=desk.plotArea(cutoffPlot);
+        mouse(0,area.x+area.w/4,area.y+area.h/4);
+        contact(0,17,pitchPlot,.3,.3);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(pitch.x),clap_id(pitch.y),clap_id(cutoff.x),clap_id(cutoff.y)},
+                   "a finger and the mouse hold one pad each")) return false;
+        mouse(10,0,0);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(cutoff.x),clap_id(cutoff.y)},
+                   "a new first contact releases the pad a lost lift held and leaves the mouse drag")) return false;
+        mouse(2,area.x+area.w/4,area.y+area.h/4);
+        const Rect knob=desk.slots[id::accent];
+        ui.ui_mouse(plug,5,knob.x+knob.w/2,knob.y+knob.h/2,41,0,0,1);
+        ui.ui_mouse(plug,6,knob.x+knob.w/2,knob.y+knob.h/2+10,41,0,0,1);
+        process();
+        mouse(10,0,0);
+        process();
+        const double accent=value("Accent");
+        mouse(0,knob.x+knob.w/2,knob.y+knob.h/2);
+        mouse(1,knob.x+knob.w/2,knob.y+knob.h/2+20);
+        mouse(2,knob.x+knob.w/2,knob.y+knob.h/2+20);
+        process();
+        if (!check(ctx.openGestures.empty() && value("Accent")<accent,
+                   "a new first contact frees the mouse from a control a lost lift held")) return false;
+    }
+
+    // An axis lock toggled under a held finger ends or resumes only that axis, and the mouse cannot take the pad.
+    {
+        const auto pitch=axesFor(pitchPlot);
+        contact(0,17,pitchPlot,.4,.4);
+        process();
+        press(desk.axisLock(pitchPlot,1));
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(pitch.x)},"locking a held pad's axis ends its gesture")) return false;
+        press(desk.axisLock(pitchPlot,1));
+        process();
+        const double held=value(tbmpc::paramTable[tbmpc::paramIndex(pitch.y)].name);
+        const Rect area=desk.plotArea(pitchPlot);
+        drag(area.x+2,area.y+2,area.x+3,area.y+3);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(pitch.x),clap_id(pitch.y)} &&
+                   value(tbmpc::paramTable[tbmpc::paramIndex(pitch.y)].name)==held,
+                   "unlocking resumes the axis and the mouse leaves a finger's pad alone")) return false;
+        contact(2,17,pitchPlot,.4,.4);
+        process();
+        if (!check(ctx.openGestures.empty(),"the finger lifts cleanly after the lock changes")) return false;
     }
 
     // An open list scrolls wherever it lies, even over the readout of a pad a finger is holding.
@@ -1403,8 +1540,94 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         block.steady_time += block.frames_count;
         plug->process (plug, &block);
         const bool dragged = read && params.get_value (plug, accent, &end) && end > start;
-        if (!dragged) std::fprintf (stderr, "FAIL: losing keyboard focus cut off a Win32 mouse drag\n");
+        if (!dragged) std::fprintf (stderr, "FAIL: losing keyboard focus cut off a Win32 mouse drag (%g -> %g)\n", start, end);
         ok = ok && dragged;
+
+        // Windows promotes the primary finger to mouse messages marked with the pen/touch signature.
+        // On a pad WM_TOUCH drives the drag, so the promoted press must change nothing. That press must
+        // neither swallow a later press-and-hold right-click on a knob nor end a real mouse drag.
+        const auto pump = [&] {
+            static_cast<StrictHostCtx*> (block.out_events->ctx)->lastOutTime = 0;
+            block.steady_time += block.frames_count;
+            plug->process (plug, &block);
+        };
+        const auto finger = [&] (UINT msg, WPARAM keys, int fx, int fy) {
+            SetMessageExtraInfo (LPARAM (0xFF515780));
+            SendMessageW (child, msg, keys, MAKELPARAM (fx, fy));
+            SetMessageExtraInfo (0);
+        };
+        const auto valueOf = [&] (clap_id id) { double v = 0; params.get_value (plug, id, &v); return v; };
+        const auto pad = desk.plotArea (hdslave_desktop::envelopePlot);
+        const auto padAxes = hdslave_desktop::axesFor (hdslave_desktop::envelopePlot);
+        const int px = pad.x + pad.w / 2, py = pad.y + pad.h / 2;
+        const double padX = valueOf (clap_id (padAxes.x)), padY = valueOf (clap_id (padAxes.y));
+        finger (WM_LBUTTONDOWN, MK_LBUTTON, px, py);
+        finger (WM_MOUSEMOVE, MK_LBUTTON, px + pad.w / 3, py - pad.h / 3);
+        finger (WM_LBUTTONUP, 0, px + pad.w / 3, py - pad.h / 3);
+        pump();
+        const bool padLeft = valueOf (clap_id (padAxes.x)) == padX && valueOf (clap_id (padAxes.y)) == padY;
+        if (!padLeft) std::fprintf (stderr, "FAIL: a promoted finger press moved a Win32 pad\n");
+
+        finger (WM_RBUTTONDOWN, MK_RBUTTON, x, y);
+        finger (WM_RBUTTONUP, 0, x, y);
+        const double seedBefore = valueOf (seed);
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW (child, WM_LBUTTONUP, 0, point);
+        pump();
+        const bool menuOpened = valueOf (seed) == seedBefore;
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW (child, WM_LBUTTONUP, 0, point);
+        pump();
+        const bool menuClosed = valueOf (seed) != seedBefore;
+        if (!menuOpened || !menuClosed)
+            std::fprintf (stderr, "FAIL: a finger's pad press swallowed a later Win32 press-and-hold on a knob\n");
+
+        const double accentStart = valueOf (accent);
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (x, y));
+        // The display timer applies the latest pointer move.
+        SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (x, y + 10));
+        SendMessageW (child, WM_TIMER, 1, 0);
+        pump();
+        const double accentMid = valueOf (accent);
+        finger (WM_LBUTTONDOWN, MK_LBUTTON, px, py);
+        finger (WM_LBUTTONUP, 0, px, py);
+        SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (x, y + 30));
+        SendMessageW (child, WM_TIMER, 1, 0);
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (x, y + 30));
+        pump();
+        const bool mouseKept = accentMid < accentStart && valueOf (accent) < accentMid;
+        if (!mouseKept)
+            std::fprintf (stderr, "FAIL: a finger lifting off a Win32 pad ended a mouse drag (%g, %g, %g)\n",
+                          accentStart, accentMid, valueOf (accent));
+        // A finger hovering onto a pad must not steer a real mouse drag, even when its last tap was on a control.
+        finger (WM_LBUTTONDOWN, MK_LBUTTON, x, y);
+        finger (WM_LBUTTONUP, 0, x, y);
+        pump();
+        const double accentHeld = valueOf (accent);
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (x, y));
+        finger (WM_MOUSEMOVE, 0, px, py);
+        SendMessageW (child, WM_TIMER, 1, 0);
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (x, y));
+        pump();
+        const bool notSteered = valueOf (accent) == accentHeld;
+        if (!notSteered) std::fprintf (stderr, "FAIL: a finger moving over a Win32 pad steered a mouse drag\n");
+
+        // Tapping the envelope pad, then the Env mod knob just below it, is not a double-click reset.
+        const auto envKnob = desk.slots[tbmpc::ParamId::envMod];
+        const int ex = envKnob.x + envKnob.w / 2, ey = envKnob.y + envKnob.h / 2;
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (ex, ey));
+        SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (ex, ey + 25));
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (ex, ey + 25));
+        pump();
+        const double envSet = valueOf (tbmpc::ParamId::envMod);
+        finger (WM_LBUTTONDOWN, MK_LBUTTON, px, py);
+        finger (WM_LBUTTONUP, 0, px, py);
+        finger (WM_LBUTTONDBLCLK, MK_LBUTTON, ex, ey);
+        finger (WM_LBUTTONUP, 0, ex, ey);
+        pump();
+        const bool noReset = valueOf (tbmpc::ParamId::envMod) == envSet;
+        if (!noReset) std::fprintf (stderr, "FAIL: a pad tap then a Win32 knob tap reset the knob as a double-click\n");
+        ok = ok && padLeft && menuOpened && menuClosed && mouseKept && notSteered && noReset;
     }
     else std::fprintf (stderr, "FAIL: Win32 child creation or physical resize\n");
     if (created) gui.destroy (plug);
@@ -1675,6 +1898,7 @@ int main (int argc, char** argv)
         std::fprintf(stderr,"FAIL: project recall mixed parameters and notes across a block\n");
         return 1;
     }
+    if (!testTouchRouter()) return 1;
     if (!testPresentation())
     {
         std::fprintf (stderr, "FAIL: partial panel presentation\n");

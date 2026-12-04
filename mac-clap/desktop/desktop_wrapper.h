@@ -245,6 +245,7 @@ typedef struct hdslave_desktop_debug_api
     // kind: 0 down, 1 move/drag, 2 up, 3 wheel, 4 cancel (lost capture). mods: bit0 shift, bit1 alt/cmd (fine / reset).
     // Kinds 5..8 deliver direct contact down, move, up and cancellation, with its ID in button.
     // Kind 9 presses the editor key in button (0 left, 1 right, 2 up, 3 down, 4 return, 5 escape).
+    // Kind 10 reports that every finger has lifted, as a platform's next first contact does.
     void (*ui_mouse) (const clap_plugin_t* plugin, int kind, float x, float y, int button, uint32_t mods, float delta, int clicks);
     int (*preset_count) (const clap_plugin_t* plugin);
     bool (*preset_load) (const clap_plugin_t* plugin, int index);
