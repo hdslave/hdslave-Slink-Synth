@@ -51,6 +51,7 @@ class PanelUI
     FooterStorm footerStorm_;
     Smiley smiley_;
     int lastSmileyPosition_ = -1;
+    std::array<HeaderPlate, 32> pitchPlates_;
     HeaderPlate crestPlate_, lcdPlate_, brandPlate_;
     std::vector<uint32_t> frame_, art_, previousArt_;
     struct Reading

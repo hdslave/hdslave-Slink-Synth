@@ -73,7 +73,7 @@ bool testVst3View (IPlugView* view); // tests/vst3_view_macos.mm
 bool testVst3AttachUnsized (IPlugView* view);
 bool panelOpen (IPlugView* view, int w, int h);
 void panelClose (IPlugView* view);
-void panelMouse (int kind, float x, float y);
+void panelMouse (int kind, float x, float y, int clicks = 1);
 #endif
 
 namespace
@@ -1604,6 +1604,24 @@ int main (int argc, char** argv)
         view->release();
     };
     const uint32_t cutoff = tbmpc::ParamId::cutoff;
+    if (section ("regen"))
+    {
+        VstSynth vst;
+        withPanel(vst,[&] {
+            const auto desk=layout();
+            for (int taps=1;taps<=6;++taps)
+            {
+                const auto r=taps%2 ? desk.face : desk.regenKey;
+                const auto before=valueIn(saveVst(vst),tbmpc::ParamId::seed);
+                panelMouse(0,r.x+r.w/2,r.y+r.h/2,taps);
+                panelMouse(2,r.x+r.w/2,r.y+r.h/2,taps);
+                processVst(vst,256,{},{},nullptr);
+                pumpMainThread(.02);
+                CHECK(valueIn(saveVst(vst),tbmpc::ParamId::seed)!=before);
+            }
+        });
+        std::printf("ok  six successive Cocoa clicks on the Regen face and caption roll six seeds\n");
+    }
     if (section ("8a"))
     {
         // a. Inactive (a host that keeps a plug-in inactive while its editor is open): a drag lands at once.

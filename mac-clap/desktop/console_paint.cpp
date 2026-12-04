@@ -112,11 +112,11 @@ void controlText(Canvas& c, Rect box, std::string_view text, const font::Font& f
 
 using slink::keys::Face;
 
-void drawKey(Canvas& c, Rect r, Face face, uint32_t well = ground)
+void drawKey(Canvas& c, Rect r, Face face, uint32_t well = ground, int cut = 0, int maxShoulder = 14)
 {
     if (face != Face::window) c.fill(r, well);
     slink::keys::key(r.x * c.s, r.y * c.s, r.w * c.s, r.h * c.s, c.s, face,
-        [&](int x, int y, int w, int h, uint32_t ink) { c.fillPhys(x, y, x+w, y+h, ink); });
+        [&](int x, int y, int w, int h, uint32_t ink) { c.fillPhys(x, y, x+w, y+h, ink); }, slink::keys::windowInset, cut, maxShoulder);
 }
 
 void button(Canvas& c, Rect r, std::string_view text, bool selected = false)
@@ -287,10 +287,31 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
     // These are adjacent regions of the live hardware framebuffer, including its frame,
     // glass, seed, count, pitch preview and transport. Update each at its own cadence.
     const Rect brand{0, 0, 182, 100}, camera{182, 0, 340, 100}, lcd{522, 0, 193, 100}, regen{715, 0, 65, 100};
+    const auto sidePlate = [&](HeaderPlate& plate, int index, Rect art, Rect panel) {
+        const int w = layout_.printWidth(panel);
+        const Rect print{panel.x,panel.y,w,panel.h};
+        const bool hd = plate.paint(c_,index,print);
+        if (!hd) blit(art,print);
+        const int extra = (panel.w - w) * c_.s;
+        if (extra > 0)
+        {
+            const int splitX = layout_.plateX(layout_.split(art),art,print) * c_.s;
+            for (int y=panel.y*c_.s; y<(panel.y+panel.h)*c_.s; ++y)
+            {
+                auto* row = c_.px + size_t(y) * c_.pw;
+                auto* split = row + splitX;
+                auto* end = row + (print.x + w) * c_.s;
+                std::move_backward(split,end,end+extra);
+                std::fill_n(split,extra,split[-1]);
+            }
+        }
+        damage=damage.unite(panel);
+        return hd;
+    };
     if (changed(brand))
     {
         const Rect dst = layout_.brand;
-        if (brandPlate_.paint(c_,637,dst))
+        if (sidePlate(brandPlate_,637,headerArt::brand,dst))
         {
             const unsigned seed=unsigned(readings_[id::seed].value)&65535u;
             char digits[5];
@@ -300,7 +321,6 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
                 c_.fill(layout_.brandRect({72+i*98/20,59,((seed>>(i%16))&1)?4:1,26}),i%6?0xff919fbe:0xffced7ff);
             damage=damage.unite(dst);
         }
-        else blit(headerArt::brand,dst);
         c_.fill(layout_.logo, 0xff10101b);
         c_.blitScaled(desktopWordmark(), 680, 108, fit({0,0,680,108},layout_.logo), 680, screenInk);
     }
@@ -308,14 +328,16 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
     {
         const Rect opening = layout_.crest.inset(slink::keys::windowInset);
         if (!crestPlate_.paint(c_,cameraFrame,opening))
-            blit(headerArt::cover(headerArt::crest,opening.w,opening.h),opening);
-        drawKey(c_,layout_.crest,Face::window);
+            blit(headerArt::crest,opening);
+        // Follow the two seven-unit diagonals cut into the authored camera aperture.
+        const int cut = (7 * opening.h * c_.s + headerArt::crest.h - 1) / headerArt::crest.h;
+        drawKey(c_,layout_.crest,Face::window,ground,cut);
         damage=damage.unite(layout_.crest);
     }
     if (changed(lcd))
     {
         const Rect dst=layout_.transport;
-        if (lcdPlate_.paint(c_,601+focus(),dst))
+        if (sidePlate(lcdPlate_,601+focus(),headerArt::transport,dst))
         {
             controlText(c_,layout_.transportRect({597,77,23,13}),"/"+std::to_string(pattern_.steps),
                         font::small,muted,layout_.mast.h*.009f,2);
@@ -337,7 +359,6 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
             }
             damage=damage.unite(dst);
         }
-        else blit(headerArt::transport,dst);
         const auto play = layout_.play;
         c_.fill(layout_.transportRect({621,54,83,31}),glass);
         drawKey(c_,play,Face::lit,glass);
@@ -354,18 +375,14 @@ Rect PanelUI::paintArt(bool full, bool refreshHeader, uint64_t now)
     }
     if (changed(regen) || smileyPosition != lastSmileyPosition_)
     {
+        c_.fill(layout_.facePanel,ground);
         blit({717,0,61,58},layout_.face);
         smiley_.paint(c_,smileyPosition,layout_.face);
         lastSmileyPosition_ = smileyPosition;
+        const auto caption = layout_.regenKey;
+        controlText(c_,caption,"Regen",font::normal,light,std::min(1.4f,caption.h/24.f),1);
         drawKey(c_,layout_.facePanel,Face::window);
         damage=damage.unite(layout_.facePanel);
-    }
-    if (full)
-    {
-        const auto regenKey=layout_.regenKey;
-        drawKey(c_,regenKey,Face::control);
-        controlText(c_,regenKey,"Regen",font::normal,light,std::min(1.4f,regenKey.h/24.f),1);
-        damage=damage.unite(regenKey);
     }
     c_.resetClip();
     return damage.intersect(layout_.mast);
@@ -442,7 +459,7 @@ Rect PanelUI::paintPulseTrace()
 void PanelUI::paintFooter()
 {
     const auto& l = layout_;
-    faceplate(c_, l.keyScale, 0xff291d39, 0xff141021, edge);
+    drawKey(c_, l.keyScale, Face::control);
     const Rect root = l.keyFields[0], scale = l.keyFields[1];
     controlText(c_, {root.x + 6, root.y, root.w - 13, root.h}, readings_[id::root].text, font::normal, light, .94f);
     controlText(c_, {scale.x - 9, scale.y, 9, scale.h}, "/", font::normal, muted, .92f);
@@ -479,7 +496,7 @@ void PanelUI::paintScore()
     {
         const Rect col = l.column(i, count), ruler = l.lane(0);
         const bool live = i < n, selected = live && i == active;
-        const int left = col.x + (i && i % 4 == 0 ? 3 : 1);
+        const int left = col.x + (i == 0 ? 0 : i % 4 == 0 ? 3 : 1);
         const int w = col.x + col.w - left - int(i + 1 < count), mid = left + w / 2;
         const Face face = !live ? Face::dormant : selected ? Face::lit : Face::step;
         drawKey(c_, {left, ruler.y, w, ruler.h - 1}, face);
@@ -492,26 +509,18 @@ void PanelUI::paintScore()
         std::snprintf(number, sizeof(number), "%02d", i + 1);
         controlText(c_, {left, ruler.y, w, ruler.h}, number, font::normal, live ? light : quiet, ruler.h < 19 ? .85f : 1.f, 1);
 
-        c_.fill(col.x, pitch.y, col.w, noteY - pitch.y, selected ? 0xff293b80 : 0xff100d1a);
-        c_.fill(col.x, pitch.y, 1, noteY - pitch.y, i % 4 ? 0xff302840 : 0xff655975);
+        const int traceH = noteY - pitch.y - 1;
+        c_.fill(left, pitch.y, w, traceH, selected ? 0xff293b80 : 0xff100d1a);
+        c_.fill(left, pitch.y, 1, traceH, i % 4 ? 0xff302840 : 0xff655975);
         for (int line = 0; line < 4; ++line)
-            c_.hline(col.x + 1, high - 2 + line * (low - high + 3) / 3, col.w - 1, 0xff302840);
-        if (selected) c_.fill(col.x + 1, pitch.y, col.w - 1, 2, ice);
+            c_.hline(left + 1, high - 2 + line * (low - high + 3) / 3, w - 1, 0xff302840);
+        if (selected) c_.fill(left + 1, pitch.y, w - 1, 2, ice);
         if (live && ((pattern_.accents >> i) & 1u)) mark(c_, 3, mid, pitch.y + 5, 3, ice);
 
         const Rect key{left, noteY, w, noteH - 1};
-        constexpr uint32_t bed = 0xff000000;
         drawKey(c_, key, selected ? Face::noteFocus : Face::note);
-        if (live && chromeNotes)
-        {
-            constexpr auto& glyph = tbmpc::thorn::pitch;
-            std::array<uint32_t, glyph.w * glyph.h> tile;
-            p_->panel->pitchTile(tile.data(), pattern_.pitch[i], bed, false);
-            // Trim the transparent margin around the hardware glyphs, including the sharp and octave.
-            const Rect ink{2, 3, glyph.w - 4, glyph.h - 6};
-            c_.blitSharp(tile.data() + ink.y * glyph.w + ink.x, ink.w, ink.h, fit(ink, key.inset(2)), glyph.w);
-        }
-        else if (live)
+        const Rect lettering = fit({0,0,38,31}, key.inset(3));
+        if (live && (!chromeNotes || !pitchPlates_[i].paintPitch(c_, pattern_.pitch[i], lettering)))
         {
             const auto name = noteName(pattern_.pitch[i]);
             const float zoom = std::min(1.f, float(key.w - 4) / textWidth(name, font::normal));
@@ -604,12 +613,9 @@ void PanelUI::paintSlot(int slot, size_t bank)
     const bool hot = enabled &&
         (slot == hover_ || (slot < int(id::count) && paramIndex_[slot] == dragParam_) || slot == dragPlot_);
     c_.fill(r, ground);
-    const Rect group = layout_.groups[bank];
-    const int leftGap = int(r.x > group.x), rightGap = int(r.x + r.w < group.x + group.w);
-    const int topGap = int(!isLfoPlot(slot));
-    const Rect key{r.x + leftGap, r.y + topGap, r.w - leftGap - rightGap, r.h - topGap - 1};
+    const Rect key = layout_.controlKey(slot, layout_.groups[bank]);
     const bool lit = hot || (isLfoPlot(slot) && int(bank) == bank_);
-    drawKey(c_, key, !enabled ? Face::dormant : lit ? Face::lit : Face::control);
+    drawKey(c_, key, !enabled ? Face::dormant : lit ? Face::lit : Face::control, ground, 0, slot >= filterPlot ? 5 : 14);
     if (slot >= filterPlot)
     {
         paintPlot(slot, ink);
@@ -618,15 +624,15 @@ void PanelUI::paintSlot(int slot, size_t bank)
 
     const Reading& reading = readings_[slot];
     const auto& param = tbmpc::paramTable[tbmpc::paramIndex(slot)];
-    const int pad = std::clamp(r.w / 15, 5, 11), left = r.x + pad;
+    const int pad = std::clamp(key.w / 15, 6, 11), left = key.x + pad;
     const bool choice = param.kind == tbmpc::Kind::choice;
-    const bool compact = r.h < 40;
-    const bool shallow = r.h < 34;
-    const int labelH = shallow ? std::clamp(r.h / 3, 9, 11) : std::clamp(r.h * 38 / 100, 12, 24);
-    const int top = r.y + (shallow ? 1 : std::max(2, (r.h - 60) / 4));
+    const bool compact = key.h < 40;
+    const bool shallow = key.h < 34;
+    const int labelH = shallow ? std::clamp(key.h / 3, 9, 11) : std::clamp(key.h * 38 / 100, 12, 24);
+    const int top = key.y + (shallow ? 1 : std::max(2, (key.h - 60) / 4));
     const int badgeW = reading.cc >= 0 ? 34 : 0;
     const char* label = fieldName(slot);
-    const int labelW = r.w - 2 * pad - badgeW;
+    const int labelW = key.w - 2 * pad - badgeW;
     const auto& face = textWidth(label, font::normal) <= labelW && labelH >= 18 ? font::normal : font::small;
     const float labelZoom = std::min(.96f, float(labelH + 1) / face.height);
     controlText(c_, {left, top, labelW, labelH}, label, face, enabled ? muted : disabledLabel, labelZoom);
@@ -634,13 +640,13 @@ void PanelUI::paintSlot(int slot, size_t bank)
     {
         char badge[10];
         std::snprintf(badge, sizeof(badge), "CC %d", reading.cc);
-        controlText(c_, {r.x + r.w - pad - badgeW, top + 1, badgeW, labelH}, badge, font::small,
+        controlText(c_, {key.x + key.w - pad - badgeW, top + 1, badgeW, labelH}, badge, font::small,
                     enabled ? lilac : disabledLabel, .82f, 2);
     }
-    const int valueY = top + labelH, valueH = std::min(r.y + r.h - (choice ? 3 : 5) - valueY, 33);
+    const int valueY = top + labelH, valueH = std::min(key.y + key.h - (choice ? 3 : 5) - valueY, 33);
     if (slot == int(id::glide))
     {
-        const int usable = r.w - 2 * pad;
+        const int usable = key.w - 2 * pad;
         for (int i = 0; i < 2; ++i)
         {
             const Rect option{left + i * usable / 2, valueY + 1, usable / 2 - 2, valueH - 1};
@@ -651,7 +657,7 @@ void PanelUI::paintSlot(int slot, size_t bank)
         }
         return;
     }
-    const int valueW = r.w - 2 * pad - (choice ? 10 : 0);
+    const int valueW = key.w - 2 * pad - (choice ? 10 : 0);
     const bool big = valueH >= 22 && textWidth(reading.text, font::large) <= valueW;
     const auto& valueFace = big ? font::large : font::normal;
     const float zoom = std::min({1.f, compact ? float(valueH + 2) / valueFace.height : 1.f,
@@ -659,16 +665,18 @@ void PanelUI::paintSlot(int slot, size_t bank)
     controlText(c_, {left, valueY, valueW, valueH}, reading.text, valueFace, enabled ? light : disabledValue, zoom);
     if (choice)
     {
-        const int x = r.x + r.w - pad - 3, y = valueY + valueH / 2;
+        const int x = key.x + key.w - pad - 3, y = valueY + valueH / 2;
         c_.line(x - 3, y - 1, x, y + 2, 1.4f, ink);
         c_.line(x, y + 2, x + 3, y - 1, 1.4f, ink);
     }
     else
     {
-        const int rail = r.w - 2 * pad, y = r.y + r.h - 5;
-        c_.fill(left, y, rail, 2, enabled ? 0xff393247 : 0xff32323b);
+        const int shoulder = std::min({14, key.w / 5, key.h / 2});
+        const int margin = std::max(pad, shoulder + 1);
+        const int rail = key.w - 2 * margin, y = key.y + key.h - 5;
+        c_.fill(key.x + margin, y, rail, 2, enabled ? 0xff393247 : 0xff32323b);
         const uint32_t fill = enabled ? (hot ? ice : 0xff7389c9) : 0xff61616c;
-        c_.fill(left, y, int(std::lround(norm(paramIndex_[slot]) * rail)), 2, fill);
+        c_.fill(key.x + margin, y, int(std::lround(std::clamp(norm(paramIndex_[slot]), 0., 1.) * rail)), 2, fill);
     }
 }
 
@@ -681,10 +689,7 @@ void PanelUI::paintShapes(int param)
     {
         const Rect r = layout_.shapeCell(param, shape);
         const bool on = shape == selected;
-        const int leftGap = int(shape != 0 || !pitch);
-        const int rightGap = int(shape + 1 < count || pitch);
         c_.fill(r, ground);
-        drawKey(c_, {r.x + leftGap, r.y, r.w - leftGap - rightGap, r.h - 1}, on ? Face::lit : Face::control);
         const uint32_t ink = on ? light : (pitch ? steel : lilac);
         const int mid = r.y + r.h / 2, width = std::min(27, r.w - 8);
         const int left = r.x + (r.w - width) / 2;
@@ -760,8 +765,20 @@ void PanelUI::paintPlot(int slot, uint32_t groupInk)
             const Rect lock = layout_.axisLock(slot, axis);
             const bool on = axisLocked(slot, axis);
             const uint32_t tone = on ? color : hover_ == lockTarget(slot, axis) ? light : quiet;
-            controlText(c_, lock, axis ? "Y" : "X", font::small, tone, .86f, 1);
-            if (on) c_.hline(lock.x + lock.w / 4, lock.y + lock.h - 2, lock.w / 2, tone);
+            Rect label = lock;
+            if (on)
+            {
+                const int x = lock.x + (lock.w - 16) / 2, y = lock.y + (lock.h - 7) / 2;
+                const uint32_t ink = mix(quiet, color, .28f);
+                c_.hline(x + 2, y, 3, ink);
+                c_.fill(x + 1, y + 1, 1, 3, ink);
+                c_.fill(x + 5, y + 1, 1, 3, ink);
+                c_.fill(x, y + 3, 7, 4, ink);
+                c_.fill(x + 3, y + 4, 1, 2, glass);
+                label.x += 8;
+                label.w -= 8;
+            }
+            controlText(c_, label, axis ? "Y" : "X", font::small, tone, .86f, 1);
         }
     c_.gradient(plot, 0xff100d1b, 0xff161324);
     const int width = plot.w - 1, height = plot.h - 1;

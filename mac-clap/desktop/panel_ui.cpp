@@ -631,7 +631,7 @@ void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int click
     if (group >= 0 && (buttonId == 0 || hover_ >= 0)) bank_ = group;
     if (hover_ >= 0 && hover_ < int(id::count))
     {
-        const bool special = buttonId != 0 || clicks >= 2 || (mods & (kModCmd | kModAlt)) ||
+        const bool special = buttonId != 0 || (hover_ != int(id::regen) && clicks >= 2) || (mods & (kModCmd | kModAlt)) ||
                              p_->midiLearnTarget.load() == DesktopPlugin::kLearnArmedNoParam;
         if (!special && (hover_ == int(id::regen) || hover_ == int(id::seedBack)))
         {

@@ -13,7 +13,7 @@ public:
 private:
     std::vector<uint32_t> pixels_;
     uint64_t elapsed_ = 0, lastTick_ = 0;
-    int frame_ = -1;
+    int frame_ = -1, sampleStep_ = 1;
     bool haveTick_ = false;
 };
 void clearStormCache();

@@ -9,18 +9,13 @@ namespace headerArt
 {
 // Visible artwork in the hardware framebuffer, excluding the padding baked into each tile.
 inline constexpr Rect brand{6, 5, 173, 92}, crest{186, 6, 332, 90}, transport{525, 5, 188, 92};
-inline Rect cover(Rect r, int width, int height)
-{
-    const int w = std::clamp(r.h * width / height, 1, r.w);
-    const int h = std::clamp(r.w * height / width, 1, r.h);
-    return {r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h};
-}
 }
 // A decoded desktop plate is retained until its pose or output size changes.
 class HeaderPlate
 {
 public:
     bool paint(Canvas& canvas, int index, Rect bounds);
+    bool paintPitch(Canvas& canvas, int cv, Rect bounds);
 private:
     friend class Smiley;
     bool prepare(const uint8_t* bank, uint32_t bytes, int count, int index, int dw, int dh, Rect crop = {});

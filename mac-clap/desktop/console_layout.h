@@ -1,6 +1,7 @@
 // Logical desktop geometry, shared by painting and pointer hit testing.
 #pragma once
 #include "header_plate.h"
+#include "../../src/pulse_keys.h"
 #include "../src/params.h"
 #include <array>
 
@@ -72,11 +73,20 @@ struct ConsoleLayout
 
     static constexpr int headerGap = 4;
 
+    // Wide windows add room between the two controls printed on each side plate.
+    // Keep their lettering and click targets at the same scale as the plate artwork.
+    static int printWidth(Rect panel) { return std::min(panel.w, panel.h * 5 / 2); }
+    static int split(Rect art) { return art.x == headerArt::brand.x ? 70 : 621; }
+    static int plateX(int x, Rect art, Rect panel)
+    {
+        const int w = printWidth(panel);
+        return panel.x + ((x - art.x) * w + art.w / 2) / art.w + (x >= split(art) ? panel.w - w : 0);
+    }
     static Rect placeInPlate(Rect part, Rect art, Rect panel)
     {
-        const auto x = [&](int v) { return panel.x + ((v - art.x) * panel.w + art.w / 2) / art.w; };
         const auto y = [&](int v) { return panel.y + ((v - art.y) * panel.h + art.h / 2) / art.h; };
-        return {x(part.x), y(part.y), x(part.x + part.w) - x(part.x), y(part.y + part.h) - y(part.y)};
+        const int x = plateX(part.x, art, panel);
+        return {x, y(part.y), plateX(part.x + part.w, art, panel) - x, y(part.y + part.h) - y(part.y)};
     }
     Rect brandRect(Rect part) const { return placeInPlate(part, headerArt::brand, brand); }
     Rect transportRect(Rect part) const { return placeInPlate(part, headerArt::transport, transport); }
@@ -86,18 +96,21 @@ struct ConsoleLayout
         const int top = toolbar.y + toolbar.h + headerGap;
         const int h = ribbon[0].y - headerGap - top;
         const int keyH = std::clamp(h * 28 / 100, 24, 72);
-        const int faceSize = h - keyH - headerGap;
+        const int faceSize = h - keyH;
         const int panelsW = mast.w - faceSize - 3 * headerGap;
-        // Share the row 2:3:2 until the outer plates reach their readable aspect ratio.
-        const int sideW = std::min(panelsW * 2 / 7, h * 5 / 2);
+        // Size the opening from the complete camera image; let the side plates share the rest.
+        const int inset = slink::keys::windowInset;
+        const int filmW = ((h - 2 * inset) * headerArt::crest.w + headerArt::crest.h / 2) / headerArt::crest.h;
+        const int sideW = (panelsW - filmW - 2 * inset) / 2;
         brand = {mast.x, top, sideW, h};
-        crest = {brand.x + sideW + headerGap, top, panelsW - 2 * sideW, h};
-        transport = {crest.x + crest.w + headerGap, top, sideW, h};
-        facePanel = {transport.x + sideW + headerGap, top, faceSize, faceSize};
-        regenKey = {facePanel.x, facePanel.y + faceSize + headerGap, faceSize, keyH};
-        slots[id::regen] = facePanel.unite(regenKey);
+        crest = {brand.x + sideW + headerGap, top, filmW + 2 * inset, h};
+        const int transportW = panelsW - crest.w - sideW;
+        transport = {crest.x + crest.w + headerGap, top, transportW, h};
+        facePanel = {transport.x + transportW + headerGap, top, faceSize, h};
+        regenKey = {facePanel.x, top + faceSize, faceSize, keyH};
+        slots[id::regen] = facePanel;
         const int faceW = faceSize - 2 * headerGap, faceH = (faceW * 58 + 30) / 61;
-        face = {facePanel.x + headerGap, facePanel.y + (faceSize - faceH) / 2, faceW, faceH};
+        face = {facePanel.x + headerGap, top + (faceSize - faceH) / 2, faceW, faceH};
         logo = brandRect({9, 11, 166, 29});
         slots[id::seedBack] = brandRect({7, 50, 64, 46});
         slots[id::seed] = brandRect({71, 50, 107, 46});
@@ -155,13 +168,14 @@ struct ConsoleLayout
         storm = {margin + keyW, keyScale.y, usable - keyW, keyScale.h};
 
         const int deskY = footer.y + footer.h + gap;
+        const int panelGap = gap + 2;
         headerHeight = std::clamp((height - margin - deskY) / 11, 20, 36);
         for (int i = 0; i < int(std::size(sections)); ++i)
         {
-            const int gx = margin + (usable + gap) * (i % 3) / 3;
-            const int gx1 = margin + (usable + gap) * (i % 3 + 1) / 3 - gap;
-            const int row = i / 3, span = height - margin - deskY + gap;
-            const int gy = deskY + span * row / 2, gy1 = deskY + span * (row + 1) / 2 - gap;
+            const int gx = margin + (usable + panelGap) * (i % 3) / 3;
+            const int gx1 = margin + (usable + panelGap) * (i % 3 + 1) / 3 - panelGap;
+            const int row = i / 3, span = height - margin - deskY + panelGap;
+            const int gy = deskY + span * row / 2, gy1 = deskY + span * (row + 1) / 2 - panelGap;
             groups[i] = {gx, gy, gx1 - gx, gy1 - gy};
             // Each LFO plot has its own heading.
             const int top = sections[i].layout == Section::lfoPads ? gy : gy + headerHeight;
@@ -255,7 +269,6 @@ struct ConsoleLayout
         for (int i = 0; i < slotCount; ++i)
         {
             if (!slots[i].contains(x, y)) continue;
-            if (i == int(id::regen) && !facePanel.contains(x, y) && !regenKey.contains(x, y)) return -1;
             if (isLfoPlot(i))
             {
                 for (int axis = 0; axis < 2; ++axis)
@@ -286,12 +299,22 @@ struct ConsoleLayout
         if (x < grid.x || x >= grid.x + grid.w) return -1;
         return ((x - grid.x + 1) * count - 1) / grid.w;
     }
+    Rect controlKey(int slot, Rect group) const
+    {
+        const Rect r = slots[slot];
+        const int left = r.x > group.x ? 2 : 0;
+        const int right = r.x + r.w < group.x + group.w ? 2 : 0;
+        const int top = isLfoPlot(slot) ? 0 : 2;
+        return {r.x + left, r.y + top, r.w - left - right, r.h - top - 2};
+    }
     Rect plotArea(int slot) const
     {
         const Rect r = slots[slot];
-        const int title = std::clamp(r.h / 4, 13, 21);
-        const int edge = slot == filterPlot ? 5 : 1;
-        return {r.x + edge, r.y + title, r.w - 2 * edge, r.h - title - 2};
+        const int title = std::clamp(r.h / 4, 12, 21);
+        const int group = isLfoPlot(slot) ? 3 : slot == filterPlot ? 1 : 0;
+        const Rect key = controlKey(slot, groups[group]);
+        const int edge = 3;
+        return {key.x + edge, r.y + title, key.w - 2 * edge, key.y + key.h - 2 - r.y - title};
     }
     Rect axisLock(int plot, int axis) const
     {

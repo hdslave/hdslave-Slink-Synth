@@ -52,3 +52,9 @@ const uint8_t* desktopSmileyBank()
     static const auto* data = static_cast<const uint8_t*>(bitmapResource(106, SLINK_SMILEY_BYTES));
     return data;
 }
+
+const uint8_t* desktopPitchBank()
+{
+    static const auto* data = static_cast<const uint8_t*>(bitmapResource(107, SLINK_PITCH_BYTES));
+    return data;
+}

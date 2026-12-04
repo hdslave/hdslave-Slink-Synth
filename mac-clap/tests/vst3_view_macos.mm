@@ -101,11 +101,11 @@ void panelClose (IPlugView* view)
 }
 
 // kind: 0 press, 1 drag, 2 release; x and y in the panel's points from its top left.
-void panelMouse (int kind, float x, float y)
+void panelMouse (int kind, float x, float y, int clicks)
 {
     const NSEventType type = kind == 0 ? NSEventTypeLeftMouseDown : kind == 1 ? NSEventTypeLeftMouseDragged : NSEventTypeLeftMouseUp;
     NSEvent* e = [NSEvent mouseEventWithType:type location:NSMakePoint (x, panelHeight - y) modifierFlags:0 timestamp:0
-                                windowNumber:panelWindow.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1.0];
+                                windowNumber:panelWindow.windowNumber context:nil eventNumber:0 clickCount:clicks pressure:1.0];
     if (kind == 0) [panelView mouseDown:e];
     else if (kind == 1) [panelView mouseDragged:e];
     else [panelView mouseUp:e];

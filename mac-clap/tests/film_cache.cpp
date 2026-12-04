@@ -93,10 +93,10 @@ int main()
         std::fprintf(stderr, "FAIL: clearStormCache did not release storm frames\n");
         return 1;
     }
-    // The moving strip keeps the same enamel and swept edges as an unlit control.
+    // The moving strip shares its outer rim with the adjacent unlit control.
     for (int scale : {1, 2})
     {
-        const int w = 160 * scale, h = 40 * scale, inset = slink::keys::windowInset * scale;
+        const int w = 160 * scale, h = 40 * scale, inset = scale;
         constexpr uint32_t well = 0xff080812u;
         std::vector<uint32_t> button(w * h, well), film(w * h, well);
         Canvas target;

@@ -54,6 +54,8 @@ set(SHELL_SRCS
 set(THORN_BANK "${CMAKE_SOURCE_DIR}/assets/native-panel/panel.bank")
 set(THORN_WORDMARK "${CMAKE_SOURCE_DIR}/assets/thorn-wordmark.bgra")
 set(FOOTER_BANK "${CMAKE_SOURCE_DIR}/assets/footer-storm.bank")
+set(PITCH_BANK "${CMAKE_SOURCE_DIR}/assets/desktop-pitch.bank")
+file(SIZE "${PITCH_BANK}" PITCH_BYTES)
 set(HEADER_BANK "${CMAKE_SOURCE_DIR}/assets/desktop-header.bank")
 set(SMILEY_BANK "${CMAKE_SOURCE_DIR}/assets/desktop-smiley.bank")
 file(SIZE "${SMILEY_BANK}" SMILEY_BYTES)
@@ -68,7 +70,7 @@ file(SIZE "${THORN_WORDMARK}" WORDMARK_BYTES)
 if(NOT WORDMARK_BYTES EQUAL 293760)
     message(FATAL_ERROR "Expected the 680 x 108 BGRA Slink wordmark")
 endif()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SMILEY_BANK}" "${HEADER_BANK}" "${TYPE_BANK}" "${THORN_WORDMARK}" "${FOOTER_BANK}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PITCH_BANK}" "${SMILEY_BANK}" "${HEADER_BANK}" "${TYPE_BANK}" "${THORN_WORDMARK}" "${FOOTER_BANK}")
 if(APPLE)
     enable_language(ASM)
     set(BANK_SRC "${CMAKE_BINARY_DIR}/thorn_bank.S")
@@ -82,7 +84,7 @@ elseif(WIN32)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${THORN_BANK}")
     list(APPEND SHELL_SRCS "${DESKTOP_DIR}/gui_win32.cpp" "${DESKTOP_DIR}/thorn_resource.cpp")
 endif()
-set_source_files_properties("${BANK_SRC}" PROPERTIES OBJECT_DEPENDS "${SMILEY_BANK};${HEADER_BANK};${TYPE_BANK};${THORN_BANK};${THORN_WORDMARK};${FOOTER_BANK}")
+set_source_files_properties("${BANK_SRC}" PROPERTIES OBJECT_DEPENDS "${PITCH_BANK};${SMILEY_BANK};${HEADER_BANK};${TYPE_BANK};${THORN_BANK};${THORN_WORDMARK};${FOOTER_BANK}")
 list(APPEND SHELL_SRCS "${BANK_SRC}")
 
 # The bundle, the CLAP descriptor and the VST3 class advertise the same desktop version.
@@ -98,7 +100,7 @@ function(add_slink_editor target suffix)
         $<TARGET_OBJECTS:${SLUG}_inner>
         ${SHELL_SRCS}
     )
-    target_compile_definitions(${target} PRIVATE SLINK_SMILEY_BYTES=${SMILEY_BYTES} SLINK_HEADER_BYTES=${HEADER_BYTES} SLINK_TYPE_BYTES=${TYPE_BYTES} SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE})
+    target_compile_definitions(${target} PRIVATE SLINK_SMILEY_BYTES=${SMILEY_BYTES} SLINK_PITCH_BYTES=${PITCH_BYTES} SLINK_HEADER_BYTES=${HEADER_BYTES} SLINK_TYPE_BYTES=${TYPE_BYTES} SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE})
     target_include_directories(${target} PRIVATE
         "${CLAP_INCLUDE_DIR}"
         "${DESKTOP_DIR}"
@@ -191,7 +193,7 @@ if(APPLE)
     )
     target_include_directories(film_cache_test PRIVATE "${DESKTOP_DIR}" "${CMAKE_SOURCE_DIR}/src")
     target_compile_definitions(film_cache_test PRIVATE
-        SLINK_HEADER_BYTES=${HEADER_BYTES}
+        SLINK_PITCH_BYTES=${PITCH_BYTES} SLINK_HEADER_BYTES=${HEADER_BYTES}
         SLINK_SMILEY_BYTES=${SMILEY_BYTES}
         SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE}
     )

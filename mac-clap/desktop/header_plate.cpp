@@ -93,7 +93,7 @@ struct PlateCache
 };
 
 // One global budget across every bank and display size: 264 MiB holds all 600 crest poses
-// at default 1x (248 MiB) plus the brand, LCD and smiley plates, while capping Retina RAM.
+// at default 1x plus the brand, LCD and smiley plates, while capping Retina RAM.
 constexpr size_t kGlobalPlateBudget = 264u << 20;
 constexpr int kSmallPlateLimit = 48;
 std::vector<PlateCache> caches;
@@ -194,11 +194,13 @@ bool makeRoomForPlate(const PlateCache& target, size_t needed)
 int hdslavePlateDecodes() { return plateDecodes.load(std::memory_order_relaxed); }
 
 #ifdef _WIN32
+const uint8_t* desktopPitchBank();
 const uint8_t* desktopHeaderBank();
 const uint8_t* desktopSmileyBank();
 const uint8_t* desktopFontBank();
 #else
-extern "C" const uint8_t slink_desktop_header[], slink_desktop_type[], slink_desktop_smiley[];
+extern "C" const uint8_t slink_desktop_pitch[], slink_desktop_header[], slink_desktop_type[], slink_desktop_smiley[];
+static const uint8_t* desktopPitchBank() { return slink_desktop_pitch; }
 static const uint8_t* desktopSmileyBank() { return slink_desktop_smiley; }
 static const uint8_t* desktopHeaderBank() { return slink_desktop_header; }
 static const uint8_t* desktopFontBank() { return slink_desktop_type; }
@@ -218,16 +220,25 @@ void clearPlateCaches()
 bool HeaderPlate::paint(Canvas& canvas, int index, Rect bounds)
 {
     if (bounds.empty()) return false;
-    // The bank is authored at 4x. Its crop depends only on the frame family and output size.
+    // The bank is authored at 4x. Extract the complete aperture of each plate.
     const auto tile = [](Rect art, int tileX) {
         return Rect{4 * (art.x - tileX), 4 * art.y, 4 * art.w, 4 * art.h};
     };
     Rect crop;
-    if (index < 600) crop = headerArt::cover(tile(headerArt::crest, 182), bounds.w, bounds.h);
+    if (index < 600) crop = tile(headerArt::crest, 182);
     else if (index < 633) crop = tile(headerArt::transport, 522);
     else if (index == 637) crop = tile(headerArt::brand, 0);
     if (!prepare(desktopHeaderBank(), SLINK_HEADER_BYTES, 639, index,
                  bounds.w * canvas.s, bounds.h * canvas.s, crop)) return false;
+    draw(canvas, bounds);
+    return true;
+}
+
+bool HeaderPlate::paintPitch(Canvas& canvas, int cv, Rect bounds)
+{
+    const int index = std::clamp(int(std::lround(cv / 128.0)) + 256, 0, 512);
+    if (!prepare(desktopPitchBank(), SLINK_PITCH_BYTES, 513, index, bounds.w * canvas.s, bounds.h * canvas.s))
+        return false;
     draw(canvas, bounds);
     return true;
 }

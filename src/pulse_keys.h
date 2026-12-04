@@ -22,14 +22,14 @@ inline Color shade(Color a, Color b, int amount)
 // The shoulder sweeps farther on the leading edge. A brushed bevel catches light
 // at the crown, then falls into a darker seam along the opposite edge.
 template<class Fill>
-void key(int x, int y, int w, int h, int scale, Face face, Fill fill)
+void key(int x, int y, int w, int h, int scale, Face face, Fill fill, int trim = windowInset, int cut = 0, int maxShoulder = 14)
 {
     if (w < 4 * scale || h < 4 * scale) return;
     const bool note = face == Face::note || face == Face::noteFocus;
     const bool bit = face == Face::bit || face == Face::litBit;
     const bool lit = face == Face::lit || face == Face::litBit || face == Face::noteFocus;
     const bool muted = face == Face::dormant;
-    const int shoulder = note ? 3 * scale : bit ? 3 * scale : std::max(scale, std::min({14 * scale, w / 5, h / 2}));
+    const int shoulder = note ? 3 * scale : bit ? 3 * scale : std::max(scale, std::min({maxShoulder * scale, w / 5, h / 2}));
     const int heel = std::max(scale, shoulder / 3);
     const Color top = lit ? 0xff4859a9 : muted ? 0xff202027 : face == Face::step ? 0xff221e31 : 0xff2c293d;
     const Color foot = lit ? 0xff202751 : muted ? 0xff13131b : 0xff10101c;
@@ -58,7 +58,7 @@ void key(int x, int y, int w, int h, int scale, Face face, Fill fill)
         {
             fill(x + left, y + j, scale, 1, rim);
             const Color enamel = note ? 0xff000000 : shade(top, foot, std::min(256, t * 3 / 2));
-            const int inset = windowInset * scale;
+            const int inset = trim * scale;
             if (face != Face::window || j < inset || fromFoot < inset)
             {
                 fill(x + left + scale, y + j, right - left - 2 * scale, 1, enamel);
@@ -66,8 +66,10 @@ void key(int x, int y, int w, int h, int scale, Face face, Fill fill)
             else
             {
                 // Leave the moving picture visible inside the swept enamel shoulders.
-                fill(x + left + scale, y + j, inset - scale, 1, enamel);
-                fill(x + right - inset, y + j, inset - scale, 1, enamel);
+                const int innerLeft = inset + std::max(left, cut - (fromFoot - inset));
+                const int innerRight = w - inset - std::max(w - right, cut - (j - inset));
+                fill(x + left + scale, y + j, innerLeft - left - scale, 1, enamel);
+                fill(x + innerRight, y + j, right - scale - innerRight, 1, enamel);
             }
             fill(x + right - scale, y + j, scale, 1, shade(rim, foot, 90));
         }

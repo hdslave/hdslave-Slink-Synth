@@ -62,6 +62,42 @@ struct Film
         return at;
     }
 };
+
+// The panorama wraps horizontally. Sample physical pixel centers across that join.
+void drawPanorama(Canvas& canvas, Rect bounds, const std::vector<uint32_t>& pixels, int w, int h)
+{
+    const int scale = canvas.s, height = bounds.h * scale;
+    const int period = (w * height + h / 2) / h;
+    const Rect dest{bounds.x * scale, bounds.y * scale, bounds.w * scale, height};
+    const Rect visible = dest.intersect(canvas.clip);
+    if (visible.empty()) return;
+    struct Column { int a, b; unsigned weight; };
+    std::vector<Column> columns(std::min(visible.w, period));
+    for (int x = 0; x < int(columns.size()); ++x)
+    {
+        const double u = ((x + visible.x - dest.x) % period + .5) * w / period - .5;
+        const int i = int(std::floor(u));
+        columns[x] = {(i + w) % w, (i + 1) % w, unsigned(std::lround((u - i) * 256))};
+    }
+    const auto lerp = [](uint32_t a, uint32_t b, unsigned weight) {
+        const uint32_t rb = ((((a & 0xff00ff) * (256-weight)) + (b & 0xff00ff) * weight) >> 8) & 0xff00ff;
+        const uint32_t g = ((((a & 0xff00) * (256-weight)) + (b & 0xff00) * weight) >> 8) & 0xff00;
+        return 0xff000000u | rb | g;
+    };
+    for (int y = visible.y; y < visible.y + visible.h; ++y)
+    {
+        const double v = std::clamp((y - dest.y + .5) * h / height - .5, 0., double(h-1));
+        const auto* a = pixels.data() + int(v) * w;
+        const auto* b = pixels.data() + std::min(int(v)+1, h-1) * w;
+        const unsigned fy = unsigned(std::lround((v - int(v)) * 256));
+        auto* out = canvas.px + size_t(y) * canvas.pw + visible.x;
+        for (const auto& col : columns)
+            *out++ = lerp(lerp(a[col.a], a[col.b], col.weight), lerp(b[col.a], b[col.b], col.weight), fy);
+        for (int x = period; x < visible.w; x += period)
+            out = std::copy_n(out - period, std::min(period, visible.w - x), out);
+    }
+}
+
 }
 
 void clearStormCache()
@@ -73,15 +109,17 @@ void clearStormCache()
 Rect FooterStorm::paint(Canvas& canvas, Rect bounds, uint64_t now, bool motion, bool full)
 {
     static const Film film;
-    const Rect opening = bounds.inset(slink::keys::windowInset);
-    if (!film.count || opening.empty()) return {};
+    if (!film.count || bounds.empty()) return {};
     if (haveTick_ && motion && now >= lastTick_) elapsed_ += now - lastTick_;
     lastTick_ = now;
     haveTick_ = true;
     // A 60 Hz host can report 16, 33, 50 ms. Round to the nearest sample so
     // millisecond timestamps do not repeat one pose and skip the next.
     const int next = int((elapsed_ * film.fps + 500) / 1000 % film.count);
-    if (next != frame_)
+    // A box prefilter prevents subpixel lightning from aliasing on shorter displays.
+    const int sampleStep = std::max(1, int(film.height) / (bounds.h * canvas.s));
+    const int step = (sampleStep >= 2 && !(film.width % 2) && !(film.height % 2)) ? 2 : 1;
+    if (next != frame_ || step != sampleStep_)
     {
         const uint32_t begin = film.offset(next), end = film.offset(next + 1);
         if (end <= begin || end > SLINK_FOOTER_BANK_SIZE) return {};
@@ -105,25 +143,37 @@ Rect FooterStorm::paint(Canvas& canvas, Rect bounds, uint64_t now, bool motion, 
                 stormFrames[size_t(next)] = decoded;
             cached = stormFrames[size_t(next)];
         }
-        pixels_.resize(samples);
-        std::transform(cached->begin(), cached->end(), pixels_.begin(),
-                       [&](uint8_t index) { return film.palette[index]; });
+        sampleStep_ = step;
+        pixels_.resize(samples / (step * step));
+        if (step == 1)
+            std::transform(cached->begin(), cached->end(), pixels_.begin(),
+                           [&](uint8_t index) { return film.palette[index]; });
+        else
+        {
+            for (int y = 0; y < film.height; y += 2)
+                for (int x = 0; x < film.width; x += 2)
+                {
+                    const int pos = y * film.width + x;
+                    const auto color = [&](int offset) { return film.palette[(*cached)[pos + offset]]; };
+                    const uint32_t a = color(0), b = color(1), c = color(film.width), d = color(film.width + 1);
+                    const auto mean = [&](int shift) {
+                        return ((((a >> shift) & 255) + ((b >> shift) & 255) +
+                                 ((c >> shift) & 255) + ((d >> shift) & 255) + 2) / 4) << shift;
+                    };
+                    pixels_[y / 2 * (film.width / 2) + x / 2] = 0xff000000u | mean(16) | mean(8) | mean(0);
+                }
+        }
         frame_ = next;
     }
     else if (!full) return {};
 
     // Anchor the print beside the key. Resizing reveals more of its continuous
     // horizon, with both axes always sampled at the scale set by strip height.
-    Canvas strip = canvas;
-    strip.setClip(opening);
-    strip.clip = strip.clip.intersect(canvas.clip);
-    const int period = std::max(1, (film.width * opening.h + film.height / 2) / film.height);
-    for (int x = opening.x; x < opening.x + opening.w; x += period)
-        strip.blitSharp(pixels_.data(), film.width, film.height, {x, opening.y, period, opening.h});
+    drawPanorama(canvas, bounds, pixels_, film.width / step, film.height / step);
     slink::keys::key(bounds.x * canvas.s, bounds.y * canvas.s, bounds.w * canvas.s, bounds.h * canvas.s,
         canvas.s, slink::keys::Face::window, [&](int x, int y, int w, int h, uint32_t ink) {
             canvas.fillPhys(x, y, x + w, y + h, ink);
-        });
+        }, 1);
     return bounds;
 }
 }

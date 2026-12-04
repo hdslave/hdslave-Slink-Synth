@@ -425,10 +425,13 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
                    "the seed plate and Regen key meet the toolbar margins")) return false;
         const Rect header[]{layout.brand,layout.crest,layout.transport,layout.facePanel};
         const int gap=ConsoleLayout::headerGap;
-        if (!check(layout.brand.w==layout.transport.w && regenKey.y==layout.facePanel.y+layout.facePanel.h+gap &&
+        if (!check(std::abs(layout.brand.w-layout.transport.w)<=1 && regenKey.y==layout.facePanel.y+layout.facePanel.h-regenKey.h &&
                    regenKey.y+regenKey.h==layout.brand.y+layout.brand.h &&
-                   layout.hitSlot(regenKey.x+regenKey.w/2,regenKey.y-1)==-1,
-                   "equal side panels and a separate face and Regen key")) return false;
+                   layout.hitSlot(regenKey.x+regenKey.w/2,regenKey.y-1)==int(id::regen),
+                   "balanced side plates and one continuous smiley Regen button")) return false;
+        const Rect opening=layout.crest.inset(slink::keys::windowInset);
+        if (!check(std::abs(opening.w*headerArt::crest.h-opening.h*headerArt::crest.w)<=headerArt::crest.h/2,
+                   "camera aperture follows the full native frame at every window size")) return false;
         for (int i=1;i<4;++i)
         {
             const int after=header[i-1].x+header[i-1].w;
@@ -447,6 +450,29 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
                        aligned(right,rightControl.y+rightControl.h/2,right+1),
                        "the control banks and their headings share both outer edges")) return false;
         }
+        for (size_t bank=0;bank<std::size(sections);++bank)
+            for (int j=0;j<sections[bank].targets();++j)
+            {
+                const int slot=sections[bank].slots[j];
+                if (slot>=int(id::count)) continue;
+                const auto kind=tbmpc::paramTable[tbmpc::paramIndex(slot)].kind;
+                if (kind!=tbmpc::Kind::continuous && kind!=tbmpc::Kind::integer) continue;
+                const Rect face=layout.controlKey(slot,layout.groups[bank]);
+                const int y=face.y+face.h-5;
+                const auto railPixel=[&](uint32_t px) {
+                    return px==0xff393247 || px==0xff7389c9 || px==0xff32323b || px==0xff61616c || px==0xff96b7ff;
+                };
+                const auto railAt=[&](int x) {
+                    return railPixel(resized[y*pw+x]) && resized[y*pw+x]==resized[(y+1)*pw+x];
+                };
+                int left=face.x+face.w/2, right=left;
+                if (!check(railAt(left),"each parameter meter remains visible")) return false;
+                while (left>face.x && railAt(left-1)) --left;
+                while (right<face.x+face.w-1 && railAt(right+1)) ++right;
+                const int shoulder=std::min({14,face.w/5,face.h/2});
+                if (!check(left>face.x+shoulder && right<face.x+face.w-1-shoulder,
+                           "the full meter rail clears both button corners")) return false;
+            }
         for (int slot : {filterPlot, pitchPlot, cutoffPlot, performFilterPlot, envelopePlot})
         {
             const Rect pad=layout.plotArea(slot);
@@ -463,6 +489,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         }
         if (!check(layout.storm.x==layout.keyScale.x+layout.keyScale.w+4 &&
                    layout.storm.x+layout.storm.w==layout.footer.x+layout.footer.w &&
+                   layout.storm.y==layout.keyScale.y && layout.storm.h==layout.keyScale.h &&
                    layout.storm.intersect(layout.keyScale).empty(),"one storm fills the footer beside the editable key")) return false;
         const Rect regen=layout.slots[id::regen];
         const Rect visibleFace=layout.face.intersect(layout.mast);
@@ -511,6 +538,14 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         for (int i=0;i<110;++i) process();
         snap("console");
         snap("console-retina",1352,708,2);
+        render();
+        press(desk.axisLock(pitchPlot,0));
+        press(desk.axisLock(cutoffPlot,1));
+        mouse(1,0,0);
+        snap("locked-axes",1352,708,2);
+        render();
+        press(desk.axisLock(pitchPlot,0));
+        press(desk.axisLock(cutoffPlot,1));
         snap("compact",960,540,2);
         snap("wide",2400,540,1);
         if (captureMotion)
@@ -698,13 +733,19 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         {
             const char* name=tbmpc::paramTable[tbmpc::paramIndex(axis ? axes.y : axes.x)].name;
             const double before=value(name);
-            press(desk.axisLock(slot,axis));
+            const Rect lock=desk.axisLock(slot,axis);
+            const Rect icon{lock.x+(lock.w-16)/2,lock.y+(lock.h-7)/2,7,7};
+            const auto unlocked=area(icon);
+            press(lock);
+            if (!check(area(icon)!=unlocked,"an engaged axis shows a lock")) return false;
             ctx.edited.clear();
             sweepPlot(slot);
             process();
             if (!check(value(name)==before && !ctx.edited.count(axis ? axes.y : axes.x) &&
                        ctx.edited.count(axis ? axes.x : axes.y),"locked LFO axis emits no edits")) return false;
-            press(desk.axisLock(slot,axis));
+            press(lock);
+            mouse(1,0,0);
+            if (!check(area(icon)==unlocked,"unlocking clears the padlock")) return false;
         }
         press(desk.shapeCell(shapeParam,0));
     }
@@ -719,10 +760,21 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
                    value(tbmpc::paramTable[tbmpc::paramIndex(axes.y)].name)==1,"Perform pad reaches both endpoints")) return false;
     }
 
-    const double initialSeed=value("Seed");
-    press(desk.slots[id::regen]);
-    process();
-    if (!check(initialSeed!=value("Seed"),"Regen rolls a locked seed")) return false;
+    for (int mode : {1,0})
+    {
+        set("Seed Mode",mode);
+        for (int taps=1;taps<=6;++taps)
+        {
+            const double previous=value("Seed");
+            const Rect target=taps%2 ? desk.face : desk.regenKey;
+            const int x=target.x+target.w/2, y=target.y+target.h/2;
+            ui.ui_mouse(plug,0,x,y,0,0,0,taps);
+            ui.ui_mouse(plug,2,x,y,0,0,0,taps);
+            process();
+            if (!check(previous!=value("Seed"),"each repeated smiley or caption press rolls a new seed")) return false;
+        }
+    }
+    set("Seed Mode",1);
     const double beforeBarcode=value("Seed");
     const Rect barcode=desk.slots[id::seed];
     const int bx=barcode.x+barcode.w/2,by=barcode.y+barcode.h/2;

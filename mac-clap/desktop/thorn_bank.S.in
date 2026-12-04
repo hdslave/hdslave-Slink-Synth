@@ -29,3 +29,8 @@ _slink_desktop_type:
 .p2align 4
 _slink_desktop_smiley:
 .incbin "@SMILEY_BANK@"
+.globl _slink_desktop_pitch
+.private_extern _slink_desktop_pitch
+.p2align 4
+_slink_desktop_pitch:
+.incbin "@PITCH_BANK@"
