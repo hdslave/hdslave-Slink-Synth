@@ -1,4 +1,5 @@
 #include "desktop_wrapper.h"
+#include "../src/params.h"
 #include "../src/seed_edits.h"
 #include "panel_ui.h"
 
@@ -376,6 +377,21 @@ void discoverFactoryPresets (DesktopPlugin& dp)
 
 // Allocation-free merged input event list for audio thread / flush --------------------------------------------
 
+void requestOutputRetry(DesktopPlugin& dp)
+{
+    // VST3 supplies its output parameter list in process(). An idle flush can
+    // complete panel gestures, but an unbracketed report waits for another block.
+    if (!dp.pendingPanelCount && !dp.reportGestures && (kVst3 || !dp.deferredReports)) return;
+    if (dp.realHost->request_callback)
+    {
+        dp.pendingOutputFlush.store(true,std::memory_order_release);
+        if (!dp.callbackPending.exchange(true,std::memory_order_acq_rel))
+            dp.realHost->request_callback(dp.realHost);
+    }
+    else if (dp.realHost->request_process)
+        dp.realHost->request_process(dp.realHost);
+}
+
 // Wraps the host's clap_output_events so every CLAP_EVENT_PARAM_VALUE sent to FL Studio (from our UI, MIDI CC
 // mapper, or any inner plug-in's tellHost/takeChange/button-release) has a valid param_id, finite clamped value,
 // monotonic timestamp, and is ALWAYS bracketed by CLAP_EVENT_PARAM_GESTURE_BEGIN / END.
@@ -426,28 +442,24 @@ struct SafeOutputEvents
         return ok;
     }
 
-    // A panel edit, bracketed as one by itself unless its gesture is open.
-    bool pushParamValue (uint32_t time, clap_id id, double value)
+    bool deliverPanel (const UiParamEvent& edit)
     {
-        if (!dp || !hostOut || !hostOut->try_push) return false;
-        const int idx = dp->findParamIndex (id);
-        if (idx < 0) return false;
-        const auto& p = dp->params[size_t (idx)];
-        if (!std::isfinite (value)) value = p.defVal;
-        value = std::clamp (value, p.minVal, p.maxVal);
-
-        const uint32_t t = clampTime (time);
-        const int gestureBit = idx;
-        const bool alreadyOpen = gestureBit >= 0 && size_t (gestureBit) < 64 &&
-                                 (dp->openGestures & (uint64_t (1) << gestureBit)) != 0;
-        if (!alreadyOpen)
+        const clap_id id = edit.paramId;
+        const int idx = dp->findParamIndex(id);
+        if (idx < 0 || size_t(idx) >= kMaxTrackedParams) return true;
+        if (edit.kind == UiEventKind::GestureBegin)
         {
-            if (!pushGesture (t, id, true)) return false;
+            // A drag on the same parameter takes ownership of an existing report bracket.
+            dp->reportGestures &= ~(uint64_t(1) << idx);
+            return pushGesture(0,id,true);
         }
+        if (edit.kind == UiEventKind::GestureEnd) return pushGesture(0,id,false);
+        const auto& p = dp->params[size_t(idx)];
+        const double value = std::clamp(std::isfinite(edit.value) ? edit.value : p.defVal,p.minVal,p.maxVal);
 
         clap_event_param_value_t ev {};
         ev.header.size = sizeof (ev);
-        ev.header.time = t;
+        ev.header.time = clampTime(0);
         ev.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
         ev.header.type = CLAP_EVENT_PARAM_VALUE;
         ev.header.flags = 0;
@@ -459,22 +471,57 @@ struct SafeOutputEvents
         ev.key = -1;
         ev.value = value;
         const bool ok = pushRaw (&ev.header);
-        if (ok && kVst3 && size_t (idx) < kMaxTrackedParams)
+        if (ok && kVst3)
         {
             dp->echoValue[idx] = value;
             dp->echoUntilMs[idx] = dp->echoSweepMs = nowMs() + 1000;
             dp->echoPending |= uint64_t (1) << idx;
         }
-
-        if (!alreadyOpen)
-            pushGesture (t, id, false);
         return ok;
+    }
+
+    void reportPanel(UiEventKind kind, clap_id id, double value = 0)
+    {
+        const UiParamEvent edit {kind,id,value};
+        if (dp->pendingPanelCount == 0 && deliverPanel(edit)) return;
+
+        // Once the ordered prefix fills, coalesce only its overflow. Replacing a value at
+        // the tail preserves the relative order of the last edits across both axes of a pad.
+        auto& pending = dp->pendingPanel;
+        if (dp->pendingPanelCount >= dp->orderedPanelEdits && kind != UiEventKind::GestureEnd)
+        {
+            auto first = pending.begin() + dp->orderedPanelEdits;
+            auto last = pending.begin() + dp->pendingPanelCount;
+            const auto replace = kind == UiEventKind::Value ? kind : UiEventKind::GestureEnd;
+            const auto prior = std::find_if(first,last,[&](const UiParamEvent& e) {
+                return e.paramId == id && e.kind == replace;
+            });
+            if (prior != last)
+            {
+                std::move(prior+1,last,prior);
+                --dp->pendingPanelCount;
+                if (kind == UiEventKind::GestureBegin) return; // continue the previous gesture
+            }
+        }
+        pending[dp->pendingPanelCount++] = edit;
+    }
+
+    void flushPanel()
+    {
+        size_t sent = 0;
+        while (sent < dp->pendingPanelCount && deliverPanel(dp->pendingPanel[sent])) ++sent;
+        if (sent)
+        {
+            std::move(dp->pendingPanel.begin()+sent,dp->pendingPanel.begin()+dp->pendingPanelCount,dp->pendingPanel.begin());
+            dp->pendingPanelCount -= sent;
+        }
     }
 
     // CLAP keeps a report bracket open across calls when the host has only one free
     // output slot. VST3 accepts these reports directly without an edit gesture.
     bool deliverReport(const clap_event_param_value_t& value)
     {
+        if (dp->pendingPanelCount) return false; // the host must see the earlier panel edits first
         auto event = value;
         event.header.time = clampTime(value.header.time);
         if (kVst3) return pushRaw(&event.header);
@@ -502,11 +549,7 @@ struct SafeOutputEvents
         uint64_t bits = dp->reportGestures & ~awaitingValue;
         for (size_t i=0; bits; ++i,bits>>=1)
             if (bits & 1u) pushGesture(lastTime,dp->params[i].id,false);
-        if ((dp->reportGestures || dp->deferredReports) && !dp->processing.load(std::memory_order_relaxed))
-        {
-            if (dp->hostParams && dp->hostParams->request_flush) dp->hostParams->request_flush(dp->realHost);
-            else if (dp->realHost && dp->realHost->request_process) dp->realHost->request_process(dp->realHost);
-        }
+        requestOutputRetry(*dp);
     }
 
     // Button releases and learned CC values have no second producer call if a
@@ -578,18 +621,33 @@ bool channelModeCommand (uint8_t cc, uint8_t value)
 void applyUiEvent (DesktopPlugin& dp, MergedInputEvents& merged, SafeOutputEvents& out, UiEventKind kind, clap_id id,
                    double value, bool current)
 {
+    if (!current) return;
+    const int index = dp.findParamIndex(id);
+    if (index < 0 || size_t(index) >= kMaxTrackedParams) return;
+    const uint64_t bit = uint64_t(1) << index;
     if (kind == UiEventKind::GestureBegin)
     {
-        // A user touching this parameter takes ownership of an existing bracket.
-        const int index=dp.findParamIndex(id);
-        if (index>=0 && index<64) dp.reportGestures &= ~(uint64_t(1)<<index);
-        out.pushGesture (0, id, true);
+        if (dp.panelGestures & bit) return;
+        dp.panelGestures |= bit;
     }
     else if (kind == UiEventKind::GestureEnd)
-        out.pushGesture (0, id, false);
-    else if (current && merged.addInjected (0, id, value, -1))
-        out.pushParamValue (0, id, value);
-    (void) dp;
+    {
+        if (!(dp.panelGestures & bit)) return;
+        dp.panelGestures &= ~bit;
+    }
+    else
+    {
+        if (!merged.addInjected(0,id,value,-1)) return;
+        dp.deferredReports &= ~bit; // the user's edit supersedes an older pending report
+        if (!(dp.panelGestures & bit))
+        {
+            out.reportPanel(UiEventKind::GestureBegin,id);
+            out.reportPanel(kind,id,value);
+            out.reportPanel(UiEventKind::GestureEnd,id);
+            return;
+        }
+    }
+    out.reportPanel(kind,id,value);
 }
 
 void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const clap_input_events_t* in, SafeOutputEvents& out)
@@ -602,10 +660,16 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
     const uint32_t generation = dp.editGeneration.load (std::memory_order_acquire);
     if (generation != dp.reportGeneration)
     {
+        dp.pendingPanelCount = 0;
+        dp.panelGestures = 0;
+        uint64_t open = dp.openGestures & ~dp.reportGestures;
+        for (size_t i=0; open; ++i,open>>=1)
+            if (open & 1u) out.reportPanel(UiEventKind::GestureEnd,dp.params[i].id);
         dp.deferredReports = 0;
         dp.echoPending = 0;
         dp.reportGeneration = generation;
     }
+    out.flushPanel();
     bool drained = true;
     UiParamEvent uev {};
     for (;;)
@@ -626,10 +690,10 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         {
             const uint64_t bit = uint64_t (1) << i;
             const clap_id id = dp.params[i].id;
-            if (begins & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureBegin, id, 0.0, true);
+            if (begins & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureBegin, id, 0.0, current);
             if (values & bit)
                 applyUiEvent (dp, merged, out, UiEventKind::Value, id, dp.spillValues[i].load (std::memory_order_relaxed), current);
-            if (ends & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureEnd, id, 0.0, true);
+            if (ends & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureEnd, id, 0.0, current);
         }
     }
 
@@ -1127,7 +1191,6 @@ void CLAP_ABI wrapDeactivate (const clap_plugin_t* p)
     auto& dp = of (p);
     dp.processing.store (false, std::memory_order_release);
     dp.active.store (false, std::memory_order_release);
-    dp.openGestures = dp.reportGestures = 0;
     if (dp.inner) dp.inner->deactivate (dp.inner);
 }
 
@@ -1144,6 +1207,7 @@ void CLAP_ABI wrapStopProcessing (const clap_plugin_t* p)
     auto& dp = of (p);
     dp.processing.store (false, std::memory_order_release);
     if (dp.inner) dp.inner->stop_processing (dp.inner);
+    requestOutputRetry(dp);
 }
 
 void CLAP_ABI wrapReset (const clap_plugin_t* p)
@@ -1261,7 +1325,12 @@ void CLAP_ABI wrapOnMainThread (const clap_plugin_t* p)
     if (dp.inner && dp.inner->on_main_thread)
         dp.inner->on_main_thread (dp.inner);
 
-    // Deliver any deferred host notifications safely on the host's own main-thread callback tick.
+    // Deliver host notifications on the main thread, including retries for a full event queue.
+    if (dp.pendingOutputFlush.exchange(false,std::memory_order_acq_rel))
+    {
+        if (dp.hostParams && dp.hostParams->request_flush) dp.hostParams->request_flush(dp.realHost);
+        else if (dp.realHost->request_process) dp.realHost->request_process(dp.realHost);
+    }
     const uint32_t rescanFlags = dp.pendingRescanFlags.exchange (0, std::memory_order_acq_rel);
     if (rescanFlags != 0 && dp.hostParams && dp.hostParams->rescan)
         dp.hostParams->rescan (dp.realHost, rescanFlags);
@@ -1404,6 +1473,9 @@ void DesktopPlugin::resolveHostExtensions()
 
 int DesktopPlugin::findParamIndex (clap_id id) const
 {
+    const int index = tbmpc::paramIndex(id);
+    if (index >= 0 && size_t(index) < params.size() && params[size_t(index)].id == id)
+        return index;
     for (size_t i = 0; i < params.size(); ++i)
     {
         if (params[i].id == id) return int (i);
@@ -1472,13 +1544,13 @@ void DesktopPlugin::spill (const UiParamEvent& event)
             break;
         case UiEventKind::Value:
             spillValues[index].store (event.value, std::memory_order_relaxed);
-            spillGeneration.store (event.generation, std::memory_order_release);
             spillValue.fetch_or (bit, std::memory_order_acq_rel);
             break;
         case UiEventKind::GestureEnd:
             spillEnd.fetch_or (bit, std::memory_order_acq_rel);
             break;
     }
+    spillGeneration.store (event.generation, std::memory_order_release);
     uiSpilled.store (true, std::memory_order_release);
 }
 
@@ -1486,7 +1558,9 @@ void DesktopPlugin::invalidateQueuedEdits()
 {
     if (ui) ui->cancelPointer();
     editGeneration.fetch_add (1, std::memory_order_acq_rel);
+    spillBegin.store (0, std::memory_order_release);
     spillValue.store (0, std::memory_order_release);
+    spillEnd.store (0, std::memory_order_release);
 }
 
 void DesktopPlugin::notifyMappingChanged()

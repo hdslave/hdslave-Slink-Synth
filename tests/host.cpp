@@ -3328,6 +3328,43 @@ void testSeedOutputRetry()
     }
 }
 
+// A full host output queue can postpone the automatic return to zero. Retrying
+// that report must not run the button's sequencer action again.
+void testButtonReleaseRetry()
+{
+    enum class FirstCall { process, flush, noOutput };
+    for (const char* name : {"Regen", "Seed Back"})
+    {
+        for (auto first : {FirstCall::process, FirstCall::flush, FirstCall::noOutput})
+        {
+            Instance a;
+            a.setup({{"Seed Mode",0}});
+            const auto button = a.id(name);
+            OutEvents out;
+            out.rejectedParam = button;
+            std::vector<float> left, right;
+            Events press;
+            press.param(0,button,1);
+            const int requestsBefore = processRequests;
+            if (first != FirstCall::process)
+                a.params->flush(a.plugin,&press.in,first == FirstCall::noOutput ? nullptr : &out.out);
+            else
+                a.render(128,128,left,right,stoppedTransport,[&](uint64_t,uint32_t,Events& e) {
+                    e.param(17,button,1);
+                },&out);
+            CHECK(processRequests > requestsBefore);
+            const auto seed = a.value("Seed");
+            out.rejectedParam = CLAP_INVALID_ID;
+            Events none;
+            a.params->flush(a.plugin,&none.in,&out.out);
+            a.params->flush(a.plugin,&none.in,&out.out);
+            const std::pair<clap_id,double> release{button,0};
+            CHECK(std::count(out.values.begin(),out.values.end(),release)==1);
+            CHECK(a.value(name)==0 && a.value("Seed")==seed);
+        }
+    }
+}
+
 // 0.5.2 (master review fixes): panic closes a sequencer gate, a scale change requantizes the held transposition,
 // self-set seed events are DONT_RECORD, nan/inf text is refused, a null flush is safe, CC 121 centres bend and the
 // wheel, a state loaded over a sounding note settles at once, Play's window no longer depends on the block size,
@@ -5264,6 +5301,7 @@ int main (int argc, char** argv)
         testState();
         testPresets();
         testSeedOutputRetry();
+        testButtonReleaseRetry();
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
         testSp16DeferredGestures();
@@ -5314,6 +5352,7 @@ int main (int argc, char** argv)
     testTempoLimits();
     testBendAndWheel();
     testSeedOutputRetry();
+    testButtonReleaseRetry();
     testMasterFixes();
     testCleanAttackAndShortNotes();
     testExtremes();

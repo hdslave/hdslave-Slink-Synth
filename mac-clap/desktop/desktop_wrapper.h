@@ -3,6 +3,7 @@
 #include <clap/clap.h>
 #include <clap/ext/draft/transport-control.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -116,10 +117,17 @@ struct DesktopPlugin
     std::atomic<uint32_t> pendingRescanFlags { 0 };
     std::atomic<bool> pendingTextRefresh { false };
     std::atomic<bool> pendingStateDirty { false };
+    std::atomic<bool> pendingOutputFlush { false };
     bool inInternalPresetLoad = false;
     uint64_t reportGestures = 0; // CLAP brackets opened for engine-generated values
     uint32_t reportGeneration = 0;
-    uint64_t openGestures = 0; // one bit per parameter index; an XY drag holds two
+    uint64_t openGestures = 0; // gesture starts accepted by the host
+    uint64_t panelGestures = 0; // gestures the panel has started, including any waiting for host output
+    // Process or flush owns the notifications for edits already applied to the instrument.
+    // Keep ordinary drags in order; overflow uses at most a begin, final value and end per parameter.
+    static constexpr size_t orderedPanelEdits = 256;
+    std::array<UiParamEvent, orderedPanelEdits + 3 * kMaxTrackedParams> pendingPanel {};
+    size_t pendingPanelCount = 0;
 
     const clap_plugin_t* inner = nullptr;
     const clap_plugin_params_t* innerParams = nullptr;

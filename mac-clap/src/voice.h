@@ -239,10 +239,14 @@ public:
             float y = 0.0f;
             if (! silent())
                 y = sample (firstFrame + i);
-            else if (meg != 0.0f || sweep != 0.0f || sliding)
+            else if (meg != 0.0f || sweep != 0.0f
+                     || (sliding && (moving || dirty || noteGlide || glide303() || slideEndCv < slideStartCv)))
                 idle(); // the VCA is shut: only the envelopes and the slide go on
             else
             {
+                // An upward applet slide holds its starting pitch. Apply it once in case Glide changed.
+                if (sliding)
+                    slide();
                 // Nothing moves until the next gate: the rest of this run is silence. The knobs are taken as they are
                 // (eased or not, they end the same, whatever the host's block size).
                 if (dirty)

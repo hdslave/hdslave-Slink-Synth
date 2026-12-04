@@ -32,7 +32,14 @@ class LfoClock
 public:
     double beatAt (uint64_t frame) const
     {
-        const double b = beat + (double) (frame - anchor) * step;
+        const uint64_t elapsed = frame - anchor;
+#if defined(TBMPC_SP16) && defined(__arm__)
+        // Most block offsets fit the FPU's inline 32-bit conversion.
+        const double distance = elapsed <= UINT32_MAX ? static_cast<double>(uint32_t(elapsed)) : static_cast<double>(elapsed);
+#else
+        const double distance = static_cast<double>(elapsed);
+#endif
+        const double b = beat + distance * step;
         return b < held ? held : b;
     }
 

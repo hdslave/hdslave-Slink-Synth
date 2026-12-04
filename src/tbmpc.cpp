@@ -326,8 +326,16 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
     }
 }
 
-// The sequencer updates Seed and Seed Mode itself. Deliver the latest value once the host
-// has room, even when the next callback is a parameter flush with no audio output.
+// Keep a final parameter report for the current project until the host can receive it.
+void queueEngineReport(Plugin& p, int index, uint32_t serial)
+{
+    if (p.engineOutgoingRecall != serial) p.engineOutgoing = 0;
+    p.engineOutgoingRecall = serial;
+    p.engineOutgoing |= 1ull << index;
+}
+
+// The sequencer updates Seed and Seed Mode itself. A momentary button also reports its
+// release to the host. Both may need to wait for output space in a later callback.
 void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, uint32_t serial)
 {
     if (p.engineOutgoing && p.engineOutgoingRecall != serial) p.engineOutgoing = 0;
@@ -342,21 +350,21 @@ void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, 
             p.mainChanged.store(true,std::memory_order_release);
             continue;
         }
-        p.engineOutgoing |= 1ull << index;
-        p.engineOutgoingRecall = serial;
+        queueEngineReport(p,index,serial);
     }
-    if (!out || !p.engineOutgoing) return;
+    if (!p.engineOutgoing) return;
     uint64_t rows = p.engineOutgoing;
     for (uint32_t i=0; rows; ++i, rows >>= 1)
     {
         if (!(rows & 1u)) continue;
         clap_event_param_value event {};
-        event.header = {sizeof(event),time,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_PARAM_VALUE,CLAP_EVENT_DONT_RECORD};
+        const uint32_t flags = paramTable[i].kind == Kind::button ? 0u : uint32_t(CLAP_EVENT_DONT_RECORD);
+        event.header = {sizeof(event),time,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_PARAM_VALUE,flags};
         event.param_id = paramTable[i].id;
         event.note_id = event.port_index = event.channel = event.key = -1;
         event.value = p.values[i].load(std::memory_order_relaxed);
         if (p.recallSerial.load(std::memory_order_acquire) != serial) { p.engineOutgoing = 0; return; }
-        if (!out->try_push(out,&event.header))
+        if (!out || !out->try_push(out,&event.header))
         {
             if (p.active) p.host->request_process(p.host);
             else if (p.hostParams && p.hostParams->request_flush) p.hostParams->request_flush(p.host);
@@ -587,15 +595,13 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 if (value >= 0.5f)
                 {
                     p.engine.press (info.id);
-                    if (out != nullptr)
-                    {
-                        clap_event_param_value back {};
-                        back.header = { sizeof (back), std::min (e->time, lastFrame), CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
-                        back.param_id = info.id;
-                        back.note_id = back.port_index = back.channel = back.key = -1;
-                        back.value = 0.0;
-                        out->try_push (out, &back.header);
-                    }
+                    clap_event_param_value back {};
+                    back.header = { sizeof (back), std::min (e->time, lastFrame), CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+                    back.param_id = info.id;
+                    back.note_id = back.port_index = back.channel = back.key = -1;
+                    back.value = 0.0;
+                    if (!out || !out->try_push(out,&back.header))
+                        queueEngineReport(p,index,serial);
                 }
                 p.applied[index] = 0.0f;
                 break;

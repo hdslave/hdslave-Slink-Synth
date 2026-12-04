@@ -11,7 +11,7 @@
 //   vst3_test <Slink.clap> <Slink.vst3> [sections]
 //
 // `sections`, a comma-separated list such as 2,8e, runs only those checks (1 2 2b 3 4 4b 5 6 7 8a 8c 8d 8e 8f 8g 8h
-// 8i 8j 8k 9 and the MIDI checks 10a - 10i).
+// 8i 8j 8k 8l 8m 9 9b 9c 9d and the MIDI checks 10a - 10k).
 //
 // On macOS both arguments are bundles. On Windows the first is Slink.clap and the second the DLL inside
 // Slink.vst3/Contents/x86_64-win (the editor checks are macOS only).
@@ -329,9 +329,12 @@ struct ClapEvents
     }
 };
 
+using EditTrace = std::map<clap_id, std::vector<std::pair<uint16_t, double>>>;
+
 struct ClapOut
 {
     std::vector<Reported>* reported = nullptr;
+    EditTrace* edits = nullptr;
     int blockStart = 0;
     int begins = 0, ends = 0;
     int capacity = -1;
@@ -342,12 +345,19 @@ struct ClapOut
         if (self->capacity==0) return false;
         if (self->capacity>0) --self->capacity;
         if (e->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
-        if (e->type == CLAP_EVENT_PARAM_VALUE && self->reported)
+        if (e->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value_t*> (e);
             if (v->param_id==tbmpc::ParamId::seed && (e->flags&CLAP_EVENT_DONT_RECORD))
                 ++self->unrecordedSeeds;
-            self->reported->push_back ({ self->blockStart + int (e->time), v->param_id, v->value });
+            if (self->reported)
+                self->reported->push_back ({ self->blockStart + int (e->time), v->param_id, v->value });
+            if (self->edits) (*self->edits)[v->param_id].emplace_back (e->type, v->value);
+        }
+        else if (self->edits && (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || e->type == CLAP_EVENT_PARAM_GESTURE_END))
+        {
+            const auto* g = reinterpret_cast<const clap_event_param_gesture_t*> (e);
+            (*self->edits)[g->param_id].emplace_back (e->type, 0);
         }
         self->begins += e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN;
         self->ends += e->type == CLAP_EVENT_PARAM_GESTURE_END;
@@ -363,12 +373,12 @@ struct ClapSynth
     const clap_plugin_preset_load_t* presets = nullptr;
     std::vector<ClapParam> list;
 
-    ClapSynth()
+    explicit ClapSynth (const clap_host_t* host = &clapHost)
     {
         const auto* factory = static_cast<const clap_plugin_factory_t*> (clapEntry->get_factory (CLAP_PLUGIN_FACTORY_ID));
         CHECK (factory && factory->get_plugin_count (factory) == 1);
         const auto* descriptor = factory->get_plugin_descriptor (factory, 0);
-        plugin = factory->create_plugin (factory, &clapHost, descriptor->id);
+        plugin = factory->create_plugin (factory, host, descriptor->id);
         CHECK (plugin && plugin->init (plugin));
         params = static_cast<const clap_plugin_params_t*> (plugin->get_extension (plugin, CLAP_EXT_PARAMS));
         state = static_cast<const clap_plugin_state_t*> (plugin->get_extension (plugin, CLAP_EXT_STATE));
@@ -692,6 +702,7 @@ struct Handler : IComponentHandler, IComponentHandler2
 struct Queue : Unknown<IParamValueQueue>
 {
     ParamID id = 0;
+    bool refusePoint = false;
     std::vector<std::pair<int32, ParamValue>> points;
     Queue() : Unknown (IParamValueQueue_iid) {}
     ParamID PLUGIN_API getParameterId() override { return id; }
@@ -705,6 +716,7 @@ struct Queue : Unknown<IParamValueQueue>
     }
     tresult PLUGIN_API addPoint (int32 offset, ParamValue value, int32& index) override
     {
+        if (refusePoint) return kResultFalse;
         index = int32 (points.size());
         points.emplace_back (offset, value);
         return kResultOk;
@@ -714,6 +726,7 @@ struct Queue : Unknown<IParamValueQueue>
 struct Changes : Unknown<IParameterChanges>
 {
     std::vector<Queue> queues;
+    ParamID refuseQueueFor = kNoParamId, refusePointFor = kNoParamId;
     size_t used = 0;
     Changes() : Unknown (IParameterChanges_iid) { queues.resize (4096); }
     void clear()
@@ -738,7 +751,9 @@ struct Changes : Unknown<IParameterChanges>
     IParamValueQueue* PLUGIN_API getParameterData (int32 i) override { return i >= 0 && size_t (i) < used ? &queues[size_t (i)] : nullptr; }
     IParamValueQueue* PLUGIN_API addParameterData (const ParamID& id, int32& index) override
     {
+        if (id == refuseQueueFor) return nullptr;
         auto& q = queueFor (id);
+        q.refusePoint = id == refusePointFor;
         index = int32 (&q - queues.data());
         return &q;
     }
@@ -1895,6 +1910,38 @@ int main (int argc, char** argv)
         });
         std::printf ("ok  panel edits go out with the next block while the host processes\n");
     }
+    if (section ("8l"))
+    {
+        // A delayed controller tick can leave over 8192 edits in the VST3 processor-to-controller queue.
+        VstSynth vst;
+        withPanel (vst, [&] {
+            pumpMainThread (0.1);
+            const auto resonance = tbmpc::ParamId::resonance;
+            const auto knob = layout().slots[size_t (resonance)];
+            const float x = knob.x + knob.w/2, y = knob.y + knob.h/2;
+            const int begins = vst.handler.begins, ends = vst.handler.ends;
+            vst.handler.edits.clear();
+            vstMouse (0, x, y);
+            for (int batch = 0; batch < 65; ++batch)
+            {
+                for (int move = 0; move < 128; ++move)
+                    vstMouse (1, x, y - (move % 2 ? 8 : 12));
+                processVst (vst, 128, {}, {}, nullptr);
+            }
+            vstMouse (1, x, y-24); // a distinct final value while the queue is still full
+            vstMouse (2, x, y-24);
+            for (int i = 0; i < 5; ++i)
+            {
+                processVst (vst, 128, {}, {}, nullptr);
+                pumpMainThread (0.05);
+            }
+            CHECK (vst.handler.begins == begins+1 && vst.handler.ends == ends+1);
+            const auto last = std::find_if (vst.handler.edits.rbegin(), vst.handler.edits.rend(),
+                                            [&](const auto& edit) { return edit.first == ParamID (resonance); });
+            CHECK (last != vst.handler.edits.rend() && std::abs (last->second - valueIn (saveVst (vst), resonance)) < 1e-6);
+        });
+        std::puts ("ok  VST3 retains the final knob value and both gesture boundaries across a delayed controller tick");
+    }
     if (section ("8h"))
     {
         // h. A value the plug-in reports while a panel drag is held on another control reaches the host.
@@ -1915,6 +1962,59 @@ int main (int argc, char** argv)
         std::printf ("ok  a value the plug-in reports during a panel drag reaches the host\n");
     }
 #endif
+
+    if (section ("8m"))
+    {
+        // Either stage of writing to a supplied VST3 output list can run out of space.
+        auto random = initState;
+        setValue (random, tbmpc::ParamId::seedMode, 0);
+        bool allRecovered = true;
+        for (bool refuseQueue : {true, false})
+        {
+            for (auto button : {tbmpc::ParamId::regen, tbmpc::ParamId::seedBack})
+            {
+                VstSynth vst;
+                loadVst (vst, random);
+                auto play = vstContext ({true, false, 0, 120, 0});
+                auto stop = vstContext ({false, false, 0, 120, 0});
+                // Three played seeds give Seed Back two choices, so a repeated action is observable.
+                for (int i = 0; i < 3; ++i)
+                {
+                    processVst (vst, 128, {}, {}, &play);
+                    processVst (vst, 128, {}, {}, &stop);
+                }
+                const auto before = valueIn (saveVst (vst), tbmpc::ParamId::seed);
+                auto& refusal = refuseQueue ? vst.outChanges.refuseQueueFor : vst.outChanges.refusePointFor;
+                refusal = button;
+                processVst (vst, 128, {{button, 0, 1.0}}, {}, &stop);
+                const auto pressed = valueIn (saveVst (vst), tbmpc::ParamId::seed);
+                CHECK (pressed != before);
+                refusal = kNoParamId;
+                size_t releases = 0;
+                for (int i = 0; i < 4; ++i)
+                {
+                    processVst (vst, 128, {}, {}, &stop);
+                    for (size_t j = 0; j < vst.outChanges.used; ++j)
+                        if (vst.outChanges.queues[j].id == button)
+                            for (const auto& point : vst.outChanges.queues[j].points)
+                            {
+                                CHECK (point.second == 0);
+                                ++releases;
+                            }
+                }
+                const auto after = valueIn (saveVst (vst), tbmpc::ParamId::seed);
+                if (releases != 1 || after != pressed)
+                {
+                    std::fprintf (stderr, "%s after refused %s: %zu releases; seed %.0f -> %.0f\n",
+                                  button == tbmpc::ParamId::regen ? "Regen" : "Seed Back", refuseQueue ? "queue" : "point",
+                                  releases, pressed, after);
+                    allRecovered = false;
+                }
+            }
+        }
+        CHECK (allRecovered);
+        std::puts ("ok  VST3 retries Regen and Seed Back releases after a parameter queue or point is refused");
+    }
 
     // 9. The same shell as a CLAP, driven through its debug interface: a value the plug-in reports during a panel
     //    drag goes out bracketed once the drag ends, not lost; an edit queue that overflows keeps its gestures
@@ -2007,7 +2107,24 @@ int main (int argc, char** argv)
         loadClap(clap,initState);
         flush(); flush();
         CHECK(reported.size()==2 && sink.begins==3 && sink.ends==3);
-        std::puts("ok  engine seed feedback survives one-slot output and retires cleanly on recall");
+        // Retrying the Seed Back release must not walk the seed history a second time.
+        Action back {Action::param, 0};
+        back.name = "Seed Back";
+        back.normalized = 1;
+        ClapEvents events;
+        addClapAction (clap, events, back, 0);
+        reported.clear();
+        sink.capacity = 0;
+        processClap (clap, events, 0, 64, nullptr, nullptr, nullptr, &sink);
+        double seedAfterBack = 0, seedAfterRetry = 0;
+        CHECK (clap.params->get_value (clap.plugin, tbmpc::ParamId::seed, &seedAfterBack));
+        for (int i = 0; i < 12; ++i) flush();
+        CHECK (clap.params->get_value (clap.plugin, tbmpc::ParamId::seed, &seedAfterRetry) && seedAfterBack == seedAfterRetry);
+        CHECK (std::count_if (reported.begin(), reported.end(), [](const Reported& event) {
+            return event.id == tbmpc::ParamId::seedBack && event.value == 0;
+        }) == 1);
+        CHECK (sink.begins == sink.ends);
+        std::puts("ok  seed and button reports survive one-slot output and recalls");
     }
 
     if (section ("9c"))
@@ -2033,6 +2150,165 @@ int main (int argc, char** argv)
         legacy.resize(12+innerSizeOf(legacy)); // HDSD v1 with no CC table
         CHECK(tryLoadClap(clap,legacy) && saveClap(clap)==initState);
         std::puts("ok  incomplete project state leaves settings untouched and a map-free state clears MIDI Learn");
+    }
+
+    if (section ("9d"))
+    {
+        const auto resonance = tbmpc::ParamId::resonance;
+        EditTrace reference;
+        struct Wake { bool main = false, flush = false, audio = false; };
+        static const clap_host_params_t hostParams {
+            [](const clap_host_t*, clap_param_rescan_flags) {},
+            [](const clap_host_t*, clap_id, clap_param_clear_flags) {},
+            [](const clap_host_t* h) {
+                auto& wake = *static_cast<Wake*>(h->host_data);
+                CHECK (!wake.audio); // request_flush belongs outside the audio callback
+                wake.flush = true;
+            },
+        };
+        for (int initialCapacity : {-1, 0, 1})
+        {
+            Wake wake;
+            clap_host_t host = clapHost;
+            host.host_data = &wake;
+            host.request_callback = [](const clap_host_t* h) { static_cast<Wake*>(h->host_data)->main = true; };
+            host.get_extension = [](const clap_host_t*, const char* id) -> const void* {
+                return std::strcmp (id, CLAP_EXT_PARAMS) == 0 ? &hostParams : nullptr;
+            };
+            ClapSynth clap (&host);
+            const auto* ui = static_cast<const hdslave_desktop_debug_api_t*> (clap.plugin->get_extension (clap.plugin, "com.hdslave.desktop.debug/1"));
+            CHECK (ui && ui->ui_open (clap.plugin));
+            int w = 0, h = 0;
+            CHECK (ui->ui_render (clap.plugin, panelW, panelH, 1, &w, &h));
+            const Mouse mouse = [&](int kind, float x, float y) { ui->ui_mouse (clap.plugin, kind, x, y, 0, 0, 0.0f, 1); };
+            ClapOut sink;
+            EditTrace edits;
+            sink.edits = &edits;
+            clap_output_events_t out {&sink, ClapOut::push};
+            ClapEvents empty;
+            auto block = [&](int room) {
+                sink.capacity = room;
+                processClap (clap, empty, 0, 128, nullptr, nullptr, nullptr, &sink);
+            };
+            auto drain = [&] {
+                // This is more callbacks than the entire edit. Duplicate retries are captured too.
+                for (int i = 0; i < 32; ++i)
+                {
+                    block (1);
+                    sink.capacity = 1;
+                    clap.params->flush (clap.plugin, nullptr, &out);
+                }
+            };
+            auto value = [&](clap_id id) {
+                double plain = 0;
+                CHECK (clap.params->get_value (clap.plugin, id, &plain));
+                return plain;
+            };
+            block (-1);
+            edits.clear();
+
+            const double before = value (resonance);
+            dragSlot (mouse, int (resonance), 20, 2);
+            block (initialCapacity);
+            CHECK (value (resonance) != before); // the engine hears the drag even if the host has no room
+            dragPad (mouse, 4);
+            block (initialCapacity);
+            drain();
+            if (initialCapacity < 0)
+            {
+                reference = edits;
+                CHECK (reference.size() == 2);
+                for (auto id : {tbmpc::ParamId::cutoff, resonance})
+                {
+                    const auto& axis = reference.at (id);
+                    // The knob and then the pad both edit Resonance before the first blocked gesture can drain.
+                    const int gestures = id == resonance ? 2 : 1;
+                    CHECK (std::count (axis.begin(), axis.end(), std::make_pair (uint16_t (CLAP_EVENT_PARAM_GESTURE_BEGIN), 0.)) == gestures);
+                    CHECK (std::count (axis.begin(), axis.end(), std::make_pair (uint16_t (CLAP_EVENT_PARAM_GESTURE_END), 0.)) == gestures);
+                    CHECK (axis[axis.size()-2].first == CLAP_EVENT_PARAM_VALUE
+                           && std::abs (axis[axis.size()-2].second - value (id)) < 1e-6);
+                }
+            }
+            else CHECK (edits == reference);
+
+            if (initialCapacity == 1)
+            {
+                // A sustained drag can exceed the pending-output queue. Each axis
+                // still delivers its final value inside one complete gesture.
+                edits.clear();
+                dragPad (mouse, 1200);
+                block (0);
+                block (0);
+                block (-1);
+                block (-1);
+                CHECK (edits.size() == 2);
+                for (auto id : {tbmpc::ParamId::cutoff, resonance})
+                {
+                    const auto& axis = edits.at (id);
+                    CHECK (axis.size() >= 3 && axis.front().first == CLAP_EVENT_PARAM_GESTURE_BEGIN
+                           && axis.back().first == CLAP_EVENT_PARAM_GESTURE_END);
+                    CHECK (std::all_of (axis.begin()+1, axis.end()-1, [](const auto& event) {
+                        return event.first == CLAP_EVENT_PARAM_VALUE;
+                    }));
+                    CHECK (std::abs (axis[axis.size()-2].second - value (id)) < 1e-6);
+                }
+
+                // Recall retires old values, including one queued between an accepted begin and its end.
+                edits.clear();
+                dragSlot (mouse, int (resonance), 10, 1);
+                block (1);
+                CHECK (edits[resonance].size() == 1 && edits[resonance][0].first == CLAP_EVENT_PARAM_GESTURE_BEGIN);
+                loadClap (clap, initState);
+                drain();
+                CHECK (edits[resonance].size() == 2 && edits[resonance][1].first == CLAP_EVENT_PARAM_GESTURE_END);
+                CHECK (value (resonance) == before);
+
+                // A delayed host notification must never inject its original knob value a second time.
+                dragSlot (mouse, int (resonance), 20, 2);
+                block (0);
+                ClapEvents automation;
+                Action overrideValue {Action::param, 0};
+                overrideValue.name = "Resonance";
+                overrideValue.normalized = 0.125;
+                addClapAction (clap, automation, overrideValue, 0);
+                processClap (clap, automation, 0, 128, nullptr, nullptr, nullptr, &sink);
+                drain();
+                CHECK (value (resonance) == 0.125);
+
+                // Some hosts keep processing enabled but only run flushes on request.
+                // Give the first flush one slot, then honor exactly the callbacks Slink asks for.
+                auto serviceRequests = [&](int slots) {
+                    for (int i = 0; i < 32 && (wake.main || wake.flush); ++i)
+                    {
+                        if (wake.main)
+                        {
+                            wake.main = false;
+                            clap.plugin->on_main_thread (clap.plugin);
+                        }
+                        if (wake.flush)
+                        {
+                            wake.flush = false;
+                            sink.capacity = slots;
+                            wake.audio = true;
+                            clap.params->flush (clap.plugin, nullptr, &out);
+                            wake.audio = false;
+                        }
+                    }
+                    CHECK (!wake.main && !wake.flush);
+                };
+                serviceRequests (-1);
+                edits.clear();
+                dragSlot (mouse, int (resonance), 12, 1);
+                wake.flush = true;
+                serviceRequests (1);
+                const auto& final = edits[resonance];
+                CHECK (final.size() == 3 && final[0].first == CLAP_EVENT_PARAM_GESTURE_BEGIN
+                       && final[1].first == CLAP_EVENT_PARAM_VALUE && final[2].first == CLAP_EVENT_PARAM_GESTURE_END);
+                CHECK (std::abs (final[1].second - value (resonance)) < 1e-6);
+            }
+            ui->ui_close (clap.plugin);
+        }
+        std::puts ("ok  desktop knob and pad automation survive zero or one free output slot, recall and later automation");
     }
 
     // 10. MIDI, both formats.

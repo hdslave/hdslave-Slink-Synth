@@ -399,6 +399,56 @@ slink_patch(presets [=[                       return std::tie(a.locationKind, a.
 # it) are compiled from copies beside this header, so they include it rather than the original.
 set(class_src "${adapter_src}/wrapasvst3.h")
 file(READ "${class_src}" class)
+
+# A long knob drag can fill the audio-to-controller queue before the host's UI
+# thread runs. Return its capacity to Slink's gesture retry path. Commit the
+# adapter's gesture bookkeeping only after the controller event has a slot.
+slink_patch(class "  static FUnknown *createInstance(void *context);"
+    [=[  static FUnknown *createInstance(void *context);
+  bool tryQueueEdit(const queueEvent &edit) { return _queueToUI.tryPush(edit); }]=]
+    "the VST3 controller edit queue")
+slink_patch(events [=[        if (std::find(_gesturedParameters->begin(), _gesturedParameters->end(), param_id) !=
+            _gesturedParameters->end())
+        {
+          if (_automation) _automation->onPerformEdit(ev);
+        }]=]
+    [=[        const bool toController = _automation &&
+            std::find(_gesturedParameters->begin(), _gesturedParameters->end(), param_id) != _gesturedParameters->end();
+        if (toController && !static_cast<ClapAsVst3 *>(_automation)->tryQueueEdit(valueEvent(ev)))
+          return false;]=] "VST3 knob automation")
+# Panel edits also reach the component handler. A button release or generated
+# value has only the processor's output parameter list, which can refuse a point.
+slink_patch(events [=[            list->addPoint(ev->header.time, param->asVst3Value(ev->value), index2);
+          }
+        }
+      }]=]
+    [=[            if (list->addPoint(ev->header.time, param->asVst3Value(ev->value), index2) == kResultOk)
+              return true;
+          }
+        }
+        return toController;
+      }]=] "VST3 parameter report delivery")
+slink_patch(events [=[        _gesturedParameters->push_back(param->getInfo().id);
+        if (_automation) _automation->onBeginEdit(param->getInfo().id);]=]
+    [=[        const auto id = param->getInfo().id;
+        if (_automation && !static_cast<ClapAsVst3 *>(_automation)->tryQueueEdit(beginEvent(id)))
+          return false;
+        _gesturedParameters->push_back(id);]=] "the VST3 gesture start")
+slink_patch(events [=[        auto n =
+            std::remove(_gesturedParameters->begin(), _gesturedParameters->end(), param->getInfo().id);
+        if (n != _gesturedParameters->end())
+        {
+          _gesturedParameters->erase(n, _gesturedParameters->end());
+          if (_automation) _automation->onEndEdit(param->getInfo().id);
+        }]=]
+    [=[        const auto id = param->getInfo().id;
+        auto first = std::find(_gesturedParameters->begin(), _gesturedParameters->end(), id);
+        if (first != _gesturedParameters->end())
+        {
+          if (_automation && !static_cast<ClapAsVst3 *>(_automation)->tryQueueEdit(endEvent(id)))
+            return false;
+          _gesturedParameters->erase(std::remove(first, _gesturedParameters->end(), id), _gesturedParameters->end());
+        }]=] "the VST3 gesture end")
 slink_patch(class "  std::atomic<int64_t> _presetIndexInEffect{-1};"
     [=[  std::atomic<int64_t> _presetIndexInEffect{-1};
 
@@ -422,6 +472,8 @@ file(CONFIGURE OUTPUT "${adapted_entry}" CONTENT "${entry}" @ONLY)
 # Keep quoted includes relative to the original translation unit. Adding its directory to the compiler's search
 # path would shadow the Windows <process.h>.
 string(REPLACE "#include \"" "#include \"detail/vst3/" events "${events}")
+# Both process and idle flush pass their owning ClapAsVst3 as the automation receiver.
+string(PREPEND events "#include \"wrapasvst3.h\"\n")
 string(REPLACE "#include \"" "#include \"detail/vst3/" view "${view}")
 string(REPLACE "#include \"" "#include \"detail/vst3/" parameter "${parameter}")
 set(adapted_events "${CMAKE_CURRENT_BINARY_DIR}/slink_vst3_events.cpp")

@@ -322,16 +322,16 @@ All the TB-3PO presets lock their seed, so they play the same pattern every time
 
 ## Cost
 
-Instructions a 128-frame block (48 kHz), counted by callgrind (`tools/bench.sh`):
+The current source build uses the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
 
 | Case | Instructions | Share of a block on one A55 core |
 |---|---|---|
-| Worst: every step gated at 1/64, full resonance, accent and decay, sliding | 31,993 | 0.67 % |
-| The same through Twin Peak (two ladders), Drive full | 41,975 | 0.87 % |
-| The same through 18 dB, Drive full | 32,125 | 0.67 % |
-| Twin Peak, full Drive, both LFOs at full depth | 56,385 | 1.17 % |
-| Typical: the default patch | 20,586 | 0.43 % |
-| Stopped | 604 | 0.01 % |
+| Worst: every step gated at 1/64, full resonance, accent and decay, sliding | 32,219 | 0.67 % |
+| The same through Twin Peak (two ladders), Drive full | 41,612 | 0.87 % |
+| The same through 18 dB, Drive full | 31,950 | 0.67 % |
+| Twin Peak, full Drive, both LFOs at full depth | 57,584 | 1.20 % |
+| Typical: the default patch | 20,671 | 0.43 % |
+| Stopped | 733 | 0.02 % |
 
 The voice runs at the host's rate. A sounding sample costs one exp2 for the cutoff and one division: the diode
 ladder's zero-delay solve has five denominators that are polynomials in the cutoff, so their reciprocals come from
@@ -383,9 +383,11 @@ docker --context colima run --rm --ulimit stack=268435456 -v "$PWD:/work" -w /wo
     sp16-toolchain:gcc11-egl make -j2 sp16-test
 ```
 
-The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU and compares 79 audio fingerprints with the shipped SP-16 0.9.19 binary. The hdslaveOS-SP16 Linux preview also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
+The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU and checks 85 audio fingerprints against the SP-16 reference. The hdslaveOS-SP16 Linux preview also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
 
 ### SP-16 performance
+
+Compared with 0.9.21, the current source build takes 999 ARM instructions per 128-frame callback after stopping on an upward TB-3PO slide, down from 11,917 once the envelopes settle. With Twin Peak and both LFOs active, the average fell from 137,999 to 133,152. Typical and dense diode-filter playback rose by 0.10% and 0.24%, respectively. Cortex-A9 QEMU counted 375 callbacks per case at 48 kHz.
 
 On Cortex-A9 QEMU, reading all 128 step controls took about 12,452 ARM instructions in 0.9.21, down from 58,626 in the preceding per-seed preview. Reading the 32 pitches took 1,730 instructions, down from 14,402. The host read all controls 100 times across a project containing 16 edited seeds and received identical values on both builds.
 
