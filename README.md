@@ -29,10 +29,10 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 | --- | --- |
 | MPC Sample with hdslaveOS or Melodee | [Slink 0.9.21 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-MPC-Sample.zip) |
 | SP-16 with hdslaveOS-SP16 | [Slink 0.9.21 for hdslaveOS-SP16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-SP-16.zip) |
-| macOS, Apple Silicon and Intel | [Slink 0.9.22 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.22/Slink-0.9.22-macOS-universal.zip) |
-| Windows x64 | [Slink 0.9.22 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.22/Slink-0.9.22-Windows-x64.zip) |
+| macOS, Apple Silicon and Intel | [Slink 0.9.23 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.23/Slink-0.9.23-macOS-universal.zip) |
+| Windows x64 | [Slink 0.9.23 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.23/Slink-0.9.23-Windows-x64.zip) |
 
-Release notes: [0.9.22 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.22) · [0.9.21 for MPC Sample and SP-16](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · SHA-256 checksums: [0.9.22](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.22/SHA256SUMS.txt) · [0.9.21](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
+Release notes: [0.9.23 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.23) · [0.9.21 for MPC Sample and SP-16](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · SHA-256 checksums: [0.9.23](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.23/SHA256SUMS.txt) · [0.9.21](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 

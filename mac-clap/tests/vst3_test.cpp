@@ -11,7 +11,7 @@
 //   vst3_test <Slink.clap> <Slink.vst3> [sections]
 //
 // `sections`, a comma-separated list such as 2,8e, runs only those checks (1 2 2b 3 4 4b 5 6 7 8a 8c 8d 8e 8f 8g 8h
-// 8i 8j 8k 8l 8m 9 9b 9c 9d and the MIDI checks 10a - 10k).
+// 8i 8j 8k 8l 8m 8n 9 9b 9c 9d and the MIDI checks 10a - 10k).
 //
 // On macOS both arguments are bundles. On Windows the first is Slink.clap and the second the DLL inside
 // Slink.vst3/Contents/x86_64-win (the editor checks are macOS only).
@@ -2002,6 +2002,74 @@ int main (int argc, char** argv)
             vstMouse (2, r.x + r.w / 2.0f, r.y + r.h / 2.0f - 20);
         });
         std::printf ("ok  a value the plug-in reports during a panel drag reaches the host\n");
+    }
+    if (section ("8n"))
+    {
+        // n. A host that deactivates mid-drag (an audio device change). The adapter ends the edit there. The rest of
+        //    the drag is one new edit the host is told about, and the release ends it once.
+        VstSynth vst;
+        processVst (vst, 256, {}, {}, nullptr);
+        withPanel (vst, [&] {
+            const auto r = layout().slots[size_t (cutoff)];
+            const float x = r.x + r.w / 2.0f, y = r.y + r.h / 2.0f;
+            const int begins = vst.handler.begins, ends = vst.handler.ends;
+            vstMouse (0, x, y);
+            vstMouse (1, x, y + 20);
+            processVst (vst, 256, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            CHECK (vst.handler.begins == begins + 1 && vst.handler.ends == ends);
+            vst.processor->setProcessing (false);
+            vst.component->setActive (false);
+            pumpMainThread (0.05);
+            CHECK (vst.handler.ends == ends + 1);
+            vst.start();
+            vst.handler.edits.clear();
+            vstMouse (1, x, y + 40);
+            processVst (vst, 256, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            const bool told = std::any_of (vst.handler.edits.begin(), vst.handler.edits.end(),
+                                           [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
+            if (!told || vst.handler.begins != begins + 2)
+                std::fprintf (stderr, "8n: after the restart: told %d, %d begins, %d ends\n", int (told),
+                              vst.handler.begins - begins, vst.handler.ends - ends);
+            CHECK (told && vst.handler.begins == begins + 2 && vst.handler.ends == ends + 1);
+            vstMouse (2, x, y + 40);
+            processVst (vst, 256, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            CHECK (vst.handler.begins == begins + 2 && vst.handler.ends == ends + 2);
+
+            // The host deactivates, the drag goes on while it is inactive, and the host calls setActive(false) once
+            // more (as after a failed setActive(true)). The edit the drag reopened stays open until its release.
+            vstMouse (0, x, y);
+            vstMouse (1, x, y - 20);
+            processVst (vst, 256, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            const int begins2 = vst.handler.begins, ends2 = vst.handler.ends;
+            vst.processor->setProcessing (false);
+            vst.component->setActive (false);
+            pumpMainThread (0.05);
+            vstMouse (1, x, y - 30);
+            pumpMainThread (0.3); // the idle tick hands the inactive plug-in's edit to the host
+            CHECK (vst.handler.begins == begins2 + 1 && vst.handler.ends == ends2 + 1);
+            vst.component->setActive (false);
+            pumpMainThread (0.05);
+            vst.start();
+            vst.handler.edits.clear();
+            vstMouse (1, x, y - 40);
+            processVst (vst, 256, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            const bool toldAgain = std::any_of (vst.handler.edits.begin(), vst.handler.edits.end(),
+                                                [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
+            if (!toldAgain || vst.handler.ends != ends2 + 1)
+                std::fprintf (stderr, "8n: after a second deactivation: told %d, %d begins, %d ends\n", int (toldAgain),
+                              vst.handler.begins - begins2, vst.handler.ends - ends2);
+            CHECK (toldAgain && vst.handler.begins == begins2 + 1 && vst.handler.ends == ends2 + 1);
+            vstMouse (2, x, y - 40);
+            processVst (vst, 256, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            CHECK (vst.handler.begins == begins2 + 1 && vst.handler.ends == ends2 + 2);
+        });
+        std::printf ("ok  a drag across host deactivations, even a repeated one, goes on as one new edit and ends once\n");
     }
 #endif
 

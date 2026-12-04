@@ -313,7 +313,14 @@ bool CLAP_ABI strictOutPush (const clap_output_events_t* list, const clap_event_
     if (h->space_id == CLAP_CORE_EVENT_SPACE_ID)
     {
         if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN)
-            ctx->openGestures.insert (reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id);
+        {
+            const clap_id id = reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id;
+            if (!ctx->openGestures.insert (id).second)
+            {
+                std::fprintf (stderr, "FAIL: CLAP_EVENT_PARAM_GESTURE_BEGIN for a gesture already open (id=%u)!\n", id);
+                std::abort();
+            }
+        }
         else if (h->type == CLAP_EVENT_PARAM_GESTURE_END)
             ctx->openGestures.erase (reinterpret_cast<const clap_event_param_gesture_t*> (h)->param_id);
         else if (h->type == CLAP_EVENT_PARAM_VALUE)
@@ -983,6 +990,58 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         if (!check(ctx.openGestures.empty(),"the drag ends its own gesture")) return false;
     }
 
+    // A host may deactivate and reactivate the plug-in mid-drag (an audio device change). In CLAP the drag keeps its
+    // gesture; the rest of its values arrive inside it, and its release ends it.
+    {
+        const Rect knob=desk.slots[id::accent];
+        const float x=knob.x+knob.w/2, y=knob.y+knob.h/2;
+        mouse(0,x,y);
+        mouse(1,x,y+12);
+        process();
+        plug->stop_processing(plug);
+        plug->deactivate(plug);
+        if (!check(plug->activate(plug,48000.0,32,512) && plug->start_processing(plug),"the plug-in reactivates")) return false;
+        const double held=value("Accent");
+        mouse(1,x,y+30);
+        process();
+        if (!check(value("Accent")<held && ctx.openGestures.count(id::accent),
+                   "a drag keeps its CLAP gesture across a host restart")) return false;
+        mouse(2,x,y+30);
+        process();
+        if (!check(ctx.openGestures.empty(),"the drag ends its gesture after a host restart")) return false;
+    }
+
+    // A double-click that picks a control for MIDI Learn changes nothing: its second click only finishes the pick.
+    // Without that, a knob reset to its default and Regen rolled a new seed.
+    for (const int slot : {int(id::accent), int(id::regen)})
+    {
+        const Rect r=desk.slots[size_t(slot)];
+        const float x=r.x+r.w/2, y=r.y+r.h/2;
+        const double accent=value("Accent"), seed=value("Seed");
+        if (!check(accent!=find("Accent").default_value,"Accent is away from its default")) return false;
+        ctx.edited.clear();
+        press(desk.tools[size_t(Item::Learn)]);
+        mouse(0,x,y); mouse(2,x,y);
+        ui.ui_mouse(plug,0,x,y,0,0,0,2); mouse(2,x,y);
+        process();
+        render();
+        const bool unchanged=value("Accent")==accent && value("Seed")==seed && ctx.edited.empty();
+        bool reset=true;
+        if (slot==int(id::accent))
+        {
+            // Once picked, the control still resets on a later double-click while Learn waits for its controller.
+            mouse(0,x,y); mouse(2,x,y);
+            ui.ui_mouse(plug,0,x,y,0,0,0,2); mouse(2,x,y);
+            process();
+            reset=value("Accent")==find("Accent").default_value;
+            set("Accent",accent);
+        }
+        press(desk.tools[size_t(Item::Learn)]);
+        process();
+        if (!check(unchanged,"a double-click that picks a control for MIDI Learn changes nothing")) return false;
+        if (!check(reset,"a later double-click resets the control MIDI Learn waits for")) return false;
+    }
+
     for (int slot : {pitchPlot, cutoffPlot})
     {
         const int shapeParam=shapeFor(slot);
@@ -1485,6 +1544,15 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
 }
 
 #ifdef _WIN32
+// The host window's own procedure: counts the key presses the editor passes on to it.
+int forwardedKeys = 0;
+WNDPROC hostProc = nullptr;
+LRESULT CALLBACK countingHostProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_KEYDOWN) ++forwardedKeys;
+    return CallWindowProcW (hostProc, hwnd, msg, wParam, lParam);
+}
+
 bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
                       const clap_plugin_params_t& params, clap_process_t& block)
 {
@@ -1627,7 +1695,58 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         pump();
         const bool noReset = valueOf (tbmpc::ParamId::envMod) == envSet;
         if (!noReset) std::fprintf (stderr, "FAIL: a pad tap then a Win32 knob tap reset the knob as a double-click\n");
-        ok = ok && padLeft && menuOpened && menuClosed && mouseKept && notSteered && noReset;
+
+        // Mouse capture. The second press of a double-click can start a pad drag, so it takes the mouse as the first
+        // press does, and its release gives it back. A cancelled drag (a dialog opening) gives it back too.
+        const auto captured = [&] { return GetCapture() == child; };
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (px, py));
+        bool capture = captured();
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (px, py));
+        capture = capture && !captured();
+        SendMessageW (child, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM (px, py));
+        capture = capture && captured();
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (px, py));
+        capture = capture && !captured();
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (px, py));
+        SendMessageW (child, WM_CANCELMODE, 0, 0);
+        capture = capture && !captured();
+        if (captured()) ReleaseCapture();
+        pump();
+        if (!capture) std::fprintf (stderr, "FAIL: a Win32 double-click or a cancelled drag mishandled mouse capture\n");
+
+        // A quick second right-click arrives as WM_RBUTTONDBLCLK. It closes the menu the first one opened, so the
+        // next click reaches Regen.
+        SendMessageW (child, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM (x, y));
+        SendMessageW (child, WM_RBUTTONUP, 0, MAKELPARAM (x, y));
+        SendMessageW (child, WM_RBUTTONDBLCLK, MK_RBUTTON, MAKELPARAM (x, y));
+        SendMessageW (child, WM_RBUTTONUP, 0, MAKELPARAM (x, y));
+        const double seedShut = valueOf (seed);
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW (child, WM_LBUTTONUP, 0, point);
+        pump();
+        const bool menuShut = valueOf (seed) != seedShut;
+        if (!menuShut) std::fprintf (stderr, "FAIL: a quick second Win32 right-click left the knob menu open\n");
+
+        // An arrow key the drag blocks stays with the editor, so the host's selection does not move. With nothing
+        // held, Escape still goes on to the host.
+        forwardedKeys = 0;
+        hostProc = reinterpret_cast<WNDPROC> (
+            SetWindowLongPtrW (parent, GWLP_WNDPROC, reinterpret_cast<LONG_PTR> (countingHostProc)));
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (x, y));
+        SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (x, y - 10));
+        SendMessageW (child, WM_TIMER, 1, 0);
+        SendMessageW (child, WM_KEYDOWN, VK_UP, 0);
+        SendMessageW (child, WM_KEYUP, VK_UP, 0);
+        const int duringDrag = forwardedKeys;
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (x, y - 10));
+        SendMessageW (child, WM_KEYDOWN, VK_ESCAPE, 0);
+        SendMessageW (child, WM_KEYUP, VK_ESCAPE, 0);
+        SetWindowLongPtrW (parent, GWLP_WNDPROC, reinterpret_cast<LONG_PTR> (hostProc));
+        pump();
+        const bool keyKept = duringDrag == 0 && forwardedKeys == 1;
+        if (!keyKept)
+            std::fprintf (stderr, "FAIL: Win32 arrow key during a drag went to the host (%d, %d)\n", duringDrag, forwardedKeys);
+        ok = ok && padLeft && menuOpened && menuClosed && mouseKept && notSteered && noReset && capture && menuShut && keyKept;
     }
     else std::fprintf (stderr, "FAIL: Win32 child creation or physical resize\n");
     if (created) gui.destroy (plug);

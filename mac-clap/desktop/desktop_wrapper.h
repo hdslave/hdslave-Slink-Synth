@@ -122,6 +122,8 @@ struct DesktopPlugin
     uint64_t reportGestures = 0; // CLAP brackets opened for engine-generated values
     uint32_t reportGeneration = 0;
     uint64_t openGestures = 0; // gesture starts accepted by the host
+    // VST3 only: gestures the adapter ended when the host deactivated, while a panel drag still holds them.
+    uint64_t lapsedGestures = 0;
     uint64_t panelGestures = 0; // gestures the panel has started, including any waiting for host output
     // Process or flush owns the notifications for edits already applied to the instrument.
     // Keep ordinary drags in order; overflow uses at most a begin, final value and end per parameter.

@@ -1,6 +1,7 @@
 #include "panel_ui.h"
 #include <chrono>
 #include <cstdio>
+#include <utility>
 
 namespace hdslave_desktop
 {
@@ -250,6 +251,7 @@ void PanelUI::edit(int param,Rect anchor,int button,uint32_t mods,int clicks)
     if (p_->midiLearnTarget.load() == DesktopPlugin::kLearnArmedNoParam)
     {
         p_->midiLearnTarget.store(pr.id);
+        learnPicked_ = param;
         return;
     }
     if (button == 1)
@@ -607,6 +609,7 @@ void PanelUI::movePlot(int slot, float x, float y)
 void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int clicks)
 {
     if (controlTouch_ && !(mods & kModTouch)) return;
+    const int learnPicked = std::exchange(learnPicked_, -1);
     finishDrag();
     endWheelGesture();
     downX_ = x;
@@ -694,6 +697,13 @@ void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int click
     if (group >= 0 && (buttonId == 0 || hover_ >= 0)) bank_ = group;
     if (hover_ >= 0 && hover_ < int(id::count))
     {
+        // The further clicks of a double-click that picked this control for MIDI Learn only finish the pick.
+        if (clicks >= 2 && learnPicked == paramIndex_[hover_] &&
+            p_->midiLearnTarget.load() == p_->params[size_t(paramIndex_[hover_])].id)
+        {
+            learnPicked_ = learnPicked;
+            return;
+        }
         const bool special = buttonId != 0 || (hover_ != int(id::regen) && clicks >= 2) || (mods & (kModCmd | kModAlt)) ||
                              p_->midiLearnTarget.load() == DesktopPlugin::kLearnArmedNoParam;
         if (!special && (hover_ == int(id::regen) || hover_ == int(id::seedBack)))
@@ -920,10 +930,11 @@ bool PanelUI::key(int k)
         selected_ = std::clamp(selected_ + (k == 0 ? -1 : 1), 0, int(pattern_.steps) - 1);
         return true;
     }
-    if ((k == 2 || k == 3) && canEdit(lastTouched_) && lastTouched_ != dragParam_ &&
-        !padOwnsParam(p_->params[lastTouched_].id))
+    if ((k == 2 || k == 3) && canEdit(lastTouched_))
     {
-        stepParam(lastTouched_, k == 2 ? 1 : -1);
+        // A drag or a held pad owns its parameter. The key still stays with the editor, not the host's selection.
+        if (lastTouched_ != dragParam_ && !padOwnsParam(p_->params[lastTouched_].id))
+            stepParam(lastTouched_, k == 2 ? 1 : -1);
         return true;
     }
     if (k == 5)

@@ -428,7 +428,10 @@ struct SafeOutputEvents
             if ((dp->openGestures & bit) != 0) return true;
         }
         else if ((dp->openGestures & bit) == 0)
+        {
+            dp->lapsedGestures &= ~bit; // the adapter has ended it already
             return true;
+        }
         clap_event_param_gesture_t ev {};
         ev.header.size = sizeof (ev);
         ev.header.time = clampTime (time);
@@ -438,6 +441,7 @@ struct SafeOutputEvents
         ev.param_id = id;
         const bool ok = pushRaw (&ev.header);
         if (ok) dp->openGestures = begin ? (dp->openGestures | bit) : (dp->openGestures & ~bit);
+        if (ok) dp->lapsedGestures &= ~bit;
         if (ok && !begin) dp->reportGestures &= ~bit;
         return ok;
     }
@@ -454,6 +458,9 @@ struct SafeOutputEvents
             return pushGesture(0,id,true);
         }
         if (edit.kind == UiEventKind::GestureEnd) return pushGesture(0,id,false);
+        // A drag that outlived a VST3 deactivation opens a new edit for the rest of its values. Without one, the
+        // adapter would pass them to the host as plain reports, not as automation.
+        if ((dp->lapsedGestures & (uint64_t(1) << idx)) && !pushGesture(0,id,true)) return false;
         const auto& p = dp->params[size_t(idx)];
         const double value = std::clamp(std::isfinite(edit.value) ? edit.value : p.defVal,p.minVal,p.maxVal);
 
@@ -662,6 +669,7 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
     {
         dp.pendingPanelCount = 0;
         dp.panelGestures = 0;
+        dp.lapsedGestures = 0;
         uint64_t open = dp.openGestures & ~dp.reportGestures;
         for (size_t i=0; open; ++i,open>>=1)
             if (open & 1u) out.reportPanel(UiEventKind::GestureEnd,dp.params[i].id);
@@ -1191,6 +1199,13 @@ void CLAP_ABI wrapDeactivate (const clap_plugin_t* p)
     auto& dp = of (p);
     dp.processing.store (false, std::memory_order_release);
     dp.active.store (false, std::memory_order_release);
+    if (kVst3)
+    {
+        // The adapter ends every open edit here. A drag that still holds one opens a new edit with its next value;
+        // its later end, or an end still waiting for room, goes nowhere. CLAP keeps the gesture open across.
+        dp.lapsedGestures |= dp.openGestures;
+        dp.openGestures = 0;
+    }
     if (dp.inner) dp.inner->deactivate (dp.inner);
 }
 

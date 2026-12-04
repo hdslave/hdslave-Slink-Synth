@@ -78,6 +78,7 @@ class PanelUI
     int bank_ = 0, paintedBank_ = -1;
     int paintedHover_ = -1, paintedHoverStep_ = -1, paintedHoverLane_ = -1, paintedPreset_ = -2;
     int dragParam_ = -1, wheelParam_ = -1, dragPlot_ = -1, startStep_ = -1;
+    int learnPicked_ = -1; // the control the last press picked for MIDI Learn, while its clicks go on
     static constexpr uint64_t mouseOwner = UINT64_MAX;
     std::array<uint64_t, slotCount - pitchPlot> padOwners_{};
     uint64_t controlTouch_ = 0;
