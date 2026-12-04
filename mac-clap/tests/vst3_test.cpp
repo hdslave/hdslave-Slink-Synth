@@ -74,6 +74,7 @@ bool testVst3AttachUnsized (IPlugView* view);
 bool panelOpen (IPlugView* view, int w, int h);
 void panelClose (IPlugView* view);
 void panelMouse (int kind, float x, float y, int clicks = 1);
+bool panelTouch(int phase, int finger, float x, float y);
 #endif
 
 namespace
@@ -1076,7 +1077,7 @@ void clickRect (const Mouse& mouse, const hdslave_desktop::Rect& r)
 // Across the filter pad (Cutoff by Resonance) in `moves` mouse moves.
 void dragPad (const Mouse& mouse, int moves)
 {
-    const auto r = layout().plotArea (hdslave_desktop::filterPlot);
+    const auto r = layout().plotArea (hdslave_desktop::performFilterPlot);
     mouse (0, r.x + 2, r.y + r.h - 2);
     for (int i = 1; i <= moves; ++i)
     {
@@ -1604,6 +1605,29 @@ int main (int argc, char** argv)
         view->release();
     };
     const uint32_t cutoff = tbmpc::ParamId::cutoff;
+    if (section ("touch"))
+    {
+        VstSynth vst;
+        withPanel(vst,[&] {
+            const auto desk=layout();
+            const auto filter=desk.plotArea(hdslave_desktop::performFilterPlot);
+            const auto env=desk.plotArea(hdslave_desktop::envelopePlot);
+            CHECK(panelTouch(0,3,filter.x+2,filter.y+2));
+            CHECK(panelTouch(0,8,env.x+2,env.y+2));
+            CHECK(panelTouch(1,8,env.x+env.w-1,env.y+env.h-1));
+            CHECK(panelTouch(1,3,filter.x+filter.w-1,filter.y));
+            CHECK(panelTouch(2,3,filter.x+filter.w-1,filter.y));
+            CHECK(panelTouch(1,8,env.x,env.y+env.h-1));
+            CHECK(panelTouch(3,8,env.x,env.y));
+            processVst(vst,256,{},{},nullptr);
+            pumpMainThread(.1);
+            const auto state=saveVst(vst);
+            CHECK(valueIn(state,tbmpc::ParamId::cutoff)==1 && valueIn(state,tbmpc::ParamId::resonance)==1);
+            CHECK(valueIn(state,tbmpc::ParamId::envMod)==0 && valueIn(state,tbmpc::ParamId::decay)==0);
+            CHECK(vst.handler.begins>=4 && vst.handler.begins==vst.handler.ends);
+        });
+        std::printf("ok  Cocoa direct contacts automate both Perform pads in the VST3 editor\n");
+    }
     if (section ("regen"))
     {
         VstSynth vst;

@@ -14,6 +14,8 @@ enum Mods : uint32_t
     kModCmd = 4,
     kModTouch = 8
 };
+enum class TouchPhase { down, move, up, cancel };
+
 class PanelUI
 {
   public:
@@ -35,6 +37,8 @@ class PanelUI
     int width() const { return w_; }
     int height() const { return h_; }
     double lastRenderMs() const { return renderMs_; }
+    bool touch(TouchPhase phase, uint64_t contact, float x, float y, bool allowControls = false);
+    bool isPadAt(float x, float y) const;
     void mouseDown(float x, float y, int button, uint32_t mods, int clicks);
     void mouseMove(float x, float y, uint32_t mods);
     void mouseUp(float x, float y, int button, uint32_t mods);
@@ -73,7 +77,10 @@ class PanelUI
     int bank_ = 0, paintedBank_ = -1;
     int paintedHover_ = -1, paintedHoverStep_ = -1, paintedHoverLane_ = -1, paintedPreset_ = -2;
     int dragParam_ = -1, wheelParam_ = -1, dragPlot_ = -1, startStep_ = -1;
-    bool plotHeld_ = false;
+    static constexpr uint64_t mouseOwner = UINT64_MAX;
+    std::array<uint64_t, slotCount - pitchPlot> padOwners_{};
+    uint64_t controlTouch_ = 0;
+    unsigned padDamage_ = 0;
     bool locked_[2][2]{};
     int lockChanged_ = -1;
     float envelope_ = 0;
@@ -122,7 +129,10 @@ class PanelUI
     void paintSlot(int slot, size_t bank);
     void paintPlot(int slot, uint32_t ink);
     void paintShapes(int param);
-    void movePlot(float x, float y);
+    bool beginPlot(int plot, uint64_t owner, float x, float y);
+    void movePlot(int plot, float x, float y);
+    void endPlot(int plot);
+    bool padOwnsParam(int param) const;
     void setHover(float x, float y);
     Rect paintArt(bool full, bool refreshHeader, uint64_t now);
     void edit(int param, Rect anchor, int button, uint32_t mods, int clicks);

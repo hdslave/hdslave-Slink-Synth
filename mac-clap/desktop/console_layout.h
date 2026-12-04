@@ -21,8 +21,7 @@ enum class Item
 };
 enum Plot
 {
-    filterPlot = id::count,
-    pitchPlot,
+    pitchPlot = id::count,
     cutoffPlot,
     performFilterPlot,
     envelopePlot,
@@ -41,17 +40,18 @@ constexpr int shapeFor(int plot) { return plot == pitchPlot ? id::pitchLfoShape 
 constexpr int lockTarget(int plot, int axis) { return slotCount + (plot - pitchPlot) * 2 + axis; }
 struct Section
 {
-    enum Layout { grid, filterPad, lfoPads, performPads };
+    enum Layout { grid, voice, lfoPads, performPads };
     const char* name;
     uint32_t ink;
     int columns;
     std::array<int, 8> slots;
     Layout layout = grid;
-    int targets() const { return columns * 2 + ((layout == lfoPads || layout == performPads) ? 2 : 0); }
+    int lowerColumns() const { return columns - int(layout == voice); }
+    int targets() const { return columns + lowerColumns() + ((layout == lfoPads || layout == performPads) ? 2 : 0); }
 };
 inline constexpr Section sections[] = {
     {"PERFORM", 0xffb6c8fa, 3, {id::cutoff, id::resonance, id::envMod, id::decay, id::accent, id::volume, performFilterPlot, envelopePlot}, Section::performPads},
-    {"VOICE", 0xffaabfff, 3, {id::waveform, id::tuning, id::drive, id::filter, id::peakSpread, filterPlot}, Section::filterPad},
+    {"VOICE", 0xffaabfff, 3, {id::waveform, id::tuning, id::drive, id::filter, id::peakSpread}, Section::voice},
     {"GLIDE", 0xffb6c8fa, 2, {id::glide, id::slideTime, id::gate, id::accentDecay, -1, -1}},
     {"LFO", 0xffc3b0ed, 3, {pitchPlot, id::pitchLfoAmount, id::pitchLfoSpeed,
                               cutoffPlot, id::cutoffLfoAmount, id::cutoffLfoSpeed, id::pitchLfoShape, id::cutoffLfoShape}, Section::lfoPads},
@@ -225,19 +225,12 @@ struct ConsoleLayout
             }
             return;
         }
-        const bool filter = section.layout == Section::filterPad;
-        const int topH = filter ? std::max(22, body.h * 42 / 100) : body.h / 2;
+        const int topH = body.h / 2;
         const Rect top{body.x, body.y, body.w, topH};
-        Rect lower{body.x, body.y + topH, body.w, body.h - topH};
-        if (filter)
-        {
-            // The filter and spread readouts share the left half of the plot row.
-            lower.w = body.w * 54 / 100;
-            slots[filterPlot] = {body.x + lower.w, lower.y, body.w - lower.w, lower.h};
-        }
+        const Rect lower{body.x, body.y + topH, body.w, body.h - topH};
         for (int j = 0; j < section.columns; ++j)
             slots[section.slots[j]] = column(top, j, section.columns);
-        const int readouts = section.columns - int(filter);
+        const int readouts = section.lowerColumns();
         for (int j = 0; j < readouts; ++j)
             slots[section.slots[section.columns+j]] = column(lower, j, readouts);
     }
@@ -309,7 +302,7 @@ struct ConsoleLayout
     {
         const Rect r = slots[slot];
         const int title = std::clamp(r.h / 4, 12, 21);
-        const int group = isLfoPlot(slot) ? 3 : slot == filterPlot ? 1 : 0;
+        const int group = isLfoPlot(slot) ? 3 : 0;
         const Rect key = controlKey(slot, groups[group]);
         const int edge = 3;
         return {key.x + edge, r.y + title, key.w - 2 * edge, key.y + key.h - 2 - r.y - title};

@@ -243,6 +243,8 @@ typedef struct hdslave_desktop_debug_api
     // Renders the whole panel at logical w x h and device scale; returns the physical pixels (owned by the panel).
     const uint32_t* (*ui_render) (const clap_plugin_t* plugin, int w, int h, int scale, int* physW, int* physH);
     // kind: 0 down, 1 move/drag, 2 up, 3 wheel, 4 cancel (lost capture). mods: bit0 shift, bit1 alt/cmd (fine / reset).
+    // Kinds 5..8 deliver direct contact down, move, up and cancellation, with its ID in button.
+    // Kind 9 presses the editor key in button (0 left, 1 right, 2 up, 3 down, 4 return, 5 escape).
     void (*ui_mouse) (const clap_plugin_t* plugin, int kind, float x, float y, int button, uint32_t mods, float delta, int clicks);
     int (*preset_count) (const clap_plugin_t* plugin);
     bool (*preset_load) (const clap_plugin_t* plugin, int index);

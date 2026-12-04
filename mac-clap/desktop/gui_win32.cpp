@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <vector>
 
 #include "desktop_wrapper.h"
 #include "panel_ui.h"
@@ -33,6 +34,7 @@ struct PlatformGui
     int lastClientW = 0, lastClientH = 0;
     bool trackingMouse = false;
     bool releasingCapture = false;
+    bool registeredTouch = false, padMouse = false;
     bool movePending = false;
     float moveX = 0.f, moveY = 0.f;
     uint32_t moveMods = 0;
@@ -44,6 +46,18 @@ namespace
 constexpr UINT_PTR kTimerId = 1;
 constexpr LPARAM kTouchSignatureMask = 0xFFFFFF00L;
 constexpr LPARAM kTouchSignature = 0xFF515700L;
+// Promoted from a finger (the 0x80 bit), not a pen.
+constexpr LPARAM kFingerSignatureMask = 0xFFFFFF80L;
+constexpr LPARAM kFingerSignature = 0xFF515780L;
+#ifndef WM_TABLET_QUERYSYSTEMGESTURESTATUS
+#define WM_TABLET_QUERYSYSTEMGESTURESTATUS 0x02CC
+#endif
+#ifndef TABLET_DISABLE_PRESSANDHOLD
+#define TABLET_DISABLE_PRESSANDHOLD 0x00000001
+#endif
+#ifndef TABLET_DISABLE_FLICKS
+#define TABLET_DISABLE_FLICKS 0x00010000
+#endif
 
 struct KeyForwardGuard
 {
@@ -86,6 +100,16 @@ float dpiScaleForWindow (HWND hwnd)
     static GetDpiFn fn = reinterpret_cast<GetDpiFn> (GetProcAddress (GetModuleHandleW (L"user32.dll"), "GetDpiForWindow"));
     const UINT dpi = fn ? fn (hwnd) : 96u;
     return dpi ? dpi / 96.f : 1.f;
+}
+
+// TOUCHINPUT reports physical screen pixels. A DPI-virtualized window expects its own logical screen coordinates.
+void physicalToLogical (HWND hwnd, POINT& pt)
+{
+    using ConvertFn = BOOL (WINAPI*) (HWND, LPPOINT);
+    static ConvertFn fn = reinterpret_cast<ConvertFn> (
+        GetProcAddress (GetModuleHandleW (L"user32.dll"), "PhysicalToLogicalPointForPerMonitorDPI"));
+    POINT logical = pt;
+    if (fn && fn (hwnd, &logical)) pt = logical;
 }
 
 void applyPendingMove (PlatformGui* gui)
@@ -144,8 +168,63 @@ LRESULT CALLBACK wndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     auto* gui = reinterpret_cast<PlatformGui*> (GetWindowLongPtrW (hwnd, GWLP_USERDATA));
 
+    // Windows promotes the primary finger to legacy mouse messages as well as WM_TOUCH.
+    // Keep promotion for ordinary controls (including double-tap and press-and-hold).
+    // A pad uses its native contact ID for the whole drag.
+    if (gui && gui->registeredTouch && gui->plugin && gui->plugin->ui &&
+        msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST &&
+        (GetMessageExtraInfo() & kFingerSignatureMask) == kFingerSignature)
+    {
+        // Decided once per promoted press, so a later finger cannot strand this press's button-up.
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK)
+            gui->padMouse = gui->plugin->ui->isPadAt(GET_X_LPARAM(lParam) * gui->logicalPerPixelX,
+                                                     GET_Y_LPARAM(lParam) * gui->logicalPerPixelY);
+        if (gui->padMouse && !(msg == WM_LBUTTONUP && GetCapture() == hwnd)) return 0;
+    }
+
     switch (msg)
     {
+    case WM_TOUCH:
+        if (gui && gui->registeredTouch && gui->plugin && gui->plugin->ui)
+        {
+            const auto handle = reinterpret_cast<HTOUCHINPUT>(lParam);
+            std::vector<TOUCHINPUT> inputs(LOWORD(wParam));
+            if (inputs.empty() || !GetTouchInputInfo(handle, UINT(inputs.size()), inputs.data(), sizeof(TOUCHINPUT)))
+                break; // DefWindowProc takes ownership of the handle.
+            CloseTouchInputHandle(handle);
+            for (const auto& input : inputs)
+            {
+                const uint64_t contact = uint64_t(input.dwID) + 1;
+                const auto phase = (input.dwFlags & TOUCHEVENTF_UP) ? TouchPhase::up :
+                                   (input.dwFlags & TOUCHEVENTF_DOWN) ? TouchPhase::down : TouchPhase::move;
+                POINT pt{TOUCH_COORD_TO_PIXEL(input.x), TOUCH_COORD_TO_PIXEL(input.y)};
+                physicalToLogical(hwnd, pt);
+                if (!ScreenToClient(hwnd, &pt))
+                {
+                    // Never lose a lift: it would leave the pad's gestures open.
+                    if (phase == TouchPhase::up) gui->plugin->ui->touch(TouchPhase::cancel, contact, 0, 0);
+                    continue;
+                }
+                const float x = pt.x * gui->logicalPerPixelX, y = pt.y * gui->logicalPerPixelY;
+                // Promoted mouse is suppressed on pads, so the finger takes focus as a click would.
+                if (phase == TouchPhase::down && (input.dwFlags & TOUCHEVENTF_PRIMARY) && gui->plugin->ui->isPadAt(x, y))
+                    SetFocus(hwnd);
+                gui->plugin->ui->touch(phase, contact, x, y);
+            }
+            // Apply audio edits immediately; the existing display timer presents the whole batch.
+            return 0;
+        }
+        break;
+    case WM_TABLET_QUERYSYSTEMGESTURESTATUS:
+        // A finger resting on a pad is half of a two-finger move, not a request for a right-click.
+        if (gui && gui->plugin && gui->plugin->ui)
+        {
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (ScreenToClient(hwnd, &pt) &&
+                gui->plugin->ui->isPadAt(pt.x * gui->logicalPerPixelX, pt.y * gui->logicalPerPixelY))
+                return TABLET_DISABLE_PRESSANDHOLD | TABLET_DISABLE_FLICKS;
+        }
+        return 0;
     case WM_TIMER:
         if (wParam == kTimerId)
             syncAndPump (gui);
@@ -442,6 +521,7 @@ bool platformGuiSetParent (PlatformGui* gui, const clap_window_t* window)
             parent, nullptr, moduleInstance(), nullptr);
         if (!gui->hwnd) return false;
         SetWindowLongPtrW (gui->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR> (gui));
+        gui->registeredTouch = RegisterTouchWindow(gui->hwnd, 0) != FALSE;
         SetTimer (gui->hwnd, kTimerId, 16, nullptr); // ~60fps
         syncAndPump (gui);
     }

@@ -242,7 +242,7 @@ void PanelUI::paintToolbar()
         status = locked_[index / 2][index % 2] ? "Click to unlock " : "Click to lock ";
         status += index % 2 ? "depth (Y)" : "rate (X)";
     }
-    else if (hover_ >= filterPlot)
+    else if (hover_ >= int(id::count))
         status = isLfoPlot(hover_) ? "Across: rate     Up: depth" : hover_ == envelopePlot
             ? "Across: envelope modulation     Up: decay" : "Across: cutoff     Up: resonance";
     else if (hoverStep_ >= 0)
@@ -595,14 +595,14 @@ void PanelUI::paintSlot(int slot, size_t bank)
         paintShapes(slot);
         return;
     }
-    const bool enabled = slot >= filterPlot || readings_[slot].enabled;
+    const bool enabled = slot >= int(id::count) || readings_[slot].enabled;
     const bool hot = enabled &&
-        (slot == hover_ || (slot < int(id::count) && paramIndex_[slot] == dragParam_) || slot == dragPlot_);
+        (slot == hover_ || (slot < int(id::count) && paramIndex_[slot] == dragParam_) || (slot >= int(id::count) && padOwners_[slot - pitchPlot] != 0));
     c_.fill(r, ground);
     const Rect key = layout_.controlKey(slot, layout_.groups[bank]);
     const bool lit = hot || (isLfoPlot(slot) && int(bank) == bank_);
-    drawKey(c_, key, !enabled ? Face::dormant : lit ? Face::lit : Face::control, ground, 0, slot >= filterPlot ? 5 : 14);
-    if (slot >= filterPlot)
+    drawKey(c_, key, !enabled ? Face::dormant : lit ? Face::lit : Face::control, ground, 0, slot >= int(id::count) ? 5 : 14);
+    if (slot >= int(id::count))
     {
         paintPlot(slot, ink);
         return;
@@ -724,7 +724,7 @@ Rect PanelUI::paintEnvelope()
 void PanelUI::paintPlot(int slot, uint32_t groupInk)
 {
     using namespace tbmpc;
-    const bool filter = slot == filterPlot || slot == performFilterPlot, pitch = slot == pitchPlot;
+    const bool filter = slot == performFilterPlot, pitch = slot == pitchPlot;
     const Rect r = layout_.slots[slot], plot = layout_.plotArea(slot);
     const auto value = [&](int param) { return float(readings_[param].value); };
     const uint32_t color = filter ? groupInk : pitch ? ice : lilac;

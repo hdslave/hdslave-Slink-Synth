@@ -473,7 +473,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
                 if (!check(left>face.x+shoulder && right<face.x+face.w-1-shoulder,
                            "the full meter rail clears both button corners")) return false;
             }
-        for (int slot : {filterPlot, pitchPlot, cutoffPlot, performFilterPlot, envelopePlot})
+        for (int slot : {pitchPlot, cutoffPlot, performFilterPlot, envelopePlot})
         {
             const Rect pad=layout.plotArea(slot);
             if (!check(pad.w>=110 && pad.h>=12 && layout.hitSlot(pad.x,pad.y)==slot &&
@@ -704,7 +704,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     if (!check(std::abs(value("Cutoff")-102.0/127.0)<.0001,"MIDI learn still controls desktop parameters")) return false;
 
     ctx.edited.clear();
-    sweepPlot(filterPlot);
+    sweepPlot(performFilterPlot);
     process();
     if (!check(value("Cutoff")>.94 && value("Resonance")>.8 &&
         ctx.edited.count(find("Cutoff").id) && ctx.edited.count(find("Resonance").id),"filter XY automation")) return false;
@@ -714,6 +714,137 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     process();
     if (!check(value("Pitch LFO Amount")>.75 && value("Cutoff LFO Amt")>.75 &&
         ctx.edited.count(find("Pitch LFO Speed").id) && ctx.edited.count(find("Cutoff LFO Speed").id),"both LFO XY plots automate")) return false;
+
+    // Overlapping real-time automation gestures must remain paired with the owning finger.
+    const auto contact = [&](int phase, int finger, int plot, double x, double y) {
+        const Rect r=desk.plotArea(plot);
+        ui.ui_mouse(plug,phase+5,r.x+x*(r.w-1),r.y+y*(r.h-1),finger,0,0,1);
+    };
+    for (auto [a,b] : {std::pair{pitchPlot,cutoffPlot},std::pair{performFilterPlot,envelopePlot}})
+    {
+        const auto aAxes=axesFor(a), bAxes=axesFor(b);
+        contact(0,17,a,.1,.2);
+        contact(0,93,b,.9,.8);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(aAxes.x),clap_id(aAxes.y),clap_id(bAxes.x),clap_id(bAxes.y)},
+                   "two fingers open four independent host automation gestures")) return false;
+        // The first finger crosses into the second pad; its original pad retains ownership.
+        contact(1,17,b,.5,.25);
+        contact(1,93,b,.3,.9);
+        process();
+        auto read=[&](int param) { return value(tbmpc::paramTable[tbmpc::paramIndex(param)].name); };
+        if (!check(std::abs(read(aAxes.y)-.75)<.001 && std::abs(read(bAxes.y)-.1)<.001,
+                   "crossing fingers stay assigned to the original pads")) return false;
+        contact(0,62,b,.2,.2);
+        contact(2,62,b,.4,.4);
+        contact(2,17,b,.5,.25);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(bAxes.x),clap_id(bAxes.y)},
+                   "lifting a finger releases only that pad, including after a spare finger touched it")) return false;
+        contact(1,17,a,1,1);
+        contact(1,93,b,.6,.1);
+        contact(3,93,b,0,1);
+        process();
+        if (!check(ctx.openGestures.empty() && std::abs(read(aAxes.y)-.75)<.001 && std::abs(read(bAxes.y)-.9)<.001,
+                   "the other pad keeps moving until cancellation and stale moves cannot restart it")) return false;
+    }
+    press(desk.axisLock(pitchPlot,0));
+    contact(0,17,pitchPlot,.1,.2);
+    contact(0,93,cutoffPlot,.7,.5);
+    process();
+    if (!check(!ctx.openGestures.count(id::pitchLfoSpeed) && ctx.openGestures.size()==3,
+               "touch automation respects each pad's axis locks")) return false;
+    mouse(4,0,0);
+    process();
+    if (!check(ctx.openGestures.empty(),"losing capture ends all live touch axes")) return false;
+    press(desk.axisLock(pitchPlot,0));
+
+    contact(0,17,performFilterPlot,.2,.3);
+    contact(0,93,envelopePlot,.8,.7);
+    process();
+    if (!check(ctx.openGestures.size()==4,"both Perform pads are held before the resize")) return false;
+    ui.ui_render(plug,1352,708,1,&width,&height);
+    process();
+    if (!check(ctx.openGestures.empty(),"resizing closes all active pad gestures")) return false;
+    render();
+    ctx.edited.clear();
+    contact(1,17,performFilterPlot,1,1);
+    contact(1,93,envelopePlot,0,0);
+    process();
+    if (!check(ctx.openGestures.empty() && ctx.edited.empty(),"moves after a resize require a fresh touch down")) return false;
+
+    // A platform may reuse a contact ID whose lift it lost. The new contact must not inherit the stale pad or control.
+    {
+        const auto pitch=axesFor(pitchPlot), cutoff=axesFor(cutoffPlot);
+        contact(0,17,pitchPlot,.2,.2);
+        process();
+        contact(0,17,cutoffPlot,.8,.8);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(cutoff.x),clap_id(cutoff.y)},
+                   "a reused contact ID releases the pad its lost lift left behind")) return false;
+        contact(2,17,cutoffPlot,.8,.8);
+        const Rect knob=desk.slots[id::accent];
+        ui.ui_mouse(plug,5,knob.x+knob.w/2,knob.y+knob.h/2,41,0,0,1);
+        ui.ui_mouse(plug,6,knob.x+knob.w/2,knob.y+knob.h/2-10,41,0,0,1);
+        process();
+        contact(0,41,pitchPlot,.6,.6);
+        process();
+        if (!check(ctx.openGestures==std::set<clap_id>{clap_id(pitch.x),clap_id(pitch.y)},
+                   "a reused contact ID ends the control drag its lost lift left behind")) return false;
+        contact(2,41,pitchPlot,.6,.6);
+        process();
+        if (!check(ctx.openGestures.empty(),"the reused contacts lift cleanly")) return false;
+    }
+
+    // An open list scrolls wherever it lies, even over the readout of a pad a finger is holding.
+    {
+        const Rect filter=desk.plotArea(performFilterPlot), field=desk.keyFields[1], readout=desk.ribbon[0];
+        const int px=std::max(field.x,readout.x)+6, py=readout.y+readout.h/2;
+        contact(0,17,performFilterPlot,.5,.5);
+        process();
+        const double cutoff=value("Cutoff");
+        if (!check(px<std::min(field.x+field.w,readout.x+readout.w) &&
+                   desk.hitSlot(px,py,desk.groupAt(filter.x,filter.y))==id::cutoff,
+                   "the scale list's test point lies over the held pad's Cutoff readout")) return false;
+        press(field);
+        auto listRows=[&] {
+            const uint32_t* pixels=render();
+            std::vector<uint32_t> rows;
+            for (int y=(py-30)*scale;y<(py+30)*scale;++y)
+                rows.insert(rows.end(),pixels+size_t(y)*width+(px-4)*scale,pixels+size_t(y)*width+(px+90)*scale);
+            return rows;
+        };
+        const auto before=listRows();
+        mouse(3,px,py,0,-3);
+        const auto after=listRows();
+        process();
+        if (!check(before!=after && value("Cutoff")==cutoff,"a held pad leaves an open list free to scroll")) return false;
+        click(desk.storm.x+desk.storm.w/2,desk.storm.y+desk.storm.h/2);
+        contact(2,17,performFilterPlot,.5,.5);
+        process();
+        if (!check(ctx.openGestures.empty(),"the list closes and the pad lifts cleanly")) return false;
+    }
+
+    // A dragged control belongs to its drag: the wheel and the arrow keys leave it alone until release.
+    {
+        const Rect knob=desk.slots[id::accent];
+        const float x=knob.x+knob.w/2, y=knob.y+knob.h/2;
+        mouse(0,x,y);
+        mouse(1,x,y-12);
+        process();
+        const double dragged=value("Accent");
+        mouse(3,x,y-12,0,2);
+        process();
+        if (!check(value("Accent")==dragged && ctx.openGestures.count(id::accent),
+                   "the wheel leaves a dragged control to its drag")) return false;
+        mouse(9,0,0,0,0,2);
+        process();
+        if (!check(value("Accent")==dragged && ctx.openGestures.count(id::accent),
+                   "the arrow keys leave a dragged control to its drag")) return false;
+        mouse(2,x,y-12);
+        process();
+        if (!check(ctx.openGestures.empty(),"the drag ends its own gesture")) return false;
+    }
 
     for (int slot : {pitchPlot, cutoffPlot})
     {
@@ -961,7 +1092,9 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     if (!check(ctx.transportRequests==1,"Shift-Play requests DAW transport when supported")) return false;
     press(desk.play);
     double previewPeak=0;
-    for(int i=0;i<72;++i) { process(); previewPeak=std::max(previewPeak,peak()); }
+    // Play draws a fresh seed from the frames rendered so far, and that pattern may open with rests.
+    // Listen for at least 72 blocks, then until its first note, for up to one 32-step pattern at 120 BPM.
+    for(int i=0;i<750 && (i<72 || previewPeak<=.0001);++i) { process(); previewPeak=std::max(previewPeak,peak()); }
     const auto preview=area(legend);
     if (!check(preview!=stopped && previewPeak>.0001,"local Play sends audio and shows Stop without running host")) return false;
     MemStream beforeBrowsing;
@@ -1253,10 +1386,29 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         block.steady_time += block.frames_count;
         plug->process (plug, &block);
         ok = ok && params.get_value (plug, seed, &after) && before != after;
+        if (!ok) std::fprintf (stderr, "FAIL: Win32 child creation, physical resize or Regen hit test\n");
+
+        // A host may take keyboard focus back mid-drag. The drag holds mouse capture and must carry on.
+        const clap_id accent = tbmpc::ParamId::accent;
+        const auto knob = desk.slots[accent];
+        const int x = knob.x + knob.w / 2, y = knob.y + knob.h / 2;
+        double start = 0, end = 0;
+        const bool read = params.get_value (plug, accent, &start);
+        SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (x, y));
+        SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (x, y - 10));
+        SendMessageW (child, WM_KILLFOCUS, 0, 0);
+        SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (x, y - 30));
+        SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (x, y - 30));
+        static_cast<StrictHostCtx*> (block.out_events->ctx)->lastOutTime = 0;
+        block.steady_time += block.frames_count;
+        plug->process (plug, &block);
+        const bool dragged = read && params.get_value (plug, accent, &end) && end > start;
+        if (!dragged) std::fprintf (stderr, "FAIL: losing keyboard focus cut off a Win32 mouse drag\n");
+        ok = ok && dragged;
     }
+    else std::fprintf (stderr, "FAIL: Win32 child creation or physical resize\n");
     if (created) gui.destroy (plug);
     DestroyWindow (parent);
-    if (!ok) std::fprintf (stderr, "FAIL: Win32 child creation, physical resize or Regen hit test\n");
     return ok;
 }
 #endif

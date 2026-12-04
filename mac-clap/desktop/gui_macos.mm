@@ -21,7 +21,28 @@ static uint32_t modsFromEvent (NSEvent* event)
     return m;
 }
 
-@interface HDSLAVE_OBJC_VIEW_CLASS : NSView
+// CLAP and VST3 can be loaded in the same process; each owns its Objective-C classes.
+#define SLINK_JOIN_(a,b) a##b
+#define SLINK_JOIN(a,b) SLINK_JOIN_(a,b)
+#define SLINK_TOUCH_RECOGNIZER SLINK_JOIN(HDSLAVE_OBJC_VIEW_CLASS,Touches)
+
+struct DirectContact
+{
+    hdslave_desktop::TouchPhase phase;
+    uint64_t id;
+    NSPoint position;
+};
+
+@interface SLINK_TOUCH_RECOGNIZER : NSGestureRecognizer
+{
+    NSMutableDictionary* _identities;
+    uint64_t _nextID;
+    std::vector<DirectContact> _pending;
+}
+- (void)deliver;
+@end
+
+@interface HDSLAVE_OBJC_VIEW_CLASS : NSView <NSGestureRecognizerDelegate>
 {
 @public
     hdslave_desktop::DesktopPlugin* _plugin;
@@ -36,6 +57,80 @@ static uint32_t modsFromEvent (NSEvent* event)
 - (void)pumpFrame;
 @end
 
+@implementation SLINK_TOUCH_RECOGNIZER
+
+- (void)handleTouches:(NSEvent*)event phase:(NSTouchPhase)phase
+{
+    using hdslave_desktop::TouchPhase;
+    if (!_identities) _identities = [[NSMutableDictionary alloc] init];
+    const auto action = phase == NSTouchPhaseBegan ? TouchPhase::down :
+                        phase == NSTouchPhaseMoved ? TouchPhase::move :
+                        phase == NSTouchPhaseEnded ? TouchPhase::up : TouchPhase::cancel;
+    bool added = false;
+    NSSet<NSTouch*>* touches = [event touchesMatchingPhase:phase inView:self.view];
+    for (NSTouch* touch in touches)
+    {
+        if (touch.type != NSTouchTypeDirect) continue;
+        NSNumber* token = [_identities objectForKey:touch.identity];
+        if (phase == NSTouchPhaseBegan && !token)
+        {
+            token = [NSNumber numberWithUnsignedLongLong:++_nextID];
+            [_identities setObject:token forKey:touch.identity];
+        }
+        if (!token) continue;
+        _pending.push_back({action,token.unsignedLongLongValue,[touch locationInView:self.view]});
+        added = true;
+        if (phase == NSTouchPhaseEnded || phase == NSTouchPhaseCancelled)
+            [_identities removeObjectForKey:touch.identity];
+    }
+    if (!touches.count && phase == NSTouchPhaseCancelled && _identities.count)
+    {
+        for (NSNumber* token in [_identities allValues])
+            _pending.push_back({TouchPhase::cancel,token.unsignedLongLongValue,NSZeroPoint});
+        [_identities removeAllObjects];
+        added = true;
+    }
+    if (!added) return;
+    if (!_identities.count)
+        self.state = phase == NSTouchPhaseCancelled ? NSGestureRecognizerStateCancelled : NSGestureRecognizerStateEnded;
+    else
+        self.state = self.state == NSGestureRecognizerStatePossible ? NSGestureRecognizerStateBegan : NSGestureRecognizerStateChanged;
+}
+
+- (void)touchesBeganWithEvent:(NSEvent*)event     { [self handleTouches:event phase:NSTouchPhaseBegan]; }
+- (void)touchesMovedWithEvent:(NSEvent*)event     { [self handleTouches:event phase:NSTouchPhaseMoved]; }
+- (void)touchesEndedWithEvent:(NSEvent*)event     { [self handleTouches:event phase:NSTouchPhaseEnded]; }
+- (void)touchesCancelledWithEvent:(NSEvent*)event { [self handleTouches:event phase:NSTouchPhaseCancelled]; }
+
+- (void)deliver
+{
+    std::vector<DirectContact> events;
+    events.swap(_pending);
+    HDSLAVE_OBJC_VIEW_CLASS* panel = (HDSLAVE_OBJC_VIEW_CLASS*)self.view;
+    if (panel && panel.window && panel->_plugin && panel->_plugin->ui)
+    {
+        for (const auto& change : events)
+            panel->_plugin->ui->touch(change.phase,change.id,change.position.x,change.position.y,true);
+        if (!events.empty()) [panel pumpFrame];
+    }
+}
+
+- (void)reset
+{
+    for (NSNumber* token in [_identities allValues])
+        _pending.push_back({hdslave_desktop::TouchPhase::cancel,token.unsignedLongLongValue,NSZeroPoint});
+    [_identities removeAllObjects];
+    [self deliver];
+    [super reset];
+}
+
+- (void)dealloc
+{
+    [_identities release];
+    [super dealloc];
+}
+@end
+
 @implementation HDSLAVE_OBJC_VIEW_CLASS
 
 - (instancetype)initWithPlugin:(hdslave_desktop::DesktopPlugin*)plugin frame:(NSRect)frame
@@ -47,7 +142,12 @@ static uint32_t modsFromEvent (NSEvent* event)
         _timer = nil;
         _trackingArea = nil;
         self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        [self setAllowedTouchTypes:NSTouchTypeMaskIndirect];
+        [self setAllowedTouchTypes:NSTouchTypeMaskIndirect | NSTouchTypeMaskDirect];
+        auto* touch = [[SLINK_TOUCH_RECOGNIZER alloc] initWithTarget:self action:@selector(directTouches:)];
+        touch.allowedTouchTypes = NSTouchTypeMaskDirect;
+        touch.delegate = self;
+        [self addGestureRecognizer:touch];
+        [touch release];
     }
     return self;
 }
@@ -214,6 +314,14 @@ static uint32_t modsFromEvent (NSEvent* event)
     CGContextDrawImage (ctx, CGRectMake (0, 0, CGFloat (w) / sc, CGFloat (h) / sc), image);
     CGContextRestoreGState (ctx);
     CGImageRelease (image);
+}
+
+- (void)directTouches:(SLINK_TOUCH_RECOGNIZER*)recognizer { [recognizer deliver]; }
+
+// Mouse and trackpad input continue through their existing AppKit handlers.
+- (BOOL)gestureRecognizer:(NSGestureRecognizer*)recognizer shouldAttemptToRecognizeWithEvent:(NSEvent*)event
+{
+    return event.type == NSEventTypeDirectTouch;
 }
 
 - (NSPoint)localPoint:(NSEvent*)event

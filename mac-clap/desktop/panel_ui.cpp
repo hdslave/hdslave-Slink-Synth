@@ -305,8 +305,7 @@ void PanelUI::setVisible(bool visible)
     }
     else
     {
-        finishDrag();
-        endWheelGesture();
+        cancelPointer();
         const bool playing = p_->panel->localPlay(p_->inner);
         p_->panel->close(p_->inner);
         if (playing && p_->realHost->request_process) p_->realHost->request_process(p_->realHost);
@@ -320,7 +319,7 @@ void PanelUI::setSize(int w, int h, int scale)
     h = std::clamp(h, int(kMinGuiHeight), int(kMaxGuiHeight));
     scale = std::clamp(scale, 1, 3);
     if (w_ == w && h_ == h && scale_ == scale && !frame_.empty()) return;
-    finishDrag();
+    cancelPointer();
     w_ = w;
     h_ = h;
     scale_ = scale;
@@ -453,7 +452,7 @@ Rect PanelUI::update(uint64_t now)
             else
             {
                 const auto axes = axesFor(slot);
-                repaint |= changed[axes.x] || changed[axes.y];
+                repaint |= changed[axes.x] || changed[axes.y] || (padDamage_ & (1u << (slot - pitchPlot)));
                 if (isLfoPlot(slot))
                 {
                     repaint |= changed[shapeFor(slot)] || lockChanged_ == slot;
@@ -471,6 +470,7 @@ Rect PanelUI::update(uint64_t now)
         }
     }
     if (popup_ != PopupKind::None && !damage.intersect(popupRect_).empty()) drawPopup();
+    padDamage_ = 0;
     lockChanged_ = -1;
     paintedFocus_ = focus();
     paintedBank_ = bank_;
@@ -486,13 +486,7 @@ Rect PanelUI::update(uint64_t now)
 void PanelUI::finishDrag()
 {
     if (moved_ && dragParam_ >= 0) p_->endEdit(dragParam_);
-    if (plotHeld_ && dragPlot_ >= 0)
-    {
-        const auto axes = axesFor(dragPlot_);
-        if (!axisLocked(dragPlot_, 0)) p_->endEdit(paramIndex_[axes.x]);
-        if (!axisLocked(dragPlot_, 1)) p_->endEdit(paramIndex_[axes.y]);
-    }
-    plotHeld_ = false;
+    if (dragPlot_ >= 0) endPlot(dragPlot_);
     dragParam_ = -1;
     dragPlot_ = -1;
     moved_ = false;
@@ -516,22 +510,90 @@ void PanelUI::setHover(float x, float y)
         }
 }
 
-void PanelUI::movePlot(float x, float y)
+bool PanelUI::isPadAt(float x, float y) const
 {
-    const Rect plot = layout_.plotArea(dragPlot_);
+    if (!visible_ || popup_ != PopupKind::None) return false;
+    const int slot = layout_.hitSlot(x, y, bank_);
+    return slot >= pitchPlot && slot < slotCount;
+}
+
+bool PanelUI::padOwnsParam(int param) const
+{
+    for (int plot = pitchPlot; plot < slotCount; ++plot)
+    {
+        if (!padOwners_[plot - pitchPlot]) continue;
+        const auto axes = axesFor(plot);
+        if (param == axes.x || param == axes.y) return true;
+    }
+    return false;
+}
+
+bool PanelUI::beginPlot(int plot, uint64_t owner, float x, float y)
+{
+    auto& current = padOwners_[plot - pitchPlot];
+    const auto axes = axesFor(plot);
+    if (current || dragParam_ == paramIndex_[axes.x] || dragParam_ == paramIndex_[axes.y]) return false;
+    endWheelGesture();
+    current = owner;
+    padDamage_ |= 1u << (plot - pitchPlot);
+    if (!axisLocked(plot, 0)) p_->beginEdit(paramIndex_[axes.x]);
+    if (!axisLocked(plot, 1)) p_->beginEdit(paramIndex_[axes.y]);
+    movePlot(plot, x, y);
+    return true;
+}
+
+void PanelUI::endPlot(int plot)
+{
+    const auto axes = axesFor(plot);
+    if (!axisLocked(plot, 0)) p_->endEdit(paramIndex_[axes.x]);
+    if (!axisLocked(plot, 1)) p_->endEdit(paramIndex_[axes.y]);
+    padOwners_[plot - pitchPlot] = 0;
+    padDamage_ |= 1u << (plot - pitchPlot);
+}
+
+bool PanelUI::touch(TouchPhase phase, uint64_t contact, float x, float y, bool allowControls)
+{
+    if (!contact || contact == mouseOwner) return false;
+    // A platform can reuse a contact ID whose lift it never delivered. Close the stale gesture before the new one.
+    if (phase == TouchPhase::down) touch(TouchPhase::cancel, contact, x, y);
+    for (int plot = pitchPlot; plot < slotCount; ++plot)
+    {
+        if (padOwners_[plot - pitchPlot] != contact) continue;
+        if (phase == TouchPhase::move || phase == TouchPhase::up) movePlot(plot, x, y);
+        if (phase == TouchPhase::up || phase == TouchPhase::cancel) endPlot(plot);
+        return true;
+    }
+    if (contact == controlTouch_)
+    {
+        if (phase == TouchPhase::move) mouseMove(x, y, kModTouch);
+        if (phase == TouchPhase::up) mouseUp(x, y, 0, kModTouch);
+        if (phase == TouchPhase::cancel) finishDrag();
+        if (phase == TouchPhase::up || phase == TouchPhase::cancel) controlTouch_ = 0;
+        return true;
+    }
+    if (!visible_ || phase != TouchPhase::down) return false;
+    if (isPadAt(x, y))
+    {
+        const int plot = layout_.hitSlot(x, y, bank_);
+        if (beginPlot(plot, contact, x, y)) bank_ = layout_.groupAt(x, y);
+        return true; // A second contact on the same pad cannot take it away from its owner.
+    }
+    if (!allowControls || controlTouch_ || dragParam_ >= 0 || dragPlot_ >= 0 || startStep_ >= 0) return false;
+    controlTouch_ = contact;
+    mouseDown(x, y, 0, kModTouch, 1);
+    return true;
+}
+
+void PanelUI::movePlot(int slot, float x, float y)
+{
+    const Rect plot = layout_.plotArea(slot);
     const double u = std::clamp(double(x - plot.x) / (plot.w - 1), 0., 1.);
     const double v = 1 - std::clamp(double(y - plot.y) / (plot.h - 1), 0., 1.);
-    const auto axes = axesFor(dragPlot_);
-    const bool editX = !axisLocked(dragPlot_, 0), editY = !axisLocked(dragPlot_, 1);
-    if (!plotHeld_)
-    {
-        if (editX) p_->beginEdit(paramIndex_[axes.x]);
-        if (editY) p_->beginEdit(paramIndex_[axes.y]);
-        plotHeld_ = true;
-    }
+    const auto axes = axesFor(slot);
+    const bool editX = !axisLocked(slot, 0), editY = !axisLocked(slot, 1);
     if (editX)
     {
-        const double rate = isLfoPlot(dragPlot_) ? tbmpc::lfoMinRate * std::pow(tbmpc::lfoMaxRate / tbmpc::lfoMinRate, u) : u;
+        const double rate = isLfoPlot(slot) ? tbmpc::lfoMinRate * std::pow(tbmpc::lfoMaxRate / tbmpc::lfoMinRate, u) : u;
         p_->setEdit(paramIndex_[axes.x], rate);
         lastTouched_ = paramIndex_[axes.x];
     }
@@ -544,6 +606,7 @@ void PanelUI::movePlot(float x, float y)
 
 void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int clicks)
 {
+    if (controlTouch_ && !(mods & kModTouch)) return;
     finishDrag();
     endWheelGesture();
     downX_ = x;
@@ -627,7 +690,7 @@ void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int click
         return;
     }
     const int group = layout_.groupAt(x, y);
-    if (hover_ >= 0 && hover_ < int(id::count) && !canEdit(paramIndex_[hover_])) return;
+    if (hover_ >= 0 && hover_ < int(id::count) && (!canEdit(paramIndex_[hover_]) || padOwnsParam(hover_))) return;
     if (group >= 0 && (buttonId == 0 || hover_ >= 0)) bank_ = group;
     if (hover_ >= 0 && hover_ < int(id::count))
     {
@@ -668,14 +731,22 @@ void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int click
     if (hover_ >= slotCount)
     {
         const int index = hover_ - slotCount;
-        locked_[index / 2][index % 2] = !locked_[index / 2][index % 2];
-        lockChanged_ = pitchPlot + index / 2;
+        const int plot = pitchPlot + index / 2, axis = index % 2;
+        bool& locked = locked_[index / 2][axis];
+        locked = !locked;
+        if (padOwners_[plot - pitchPlot])
+        {
+            const auto axes = axesFor(plot);
+            const int param = paramIndex_[axis ? axes.y : axes.x];
+            if (locked) p_->endEdit(param);
+            else p_->beginEdit(param);
+        }
+        lockChanged_ = plot;
         return;
     }
-    if (hover_ >= filterPlot)
+    if (hover_ >= pitchPlot)
     {
-        dragPlot_ = hover_;
-        movePlot(x, y);
+        if (beginPlot(hover_, mouseOwner, x, y)) dragPlot_ = hover_;
         return;
     }
     if (hoverStep_ >= 0)
@@ -687,6 +758,7 @@ void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int click
 
 void PanelUI::mouseMove(float x, float y, uint32_t mods)
 {
+    if (controlTouch_ && !(mods & kModTouch)) return;
     if (popup_ != PopupKind::None)
     {
         int next = -1;
@@ -698,7 +770,7 @@ void PanelUI::mouseMove(float x, float y, uint32_t mods)
     }
     if (dragPlot_ >= 0)
     {
-        movePlot(x, y);
+        movePlot(dragPlot_, x, y);
         return;
     }
     if (startStep_ >= 0)
@@ -735,8 +807,9 @@ void PanelUI::mouseMove(float x, float y, uint32_t mods)
     setHover(x, y);
 }
 
-void PanelUI::mouseUp(float x, float y, int, uint32_t)
+void PanelUI::mouseUp(float x, float y, int, uint32_t mods)
 {
+    if (controlTouch_ && !(mods & kModTouch)) return;
     if (dragParam_ >= 0 && !moved_)
     {
         const auto& pr = p_->params[size_t(dragParam_)];
@@ -754,9 +827,10 @@ void PanelUI::wheel(float x, float y, float, float dy, bool precise, uint32_t mo
     if (std::abs(dy) < .0001f) return;
     const int slot = layout_.hitSlot(x, y, bank_);
     const bool pitchLane = popup_ == PopupKind::None && layout_.lane(1).contains(x, y);
+    // A held pad or an active drag owns its parameter; an open list scrolls wherever it lies.
     if (popup_ == PopupKind::None && !pitchLane &&
         (slot < 0 || slot >= int(id::count) || slot == int(id::regen) || slot == int(id::seedBack) ||
-         !canEdit(paramIndex_[slot]))) return;
+         !canEdit(paramIndex_[slot]) || padOwnsParam(slot) || paramIndex_[slot] == dragParam_)) return;
     wheelAccum_ += dy * (precise ? .15 : 1.);
     const int steps = int(wheelAccum_);
     if (!steps) return;
@@ -807,6 +881,9 @@ void PanelUI::mouseExit()
 void PanelUI::cancelPointer()
 {
     finishDrag();
+    for (int plot = pitchPlot; plot < slotCount; ++plot)
+        if (padOwners_[plot - pitchPlot]) endPlot(plot);
+    controlTouch_ = 0;
     endWheelGesture();
 }
 
@@ -835,14 +912,16 @@ bool PanelUI::key(int k)
         selected_ = std::clamp(selected_ + (k == 0 ? -1 : 1), 0, int(pattern_.steps) - 1);
         return true;
     }
-    if ((k == 2 || k == 3) && canEdit(lastTouched_))
+    if ((k == 2 || k == 3) && canEdit(lastTouched_) && lastTouched_ != dragParam_ &&
+        !padOwnsParam(p_->params[lastTouched_].id))
     {
         stepParam(lastTouched_, k == 2 ? 1 : -1);
         return true;
     }
     if (k == 5)
     {
-        if (dragParam_ >= 0 || dragPlot_ >= 0 || startStep_ >= 0 || wheelParam_ >= 0)
+        if (dragParam_ >= 0 || startStep_ >= 0 || wheelParam_ >= 0 || controlTouch_ ||
+            std::any_of(padOwners_.begin(), padOwners_.end(), [](uint64_t owner) { return owner != 0; }))
         {
             cancelPointer();
             return true;

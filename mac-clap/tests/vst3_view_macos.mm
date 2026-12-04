@@ -110,3 +110,45 @@ void panelMouse (int kind, float x, float y, int clicks)
     else if (kind == 1) [panelView mouseDragged:e];
     else [panelView mouseUp:e];
 }
+
+// Supply the contact identity and view coordinates normally produced by the digitizer.
+@interface SlinkTestContact : NSObject
+@property(nonatomic, assign) NSInteger finger;
+@property(nonatomic, assign) NSPoint point;
+@end
+@implementation SlinkTestContact
+- (NSTouchType)type { return NSTouchTypeDirect; }
+- (id)identity { return @(self.finger); }
+- (NSPoint)locationInView:(NSView*)view { return self.point; }
+@end
+
+@interface SlinkTestTouchEvent : NSObject
+@property(nonatomic, assign) SlinkTestContact* contact;
+@end
+@implementation SlinkTestTouchEvent
+- (NSSet*)touchesMatchingPhase:(NSTouchPhase)phase inView:(NSView*)view
+{
+    return [NSSet setWithObject:self.contact];
+}
+@end
+
+bool panelTouch(int phase, int finger, float x, float y)
+{
+    NSGestureRecognizer* touch = panelView.gestureRecognizers.firstObject;
+    if (!(touch.allowedTouchTypes & NSTouchTypeMaskDirect)) return false;
+    SlinkTestContact* contact = [[[SlinkTestContact alloc] init] autorelease];
+    contact.finger = finger;
+    contact.point = NSMakePoint(x,y);
+    SlinkTestTouchEvent* sample = [[[SlinkTestTouchEvent alloc] init] autorelease];
+    sample.contact = contact;
+    NSEvent* event = (NSEvent*)sample;
+    switch (phase)
+    {
+        case 0: [touch touchesBeganWithEvent:event]; break;
+        case 1: [touch touchesMovedWithEvent:event]; break;
+        case 2: [touch touchesEndedWithEvent:event]; break;
+        case 3: [touch touchesCancelledWithEvent:event]; break;
+    }
+    // Deliver the recognizer action as AppKit does after one batch of native input.
+    return [NSApp sendAction:touch.action to:touch.target from:touch];
+}
