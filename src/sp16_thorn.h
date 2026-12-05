@@ -13,6 +13,12 @@ public:
 
     int selected = 0, capturedBank = -1;
     bool heldCamera = false;
+    // Without the artwork the header is one strip and the score moves up; the pitch rail takes the rows.
+    bool compact = false;
+    int lift() const { return compact ? compactLift : 0; }
+    const HeaderLayout& header() const { return compact ? compactHeader : fullHeader; }
+    int stepTop() const { return thorn::scoreRow::step-lift(); }
+    int pitchTop() const { return thorn::scoreRow::pitch-lift(); }
 
     // The baked score starts one pixel to the left of the header title card.
     static constexpr int scoreShift = gridLeft-5;
@@ -28,7 +34,7 @@ public:
     }
     int stepAt(const PatternView& v,int x,int y) const
     {
-        if (y<thorn::scoreRow::step || y>=thorn::scoreRow::end) return -1;
+        if (y<stepTop() || y>=thorn::scoreRow::end) return -1;
         for (int i=0; i<16; ++i)
         {
             const int step=first(v)+i;
@@ -37,9 +43,9 @@ public:
         return -1;
     }
     static constexpr int markerWidth = 32, markerHeight = 2;
-    static ActionButton markerRect(int col)
+    ActionButton markerRect(int col) const
     {
-        return {columnX(col)+5,thorn::scoreRow::pitch-markerHeight,markerWidth,markerHeight};
+        return {columnX(col)+5,pitchTop()-markerHeight,markerWidth,markerHeight};
     }
     static void pitchLabel(const Raster& r, int cv, int x, int y)
     {
@@ -75,7 +81,8 @@ public:
         const int storm=int(wallTick%thorn::storm.count);
         const int face=int(wallTick%thorn::face.count);
 
-        if (updateHeader)
+        if (updateHeader && compact) drawCompactHeader(r,seed);
+        else if (updateHeader)
         {
             if (full) restore(r,0,0,780,bodyTop);
             else
@@ -95,36 +102,22 @@ public:
             for (int i=0; i<20; ++i)
                 r.box(72+i*98/20,59,((seed>>(i%16))&1)?4:1,26,i%6?0xff919fbe:0xffced7ff);
         }
-        else if (updateStepHeader)
+        else if (updateStepHeader && !compact)
         {
             // The counter and title are opaque. Only the overlaid length and trace need their plate.
             restore(r,599,78,controls::length.w,controls::length.h);
             restore(r,624,15,80,26);
         }
-        if (updateHeader || updateStepHeader)
+        if ((updateHeader || updateStepHeader) && compact)
+            drawCompactStep(r,v,button,updateHeader);
+        else if (updateHeader || updateStepHeader)
         {
-            const int offset=first(v), count=std::clamp(int(v.steps)-offset,0,16);
             const int focus=focusStep(v);
-            const int col=selectedStep(v)-offset;
             r.tile(controls::counter,std::clamp(focus,0,31),528,20);
             r.tile(controls::stepTitle,0,533,10);
             r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),599,78);
-            drawTransport(r,button,focus,v.steps,updateHeader);
-            if (count)
-            {
-                auto trace=[&](int x,int y,int w,int h) {
-                    const auto limits=std::minmax_element(v.pitch+offset,v.pitch+offset+count);
-                    const int span=std::max(128,int(*limits.second)-*limits.first);
-                    int prev=0;
-                    for(int i=0;i<count;++i){
-                        int xx=x+i*w/16, yy=y+h-2-(v.pitch[offset+i]-*limits.first)*(h-4)/span;
-                        if(i && ((v.slides>>(offset+i-1))&1u)) r.trace(xx-1,prev,yy,0xff7689c0);
-                        r.box(xx,yy,std::max(2,w/16-1),2,i==col?0xffcabaff:0xff7c8cc6);
-                        prev=yy;
-                    }
-                };
-                trace(625,17,77,23);
-            }
+            drawTransport(r,transportButton,button,focus,v.steps,updateHeader);
+            drawTrace(r,v,625,17,77,23);
         }
         uint16_t columns = 0, markers = 0;
         if (scoreVisible)
@@ -147,9 +140,10 @@ public:
             }
             if (fullScore)
             {
-                r.box(0,bodyTop,scoreShift,tabTop-bodyTop,bg);
-                restore(r,scoreShift,bodyTop,780-scoreShift,tabTop-bodyTop,scoreShift);
-                r.tile(controls::lane,0,gridLeft,102);
+                const int top=bodyTop-lift();
+                r.box(0,top,scoreShift,tabTop-top,bg);
+                restoreScore(r,scoreShift,780-scoreShift);
+                drawLane(r);
                 drawScore(r,v,offset,count,selection-offset,0,16);
             }
             else
@@ -157,7 +151,7 @@ public:
                 for (int col=0; col<16; ++col)
                     if (columns & (1u<<col))
                     {
-                        restore(r,columnX(col),bodyTop,42,tabTop-bodyTop,scoreShift);
+                        restoreScore(r,columnX(col),42);
                         drawScore(r,v,offset,count,selection-offset,col,col+1);
                     }
             }
@@ -174,11 +168,16 @@ public:
             lastSelection=selection;
             lastPlayhead=playhead;
         }
-        const bool crestChanged = full || camera!=lastCamera;
-        const bool faceChanged = full || face!=lastFace;
+        // Without the artwork the crown plays at a third of its size between the plates, and the smiley at half
+        // size is the key that brings the art back. The strip repaints both when it is drawn again.
+        const bool crestChanged = full || camera!=lastCamera || (compact && updateHeader);
+        const bool faceChanged = full || face!=lastFace || (compact && updateHeader);
         const bool stormChanged = full || storm!=lastStorm;
-        if (crestChanged) image(r,thorn::crest,camera,186,6);
-        if (faceChanged) image(r,thorn::face,face,faceX,faceY);
+        if (crestChanged && compact)
+            drawReduced<compactStrip::crestReduction>(r,thorn::crest,camera,crestScratch.data(),compactStrip::crest);
+        else if (crestChanged) image(r,thorn::crest,camera,186,6);
+        if (faceChanged && compact) drawReduced<2>(r,thorn::face,face,faceScratch.data(),compactStrip::face);
+        else if (faceChanged) image(r,thorn::face,face,faceX,faceY);
         if (stormChanged)
         {
             r.box(stormX,footerTop,thorn::storm.w,1,bg);
@@ -206,13 +205,135 @@ private:
 
     int lastTransport = -1;
     std::array<std::array<Ink,transportButton.w>,2> transportUnderlay{};
+    static_assert(compactHeader.transport.w == transportButton.w && compactHeader.transport.h == transportButton.h);
+    std::array<Ink,thorn::face.w*thorn::face.h> faceScratch{};
+    std::array<Ink,thorn::crest.w*thorn::crest.h> crestScratch{};
 
-    void drawTransport(const Raster& r,int mode,int focus,int steps,bool freshPlate)
+    // The pitch outline of the visible bank, as on the step counter's plate.
+    void drawTrace(const Raster& r,const PatternView& v,int x,int y,int w,int h) const
     {
-        const auto& t=transportButton;
+        const int offset=first(v), count=std::clamp(int(v.steps)-offset,0,16);
+        if (!count) return;
+        const int col=selectedStep(v)-offset;
+        const auto limits=std::minmax_element(v.pitch+offset,v.pitch+offset+count);
+        const int span=std::max(128,int(*limits.second)-*limits.first);
+        int prev=0;
+        for(int i=0;i<count;++i){
+            int xx=x+i*w/16, yy=y+h-2-(v.pitch[offset+i]-*limits.first)*(h-4)/span;
+            if(i && ((v.slides>>(offset+i-1))&1u)) r.trace(xx-1,prev,yy,0xff7689c0);
+            r.box(xx,yy,std::max(2,w/16-1),2,i==col?0xffcabaff:0xff7c8cc6);
+            prev=yy;
+        }
+    }
+
+    // The strip that replaces the artwork: the seed, then the step, the transport, Regen and Edit.
+    void drawCompactHeader(const Raster& r,int seed) const
+    {
+        namespace s=compactStrip;
+        r.box(0,0,780,compactTop,bg);
+        const auto& plate=s::seedPlate;
+        r.plate(plate.x,plate.y,plate.w,plate.h,0xff15151f,0xff0d0d17,0xff8d97b2);
+        r.tile(controls::seedTitle,0,14,11);
+        for (int i=0; i<4; ++i)
+            r.tile(controls::hexDigit,(unsigned(seed) >> ((3-i)*4)) & 15,s::seedDigitsX+11*i,6);
+        for (int i=0; i<16; ++i)
+            r.box(s::seedBarsX+i*9/2,7,((seed>>i)&1)?3:1,20,i%6?0xff919fbe:0xffced7ff);
+        r.tile(controls::regen,0,compactHeader.regen.x,compactHeader.regen.y);
+    }
+
+    void drawCompactStep(const Raster& r,const PatternView& v,int button,bool freshPlate)
+    {
+        namespace s=compactStrip;
+        const auto& plate=s::stepPlate;
+        r.plate(plate.x,plate.y,plate.w,plate.h,0xff24193a,0xff1b142a,0xff7a6d95);
+        const int focus=focusStep(v);
+        r.tile(controls::stepTitle,0,s::stepTitleX,11);
+        r.tile(controls::stepNumber,std::clamp(focus,0,31),s::stepNumberX,7);
+        r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),s::lengthX,14);
+        drawTrace(r,v,s::traceX,s::traceY,s::traceW,s::traceH);
+        drawTransport(r,compactHeader.transport,button,focus,v.steps,freshPlate);
+    }
+
+    // An opaque baked frame at 1/n size: each output pixel averages an n x n block, rounded. The frame is
+    // decoded whole into scratch (img.w x img.h) first; n is a constant, so the division is a multiply.
+    template <int n>
+    static void drawReduced(const Raster& r,const thorn::Images& img,int frame,Ink* scratch,const ActionButton& to)
+    {
+        image(Raster{scratch,img.w,img.h},img,frame,0,0);
+        for (int y=0; y<to.h; ++y)
+        {
+            const Ink* source=scratch+n*y*img.w;
+            Ink* dest=r.px+(to.y+y)*r.w+to.x;
+            for (int x=0; x<to.w; ++x)
+            {
+                unsigned red=0, green=0, blue=0;
+                for (int j=0; j<n; ++j)
+                    for (int i=0; i<n; ++i)
+                    {
+                        const Ink c=source[j*img.w+n*x+i];
+                        red+=(c>>16)&255; green+=(c>>8)&255; blue+=c&255;
+                    }
+                constexpr unsigned area=n*n;
+                dest[x]=0xff000000u|((red+area/2)/area)<<16|((green+area/2)/area)<<8|((blue+area/2)/area);
+            }
+        }
+    }
+    static_assert(!thorn::face.alpha && 2*compactStrip::face.w <= thorn::face.w && 2*compactStrip::face.h <= thorn::face.h);
+    static_assert(!thorn::crest.alpha && compactStrip::crestReduction*compactStrip::crest.w <= thorn::crest.w &&
+                  compactStrip::crestReduction*compactStrip::crest.h <= thorn::crest.h);
+
+    // The baked plate row under a score row. Without the artwork the rows above the pitch rail move up
+    // and the rail's rows stretch over the height the header gave up.
+    int scoreSource(int y) const
+    {
+        namespace row=thorn::scoreRow;
+        if (y<pitchTop()) return y+lift();
+        if (y>=row::note) return y;
+        return row::pitch+(y-pitchTop())*(row::note-row::pitch)/(row::note-pitchTop());
+    }
+    void restoreScore(const Raster& r,int x,int w) const
+    {
+        const auto* plate = slink_sp16_thorn_bank+thorn::backdropOffsets[0];
+        for (int y=bodyTop-lift(); y<tabTop; ++y)
+            std::memcpy(r.px+y*r.w+x,plate+4*(scoreSource(y)*thorn::backdrop.w+x-scoreShift),4*w);
+    }
+
+    // The lane captions. Without the artwork the STEP caption moves up and the PITCH cell grows,
+    // its caption centred and its plain rows repeated.
+    void drawLane(const Raster& r) const
+    {
+        constexpr auto& lane=controls::lane;
+        static_assert(lane.opaque, "the lane rows are copied");
+        constexpr int top=102, pitchRow=21, captionRows=16, noteRow=41;
+        static_assert(top+pitchRow==thorn::scoreRow::pitch && top+noteRow==thorn::scoreRow::note);
+        if (!compact)
+        {
+            r.tile(lane,0,gridLeft,top);
+            return;
+        }
+        const auto* source=slink_sp16_controls+lane.offset;
+        const auto row=[&](int from,int y) {
+            std::memcpy(r.px+y*r.w+gridLeft,source+from*lane.w,lane.w*sizeof(Ink));
+        };
+        for (int i=0; i<pitchRow; ++i) row(i,top-lift()+i);
+        const int before=lift()/2, after=lift()-before;
+        for (int o=0; o<noteRow-pitchRow+lift(); ++o)
+        {
+            int from=pitchRow+16+(o-before-captionRows-after);
+            if (o<before) from=pitchRow;
+            else if (o<before+captionRows) from=pitchRow+o-before;
+            else if (o<before+captionRows+after) from=pitchRow+3;
+            row(from,top+pitchRow-lift()+o);
+        }
+        for (int i=noteRow; i<lane.h; ++i) row(i,top+i);
+    }
+
+    void drawTransport(const Raster& r,const ActionButton& t,int mode,int focus,int steps,bool freshPlate)
+    {
         if (freshPlate || lastTransport != mode)
         {
-            if (!freshPlate) restore(r,t.x,t.y,t.w,t.h);
+            if (!freshPlate && compact) r.box(t.x,t.y,t.w,t.h,bg);
+            else if (!freshPlate) restore(r,t.x,t.y,t.w,t.h);
             r.tile(controls::transport,mode,t.x,t.y);
             for (int y=0; y<2; ++y)
                 std::copy_n(r.px+(t.y+22+y)*r.w+t.x,t.w,transportUnderlay[y].begin());
@@ -238,9 +359,9 @@ private:
             std::memcpy(r.px+row*r.w+x,plate+4*(row*thorn::backdrop.w+x-shiftX),4*w);
     }
 
-    static void drawPitchRail(const Raster& r,const PatternView& v,int offset,int count,int col,int first,int last)
+    void drawPitchRail(const Raster& r,const PatternView& v,int offset,int count,int col,int first,int last) const
     {
-        constexpr int top=thorn::scoreRow::pitch, bottom=thorn::scoreRow::note;
+        const int top=pitchTop(), bottom=thorn::scoreRow::note;
         const int clipLeft=columnX(first), clipRight=columnX(last-1)+41;
         r.box(clipLeft,top,clipRight-clipLeft+1,bottom-top,0xff0b0b19);
         const int end = std::min(count,last);
@@ -323,10 +444,15 @@ private:
         r.tile(controls::slideMark,state+bool(v.slides&stepBit),x+6,row::slide+3);
     }
 
-    static void drawScore(const Raster& r,const PatternView& v,int offset,int count,int col,int first,int last)
+    void drawScore(const Raster& r,const PatternView& v,int offset,int count,int col,int first,int last) const
     {
         namespace row=thorn::scoreRow;
-        if (col>=first && col<last && col<count) image(r,thorn::selected,0,columnX(col),row::step);
+        if (col>=first && col<last && col<count)
+        {
+            // The selected cap moves up with the score; the rail paints over the column's rail rows.
+            image(r,thorn::selected,0,columnX(col),stepTop(),0,row::pitch-row::step);
+            image(r,thorn::selected,0,columnX(col),row::step,row::pitch-row::step);
+        }
         drawPitchRail(r,v,offset,count,col,first,last);
         for (int i=first; i<last; ++i)
         {
@@ -336,19 +462,21 @@ private:
             r.tile(controls::noteKey,active ? 1 : 0,x,row::note);
             drawSwitches(r,x,i<count ? (1u<<index) : 0u,v,active);
             if (i>=count) continue;
-            r.tile(controls::stepNumber,index,x,row::step);
+            r.tile(controls::stepNumber,index,x,stepTop());
             pitchLabel(r,v.pitch[index],x,(row::note+row::gate-thorn::pitch.h)/2);
         }
     }
 
     // Each scanline is packet encoded. A group may share a palette across its frames.
-    static void image(const Raster& r,const thorn::Images& img,int frame,int x,int y)
+    // Rows [rowBegin, rowEnd) of a frame, each at y plus its row.
+    static void image(const Raster& r,const thorn::Images& img,int frame,int x,int y,int rowBegin=0,int rowEnd=-1)
     {
+        if (rowEnd<0) rowEnd=img.h;
         const auto* data=slink_sp16_thorn_bank+img.offsets[frame];
         const auto* palette=reinterpret_cast<const uint32_t*>(
             img.paletteOffset ? slink_sp16_thorn_bank+img.paletteOffset : data);
         if (!img.paletteOffset) data+=1024;
-        const int firstRow = std::max(0,-y);
+        const int firstRow = std::max(rowBegin,-y);
         for (int row=0; row<firstRow; ++row)
             for (int col=0; col<img.w;)
             {
@@ -356,7 +484,7 @@ private:
                 data += (code&128) ? 1 : len;
                 col += len;
             }
-        for (int row=firstRow;row<img.h;++row)
+        for (int row=firstRow;row<rowEnd;++row)
         {
             auto* dest=r.px+(row+y)*r.w+x;
             for(int col=0;col<img.w;)

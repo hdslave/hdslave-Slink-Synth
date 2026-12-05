@@ -4740,8 +4740,155 @@ void testSp16Panel(const std::string& folder)
     ui->on_close(touch.plugin);
 }
 
+// The smiley folds the artwork away: the header becomes one strip and every page grows into its rows.
+// The full layout must come back unchanged, and partial redraws must match a full one.
+void testSp16CompactArt(const std::string& folder)
+{
+    Instance a(44100);
+    const auto* ui = static_cast<const sixteen_plugin_screen_v1_t*>(a.plugin->get_extension(a.plugin, SIXTEEN_EXT_SCREEN_V1));
+    CHECK(ui != nullptr);
+    if (!ui) return;
+    ui->on_open(a.plugin);
+    CHECK(a.loadPreset("acid-line"));
+    a.setup({{"Steps", 32}});
+    constexpr int stride = 789, h = SIXTEEN_SCREEN_V1_HEIGHT;
+    std::vector<uint32_t> pixels(stride*h, 0x12345678);
+    sixteen_screen_surface_v1_t surface {pixels.data(), SIXTEEN_SCREEN_V1_WIDTH, h, stride, 0};
+    const char* names[] = {"Perform","Voice","Slide","LFO","Pattern","Clock"};
+    auto open = [&](int page) {
+        CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 339+page*79, 264));
+        ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 339+page*79, 264);
+        ui->render(a.plugin, &surface, false);
+    };
+    auto smiley = [&](int x, int y) {
+        const bool used = ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, x, y);
+        ui->touch(a.plugin, SIXTEEN_TOUCH_UP, x, y);
+        return used;
+    };
+    auto rows = [&](int top, int bottom) {
+        std::vector<uint32_t> out;
+        for (int y=top; y<bottom; ++y)
+            out.insert(out.end(), pixels.begin()+y*stride, pixels.begin()+y*stride+780);
+        return out;
+    };
+    std::array<std::vector<uint32_t>,6> full;
+    for (int page=0; page<6; ++page)
+    {
+        open(page);
+        CHECK(ui->render(a.plugin, &surface, true));
+        full[page] = rows(0, h);
+    }
+    open(0);
+    CHECK(!smiley(745, 54));  // the gap above Regen stays dead
+    CHECK(smiley(746, 20));
+    CHECK(ui->render(a.plugin, &surface, false));
+    // The crown moved into the strip: a third of its size (110x30 at 202,2) between the seed and the step
+    // plates, with the page background on either side of it. The lightning stays in the footer.
+    const auto plainArea = [&](int left, int top, int right, int bottom) {
+        bool plain = true;
+        for (int y=top; y<bottom; ++y)
+            for (int x=left; x<right; ++x)
+                plain &= pixels[y*stride+x] == 0xff080812u;
+        return plain;
+    };
+    CHECK(plainArea(181, 0, 202, 34) && plainArea(312, 0, 334, 34));
+    CHECK(plainArea(202, 0, 312, 2) && plainArea(202, 32, 312, 34));
+    CHECK(!plainArea(202, 2, 212, 32) && !plainArea(302, 2, 312, 32) && !plainArea(202, 2, 312, 4) && !plainArea(202, 30, 312, 32));
+    // The storm's footer aperture (168x33 at 127,249) as on the full-art Perform page.
+    bool sameStorm = true;
+    for (int y=249; y<282; ++y)
+        for (int x=127; x<295; ++x)
+            sameStorm &= pixels[y*stride+x] == full[0][y*780+x];
+    CHECK(sameStorm && !plainArea(127, 250, 295, 281));
+    // A tap on the small crown holds the camera, as on the full one; the gap beside it stays dead.
+    CHECK(smiley(257, 17));
+    CHECK(smiley(257, 17));
+    CHECK(!smiley(190, 17));
+    for (int page=0; page<6; ++page)
+    {
+        open(page);
+        const auto partial = rows(0, h);
+        CHECK(ui->render(a.plugin, &surface, true));
+        CHECK(rows(0, h) == partial);
+        CHECK(writePng((folder+"/compact-"+names[page]+".png").c_str(), pixels.data(), 780, h, stride, 1));
+    }
+    // Closing and reopening the page keeps the compact layout: its first full frame is the one shown before.
+    const auto beforeClose = rows(0, h);
+    ui->on_close(a.plugin);
+    ui->on_open(a.plugin);
+    std::fill(pixels.begin(), pixels.end(), 0x12345678u);
+    CHECK(ui->render(a.plugin, &surface, true));
+    CHECK(rows(0, h) == beforeClose);
+    // Back to the artwork: every page as before, then without it again.
+    CHECK(smiley(760, 16));
+    for (int page=0; page<6; ++page)
+    {
+        open(page);
+        CHECK(ui->render(a.plugin, &surface, true));
+        CHECK(rows(0, h) == full[page]);
+    }
+    CHECK(smiley(746, 20));
+    // The pads reach the strip: the top-left corner of each is now 66 rows higher.
+    open(0);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 10, 51));
+    CHECK(a.value("Cutoff")==0 && a.value("Resonance")==1);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_MOVE, 10, 203));
+    CHECK(a.value("Cutoff")==0 && a.value("Resonance")==0);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 10, 203));
+    CHECK(!ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 10, 49));
+    open(1);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 40, 69));
+    CHECK(a.value("Cutoff")==0 && a.value("Resonance")==1);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 40, 69));
+    open(3);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 100, 68));
+    CHECK(a.value("Pitch LFO Amount")==1);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_MOVE, 100, 216));
+    CHECK(a.value("Pitch LFO Amount")==0);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 100, 216));
+    // The strip's keys: Edit on Pattern, the step counter's bank, Regen and Seed back.
+    open(4);
+    uint32_t ids[SIXTEEN_SCREEN_V1_KNOB_COUNT];
+    char label[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE];
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 715, 16));
+    CHECK(ui->knobs(a.plugin, ids, label) && std::string(label) == "Pattern Generation");
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 715, 16));
+    CHECK(ui->knobs(a.plugin, ids, label) && std::string(label) == "Pattern");
+    CHECK(ui->knobs(a.plugin, ids, label));
+    const uint32_t firstBank = ids[0];
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 360, 16));
+    CHECK(ui->knobs(a.plugin, ids, label) && ids[0] != firstBank);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 360, 16));
+    CHECK(ui->knobs(a.plugin, ids, label) && ids[0] == firstBank);
+    std::vector<float> left, right;
+    auto stopped = [] (uint64_t) { return Transport { false, 120.0, 0.0 }; };
+    a.setup({{"Seed Mode", 0}});
+    a.render(8000, 64, left, right, [](uint64_t at) { return playingFrom(0,120,44100,at); });
+    const int original = int(a.value("Seed"));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 660, 16));
+    a.render(8000, 64, left, right, [](uint64_t at) { return playingFrom(0,120,44100,8000+at); });
+    CHECK(int(a.value("Seed")) != original);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 30, 16));
+    a.render(8000, 64, left, right, [](uint64_t at) { return playingFrom(0,120,44100,16000+at); });
+    CHECK(int(a.value("Seed")) == original);
+    a.render(256, 64, left, right, stopped);
+    // On Pattern the numbered caps moved up with the score; the pitch rail fills the rows between.
+    ui->render(a.plugin, &surface, false);
+    CHECK(ui->knobs(a.plugin, ids, label));
+    const uint32_t stepOne = ids[0];
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 300, 45));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 300, 45));
+    CHECK(ui->knobs(a.plugin, ids, label) && ids[0] != stepOne);
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 300, 100));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 300, 100));
+    CHECK(ui->render(a.plugin, &surface, false));
+    CHECK(smiley(760, 16));
+    CHECK(ui->render(a.plugin, &surface, false));
+    ui->on_close(a.plugin);
+}
+
 // freesp16 and hdslaveOS-SP16 save a plug-in's own state only once it is marked dirty. A page edit marks it
-// once, when the finger lets go; a page switch and playback without edits do not.
+// once, when the finger lets go; a page switch, the smiley and playback without edits do not.
 void testSp16PageEditsMarkDirty()
 {
     Instance a(44100);
@@ -4771,6 +4918,8 @@ void testSp16PageEditsMarkDirty()
     a.render(256, 64, left, right, stopped);
     before = dirtyMarks;
     tap(339+79, 264); // Voice
+    tap(746, 20);     // the smiley, without the artwork
+    tap(760, 16);     // and back
     a.render(48000, 128, left, right, [](uint64_t at) { return playingFrom(0, 120, 44100, at); });
     CHECK(dirtyMarks == before);
     ui->on_close(a.plugin);
@@ -5632,6 +5781,7 @@ int main (int argc, char** argv)
         testNullFlushNoLoop();
         testInactiveButtonRelease();
         testSp16Panel(argv[2]);
+        testSp16CompactArt(argv[2]);
         testSp16PageEditsMarkDirty();
         testSp16V2AndRemoteControls();
         testSp16DeferredGestures();

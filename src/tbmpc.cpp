@@ -1972,12 +1972,13 @@ bool dragControl(Plugin& p,int x,int y)
     if (panel.gesture==Panel::Gesture::filterXY)
     {
         edits.set(cutoff,float(std::clamp(x,Panel::plotLeft,Panel::plotRight)-Panel::plotLeft)/(Panel::plotRight-Panel::plotLeft));
-        edits.set(resonance,float(Panel::plotBottom-std::clamp(y,Panel::plotTop,Panel::plotBottom))/(Panel::plotBottom-Panel::plotTop));
+        const int top=panel.plotTop();
+        edits.set(resonance,float(Panel::plotBottom-std::clamp(y,top,Panel::plotBottom))/(Panel::plotBottom-top));
     }
     else if (panel.gesture==Panel::Gesture::performXY)
     {
         const int pad = panel.performLane;
-        const auto bounds = Panel::performPad(pad);
+        const auto bounds = panel.performPad(pad);
         const int horizontal = std::clamp(x,bounds.x,bounds.x+bounds.w-1)-bounds.x;
         const int vertical = bounds.y+bounds.h-1-std::clamp(y,bounds.y,bounds.y+bounds.h-1);
         edits.set(Panel::performAxes[pad][0],float(horizontal)/(bounds.w-1));
@@ -1987,7 +1988,7 @@ bool dragControl(Plugin& p,int x,int y)
     {
         const int lane=panel.lfoLane, left=Panel::padLeft(lane), right=Panel::padLeft(lane+1)-1;
         constexpr float rateRange = lfoMaxRate / lfoMinRate;
-        constexpr int height = Panel::lfoBottom - Panel::lfoTop;
+        const int top = panel.lfoTop(), height = Panel::lfoBottom - top;
         constexpr float fine = .25f;
         const auto& locks = panel.lfoLocks[lane];
         if (!locks.rate)
@@ -1999,8 +2000,8 @@ bool dragControl(Plugin& p,int x,int y)
         }
         if (!locks.depth)
         {
-            const float depth = locks.rate ? panel.lfoStartDepth + fine * (panel.startY-std::clamp(y,Panel::lfoTop,Panel::lfoBottom)) / height
-                : float(Panel::lfoBottom-std::clamp(y,Panel::lfoTop,Panel::lfoBottom)) / height;
+            const float depth = locks.rate ? panel.lfoStartDepth + fine * (panel.startY-std::clamp(y,top,Panel::lfoBottom)) / height
+                : float(Panel::lfoBottom-std::clamp(y,top,Panel::lfoBottom)) / height;
             edits.set(Panel::lfoDepthParam(lane),depth);
         }
     }
@@ -2062,25 +2063,33 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         panel.select(tab);
         return finalize(true);
     }
-    if (x>=186 && x<518 && y>=6 && y<96)
+    using Header = Panel::Header;
+    const auto header = panel.headerAt(x,y);
+    if (header == Header::face)
+    {
+        // The smiley folds the artwork away, or brings it back.
+        panel.setCompact(!panel.compact);
+        return finalize(true);
+    }
+    if (header == Header::crest)
     {
         panel.thorn.heldCamera=!panel.thorn.heldCamera;
         return finalize(true);
     }
-    if (sp16::patternSetupButton.contains(x,y))
+    if (header == Header::edit)
     {
         panel.patternSetup = !panel.patternSetup;
         panel.dirty = true;
         notifyStepBank(p);
         return finalize(true);
     }
-    if (panel.bank==sp16::patternPage && x>=528 && x<620 && y>=6 && y<96 && panel.shown.steps>16)
+    if (panel.bank==sp16::patternPage && header == Header::counter && panel.shown.steps>16)
     {
         panel.thorn.selected=panel.thorn.selected>=16?0:16;
         if (suggest && !panel.patternSetup) notifyStepBank(p);
         return finalize(true);
     }
-    if (sp16::transportButton.contains(x,y))
+    if (header == Header::transport)
     {
         const bool preview=p.previewRequested.load(std::memory_order_acquire);
         if ((panel.shown.running && !preview) || valueOf(p,ParamId::mode)>=.5f) return finalize(false);
@@ -2088,8 +2097,8 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         wakePanel(p);
         return finalize(true);
     }
-    const bool regen = sp16::regenButton.contains(x,y);
-    const bool back = x>=7 && x<72 && y>=50 && y<96;
+    const bool regen = header == Header::regen;
+    const bool back = header == Header::seedBack;
     if (regen || back)
     {
         hdui::Edits edits;
@@ -2106,11 +2115,11 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         panel.startValue=valueOf(p,id);
         return finalize(true);
     };
-    if (x>=72 && x<179 && y>=50 && y<96) return captureParam(ParamId::seed);
+    if (header == Header::seed) return captureParam(ParamId::seed);
     if (x>=sp16::gridLeft && x<sp16::gridLeft+sp16::controls::scaleKey.w && y>=252 && y<279) return captureParam(x<37 ? ParamId::root : ParamId::scale);
     if (panel.bank==sp16::performPage)
     {
-        const int pad = Panel::performPadAt(x,y);
+        const int pad = panel.performPadAt(x,y);
         if (pad>=0)
         {
             panel.gesture = Panel::Gesture::performXY;
@@ -2123,7 +2132,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     {
         const int card = panel.ribbonColumnAt(x,y);
         if (card>=0) return captureParam(sp16::voiceControls[card]);
-        if (x<Panel::plotLeft || x>Panel::plotRight || y<Panel::plotTop || y>Panel::plotBottom) return finalize(false);
+        if (x<Panel::plotLeft || x>Panel::plotRight || y<panel.plotTop() || y>Panel::plotBottom) return finalize(false);
         panel.gesture=Panel::Gesture::filterXY;
         const bool used = dragControl(p,x,y);
         if (used && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
@@ -2133,7 +2142,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     {
         const int lane=x>=Panel::padLeft(1);
         const int left=Panel::padLeft(lane);
-        if (x<left || x>=Panel::padLeft(lane+1) || y<103 || y>=244) return finalize(false);
+        if (x<left || x>=Panel::padLeft(lane+1) || y<panel.top()+3 || y>=244) return finalize(false);
         auto& locks = panel.lfoLocks[lane];
         if (Panel::lfoLockCell(lane,0).contains(x,y) || Panel::lfoLockCell(lane,1).contains(x,y))
         {
@@ -2151,7 +2160,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
                 syncPanelGestures(p, ids, 0, edits);
                 return finalize(true);
             }
-        if (y<Panel::lfoTop)
+        if (y<panel.lfoTop())
             return captureParam(x<left+242 ? Panel::lfoRateParam(lane) : Panel::lfoDepthParam(lane));
         if (y>Panel::lfoBottom)
             return finalize(false);
@@ -2183,7 +2192,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     const int step=panel.stepAt(x,y);
     if (step<0) return finalize(false);
     if (panel.bank==sp16::performPage) panel.setPerformPitchEdit(true);
-    panel.lane=panel.bank==sp16::patternPage ? Panel::patternLane(y)
+    panel.lane=panel.bank==sp16::patternPage ? panel.patternLane(y)
         : panel.stepHeaderContains(step,y) ? sp16::StepLane::number : sp16::StepLane::pitch;
     if (panel.lane==sp16::StepLane::number && valueOf(p,ParamId::mode)>=.5f
         && panel.bank!=sp16::patternPage && panel.bank!=sp16::performPage)

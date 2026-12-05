@@ -58,6 +58,30 @@ struct ActionButton
 constexpr ActionButton transportButton{624,60,81,29}, regenButton{gridLeft+gridWidth-controls::regen.w,55,controls::regen.w,controls::regen.h},
                        patternSetupButton{regenButton.x,82,regenButton.w,17};
 
+// Tapping the smiley folds the artwork away. The header becomes one strip with the crown playing small in it,
+// every page moves up by compactLift rows, and the XY pads, plots and pitch rail take the extra height. The
+// lightning stays in the footer.
+constexpr int compactLift = 66, compactTop = bodyTop - compactLift;
+// The header's keys and their hit areas, with and without the artwork.
+struct HeaderLayout
+{
+    ActionButton transport, regen, edit, faceHit;
+};
+inline constexpr HeaderLayout fullHeader{transportButton, regenButton, patternSetupButton, {720,0,55,51}};
+inline constexpr HeaderLayout compactHeader{{546,3,81,29}, {632,4,controls::regen.w,controls::regen.h},
+                                            {689,4,controls::regen.w,controls::regen.h}, {743,0,37,compactTop}};
+namespace compactStrip
+{
+inline constexpr ActionButton seedPlate{6,2,174,30}, stepPlate{334,2,206,30}, face{745,2,30,29};
+// The crown at a third of its size, centred in the gap between the seed and step plates.
+inline constexpr int crestReduction = 3;
+inline constexpr ActionButton crest{seedPlate.x+seedPlate.w+(stepPlate.x-seedPlate.x-seedPlate.w-thorn::crest.w/crestReduction)/2,
+                                    seedPlate.y, thorn::crest.w/crestReduction, thorn::crest.h/crestReduction};
+static_assert(crest.h == seedPlate.h && crest.x+crest.w <= stepPlate.x);
+inline constexpr int seedDigitsX = 52, seedBarsX = 104, stepTitleX = 342, stepNumberX = 378, lengthX = 422,
+                     traceX = 452, traceY = 6, traceW = 77, traceH = 23;
+}
+
 struct Raster : hdui::Raster
 {
     Raster(uint32_t* pixels, int stride, int height) : hdui::Raster{pixels,stride,height} {}
@@ -202,7 +226,8 @@ namespace tbmpc::sp16
 {
 class Panel
 {
-    static constexpr int ribbonY = 103, ribbonHeight = 25;
+    static constexpr int ribbonHeight = 25;
+    int ribbonY() const { return 103-lift(); }
     struct Card { int x, w; };
 
     int ribbonControls() const
@@ -227,7 +252,46 @@ public:
     int bank = patternPage;
     bool patternSetup = false, performPitchEdit = false;
     ThornPage thorn;
-    static constexpr int plotLeft=40, plotRight=732, plotTop=135, plotBottom=225;
+    // The smiley's switch: the artwork folded away and the pages grown into the header's rows.
+    bool compact = false;
+    int lift() const { return compact ? compactLift : 0; }
+    int top() const { return bodyTop-lift(); }
+    void setCompact(bool on)
+    {
+        if (compact == on) return;
+        release();
+        compact = thorn.compact = on;
+        voiceGridKind = -1;
+        pendingFull = dirty = true;
+    }
+    enum class Header { none, face, crest, edit, counter, transport, regen, seedBack, seed };
+    Header headerAt(int x, int y) const
+    {
+        const auto& h = thorn.header();
+        if (h.faceHit.contains(x,y)) return Header::face;
+        if (compact)
+        {
+            if (y < 0 || y >= compactTop) return Header::none;
+            if (compactStrip::crest.contains(x,y)) return Header::crest;
+            if (h.edit.contains(x,y)) return Header::edit;
+            if (x >= compactStrip::stepPlate.x && x < compactStrip::traceX) return Header::counter;
+            if (h.transport.contains(x,y)) return Header::transport;
+            if (h.regen.contains(x,y)) return Header::regen;
+            if (x >= 7 && x < compactStrip::seedBarsX-4) return Header::seedBack;
+            if (x >= compactStrip::seedBarsX-4 && x < compactStrip::seedPlate.x+compactStrip::seedPlate.w) return Header::seed;
+            return Header::none;
+        }
+        if (x>=186 && x<518 && y>=6 && y<96) return Header::crest;
+        if (h.edit.contains(x,y)) return Header::edit;
+        if (x>=528 && x<620 && y>=6 && y<96) return Header::counter;
+        if (h.transport.contains(x,y)) return Header::transport;
+        if (h.regen.contains(x,y)) return Header::regen;
+        if (x>=7 && x<72 && y>=50 && y<96) return Header::seedBack;
+        if (x>=72 && x<179 && y>=50 && y<96) return Header::seed;
+        return Header::none;
+    }
+    static constexpr int plotLeft=40, plotRight=732, plotBottom=225;
+    int plotTop() const { return 135-lift(); }
     static constexpr int performScoreTop = 207;
     int performScoreBottom() const { return shown.steps > 16 ? tabTop : tabTop-2; }
     static constexpr unsigned envelopeResolution = 4; // display steps per input step
@@ -236,20 +300,21 @@ public:
     static constexpr int padWidth(int index) { return padLeft(index+1)-padLeft(index); }
     static constexpr int plotStartX(int pad,int outerInset=1) { return padLeft(pad)+(pad ? 1 : outerInset); }
     static constexpr int plotEndX(int pad,int outerInset=1) { return padLeft(pad+1)-1-(pad ? outerInset : 0); }
-    static constexpr ActionButton performPad(int index)
+    ActionButton performPad(int index) const
     {
-        constexpr int top = 117;
+        const int top = 117-lift();
         const int left = plotStartX(index,4);
         return {left,top,plotEndX(index,4)-left+1,performScoreTop-top-3};
     }
-    static int performPadAt(int x, int y)
+    int performPadAt(int x, int y) const
     {
         if (x<gridLeft || x>=gridLeft+gridWidth) return -1;
         const int pad = x>=padLeft(1);
         const auto bounds = performPad(pad);
         return y>=bounds.y && y<bounds.y+bounds.h ? pad : -1;
     }
-    static constexpr int lfoTop=134, lfoBottom=216;
+    static constexpr int lfoBottom=216;
+    int lfoTop() const { return 134-lift(); }
     static constexpr uint32_t lfoRateParam(int lane) { return lane ? cutoffLfoSpeed : pitchLfoSpeed; }
     static constexpr uint32_t lfoDepthParam(int lane) { return lane ? cutoffLfoAmount : pitchLfoAmount; }
     static constexpr uint32_t lfoShapeParam(int lane) { return lane ? cutoffLfoShape : pitchLfoShape; }
@@ -283,7 +348,7 @@ public:
     }
     int ribbonColumnAt(int x, int y) const
     {
-        if (y < ribbonY || y >= ribbonY+ribbonHeight) return -1;
+        if (y < ribbonY() || y >= ribbonY()+ribbonHeight) return -1;
         for (int i=0; i<ribbonControls(); ++i)
         {
             const auto card = ribbonCard(i);
@@ -299,9 +364,9 @@ public:
         const int index = offset/(slideChoiceWidth+slideChoiceGap);
         return index < 2 && offset%(slideChoiceWidth+slideChoiceGap) < slideChoiceWidth ? index : -1;
     }
-    static StepLane patternLane(int y)
+    StepLane patternLane(int y) const
     {
-        if (y<thorn::scoreRow::pitch) return StepLane::number;
+        if (y<thorn.pitchTop()) return StepLane::number;
         if (y<thorn::scoreRow::gate) return StepLane::pitch;
         if (y<thorn::scoreRow::accent) return StepLane::gate;
         return y<thorn::scoreRow::slide ? StepLane::accent : StepLane::slide;
@@ -313,13 +378,15 @@ public:
     bool stepHeaderContains(int step, int y) const
     {
         if (bank == patternPage)
-            return y >= thorn::scoreRow::step && y < thorn::scoreRow::pitch;
+            return y >= thorn.stepTop() && y < thorn.pitchTop();
         if (bank == performPage)
             return y >= performRowBoundary(step/16) && y < performRowBoundary(step/16+1);
         return y >= ribbonTop(step) && y < ribbonTop(step)+14;
     }
-    int ribbonTop(int step) const { return gridTop + (step/16)*gridHeight/(shown.steps>16 ? 2 : 1); }
-    int ribbonBottom(int row) const { return gridTop + (row+1)*gridHeight/(shown.steps>16 ? 2 : 1) - 1; }
+    int gridTopY() const { return gridTop-lift(); }
+    int gridHeightY() const { return gridHeight+lift(); }
+    int ribbonTop(int step) const { return gridTopY() + (step/16)*gridHeightY()/(shown.steps>16 ? 2 : 1); }
+    int ribbonBottom(int row) const { return gridTopY() + (row+1)*gridHeightY()/(shown.steps>16 ? 2 : 1) - 1; }
     int ribbonPitchTop(int row) const
     {
         const int height = shown.steps<=16 ? 42 : bank==clockPage ? 32 : 29;
@@ -379,8 +446,8 @@ public:
     {
         if (bank == patternPage) return thorn.stepAt(shown,x,y);
         if (bank == voicePage || bank == lfoPage) return -1;
-        const int top = bank == performPage ? performScoreTop : gridTop;
-        const int height = bank == performPage ? performScoreBottom()-performScoreTop : gridHeight;
+        const int top = bank == performPage ? performScoreTop : gridTopY();
+        const int height = bank == performPage ? performScoreBottom()-performScoreTop : gridHeightY();
         if (x < gridLeft || x >= gridLeft + gridWidth || y < top || y >= top + height)
             return -1;
         const int rows = shown.steps > 16 ? 2 : 1;
@@ -471,7 +538,7 @@ public:
         ActionButton envelopeDamage{};
         uint32_t performCells = 0;
         std::array<bool,2> lfoChanged{};
-        if (layoutChanged && bank!=patternPage) r.box(0,bodyTop,780,tabTop-bodyTop,bg);
+        if (layoutChanged && bank!=patternPage) r.box(0,top(),780,tabTop-top(),bg);
         if (bank==voicePage)
         {
             const uint32_t dt=nowMs-voiceMs;
@@ -558,7 +625,16 @@ public:
         else
         {
             if (tf.header)
-                rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)bodyTop};
+                rects[count++] = {0, 0, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)top()};
+            else if (compact)
+            {
+                constexpr auto& plate = compactStrip::stepPlate;
+                constexpr auto& transport = compactHeader.transport;
+                if (tf.stepHeader)
+                    rects[count++] = {plate.x, plate.y, uint16_t(transport.x+transport.w-plate.x), uint16_t(plate.h+1)};
+                if (tf.crest) rects[count++] = screenRect(compactStrip::crest);
+                if (tf.face) rects[count++] = screenRect(compactStrip::face);
+            }
             else
             {
                 if (tf.stepHeader) rects[count++] = {528,10,177,81};
@@ -570,7 +646,7 @@ public:
                 for (int pad=0; pad<2; ++pad)
                     if (pad == 0 ? filterPadChanged : envelopePadChanged)
                     {
-                        rects[count++] = {int16_t(padLeft(pad)),103,uint16_t(padWidth(pad)),performScoreTop-104};
+                        rects[count++] = {int16_t(padLeft(pad)),int16_t(top()+3),uint16_t(padWidth(pad)),uint16_t(performScoreTop-top()-4)};
                     }
                 if (performScoreChanged)
                     rects[count++] = {gridLeft,performScoreTop,gridWidth,tabTop-performScoreTop};
@@ -583,18 +659,18 @@ public:
             {
                 for (int lane=0;lane<2;++lane)
                     if (lfoChanged[lane])
-                        rects[count++] = {int16_t(padLeft(lane)),103,uint16_t(padWidth(lane)),141};
+                        rects[count++] = {int16_t(padLeft(lane)),int16_t(top()+3),uint16_t(padWidth(lane)),uint16_t(141+lift())};
             }
             else if (bodyChanged || tf.score)
-                rects[count++] = {0, (int16_t)bodyTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(tabTop - bodyTop)};
+                rects[count++] = {0, (int16_t)top(), SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(tabTop - top())};
             else
                 for (uint32_t cells = tf.columns | tf.markers; cells; cells &= cells-1)
                 {
                     const int col = __builtin_ctz(cells);
                     if (tf.columns & (1u<<col))
-                        rects[count++] = {(int16_t)ThornPage::columnX(col), (int16_t)bodyTop, 42, (uint16_t)(tabTop-bodyTop)};
+                        rects[count++] = {(int16_t)ThornPage::columnX(col), (int16_t)top(), 42, (uint16_t)(tabTop-top())};
                     else
-                        rects[count++] = screenRect(ThornPage::markerRect(col));
+                        rects[count++] = screenRect(thorn.markerRect(col));
                 }
             if (footerChanged)
                 rects[count++] = {0, (int16_t)tabTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(SIXTEEN_SCREEN_DEFAULT_HEIGHT - tabTop)};
@@ -691,10 +767,10 @@ private:
 
     void drawPatternSetup(const Raster& r) const
     {
-        const auto& b = patternSetupButton;
+        const auto& b = thorn.header().edit;
         constexpr auto caption = "EDIT";
         r.key(b.x,b.y,b.w,b.h,patternSetup ? slink::keys::Face::lit : slink::keys::Face::control);
-        r.text(b.x+(b.w-Raster::measure(caption,rave::small))/2,b.y+2,caption,paper);
+        r.text(b.x+(b.w-Raster::measure(caption,rave::small))/2,b.y+(b.h-13)/2,caption,paper);
     }
 
     void drawFooter(const Raster& r) const
@@ -721,14 +797,14 @@ private:
     }
     void drawSlideSwitch(const Raster& r) const
     {
-        r.text(gridLeft+9,109,"Slide",muted);
+        r.text(gridLeft+9,ribbonY()+6,"Slide",muted);
         for (int i=0; i<2; ++i)
         {
             const int x = slideChoiceX+i*(slideChoiceWidth+slideChoiceGap);
             const bool active = i == int(value(glide));
-            r.key(x,ribbonY+2,slideChoiceWidth,ribbonHeight-4,active ? slink::keys::Face::lit : slink::keys::Face::control);
+            r.key(x,ribbonY()+2,slideChoiceWidth,ribbonHeight-4,active ? slink::keys::Face::lit : slink::keys::Face::control);
             const char* label = glideChoices[i];
-            r.text(x+(slideChoiceWidth-Raster::measure(label,rave::small))/2,109,label,active?paper:muted);
+            r.text(x+(slideChoiceWidth-Raster::measure(label,rave::small))/2,ribbonY()+6,label,active?paper:muted);
         }
     }
 
@@ -740,7 +816,7 @@ private:
             const auto [x,width] = ribbonCard(i);
             const uint32_t id = banks[bank].ids[i];
             const bool enabled = controlEnabled(id,int(value(filter)),int(value(glide)),int(value(mode)));
-            r.key(x,ribbonY,width,ribbonHeight,enabled ? slink::keys::Face::control : slink::keys::Face::dormant);
+            r.key(x,ribbonY(),width,ribbonHeight,enabled ? slink::keys::Face::control : slink::keys::Face::dormant);
             if (bank == slidePage && i == 0)
             {
                 drawSlideSwitch(r);
@@ -753,8 +829,8 @@ private:
             if (id == slideTime) label = "303 Time";
             if (id == gate) label = "Gate Length";
             if (id == clockDiv) label = "Division";
-            r.text(x+9,109,label,enabled ? muted : inactive);
-            r.right(x+width-10,109,text,enabled ? paper : inactive);
+            r.text(x+9,ribbonY()+6,label,enabled ? muted : inactive);
+            r.right(x+width-10,ribbonY()+6,text,enabled ? paper : inactive);
         }
 
     }
@@ -803,7 +879,7 @@ private:
 
     void drawPattern(const Raster& r) const
     {
-        r.box(0,bodyTop,780,tabTop-bodyTop,bg);
+        r.box(0,top(),780,tabTop-top(),bg);
         drawRibbonControls(r);
         if (shown.steps <= 0) return;
         const int rows = shown.steps > 16 ? 2 : 1;
@@ -1005,7 +1081,7 @@ private:
         const auto bounds = performPad(pad);
         const bool held = gesture == Gesture::performXY && performLane == pad;
         const Ink hue = pad ? 0xffcea6ef : ice;
-        r.plate(padLeft(pad),103,padWidth(pad),performScoreTop-104,0xff21192f,0xff100d1a,
+        r.plate(padLeft(pad),top()+3,padWidth(pad),performScoreTop-top()-4,0xff21192f,0xff100d1a,
                 held ? hue : 0xff706580,pad ? Raster::Join::left : Raster::Join::right);
         for (int axis=0; axis<2; ++axis)
         {
@@ -1014,8 +1090,8 @@ private:
             const int left = bounds.x + axis*bounds.w/2;
             char readout[32];
             formatParam(param,value(id),readout,sizeof(readout),context);
-            r.text(left+2,105,param.name,muted);
-            r.right(left+bounds.w/2-5,105,readout,paper);
+            r.text(left+2,top()+5,param.name,muted);
+            r.right(left+bounds.w/2-5,top()+5,readout,paper);
         }
         const int right = bounds.x+bounds.w-1, bottom = bounds.y+bounds.h-1;
         const auto [cx,cy] = padPosition(pad,bounds);
@@ -1125,20 +1201,20 @@ private:
         const auto* detent = lfoDetent(rate);
         const double cycles = detent ? detent->cyclesPerBeat : rate;
         const Ink color = lane ? 0xffd1afff : steel;
-        r.plate(x,103,padWidth(lane),141,0xff20192d,0xff0d0c15,0xff706580,
+        r.plate(x,top()+3,padWidth(lane),141+lift(),0xff20192d,0xff0d0c15,0xff706580,
                 lane ? Raster::Join::left : Raster::Join::right);
-        ThornPage::plotTitle(r,3+lane,x+12,107);
+        ThornPage::plotTitle(r,3+lane,x+12,top()+7);
         char depth[40];
         std::snprintf(depth, sizeof(depth), lane ? "%.2f oct" : "%.2f st",
                       amount * (lane ? cutoffLfoOctaves : 12 * pitchLfoOctaves));
         char speed[40];
         formatParam(paramTable[paramIndex(lfoRateParam(lane))],rate,speed,sizeof(speed),{});
-        r.text(x+154,114,speed,muted);
-        r.reading(x+275, 111, x+367, depth, paper);
+        r.text(x+154,top()+14,speed,muted);
+        r.reading(x+275, top()+11, x+367, depth, paper);
         const int left=plotStartX(lane), w=plotEndX(lane)-left;
-        constexpr int mid=(lfoTop+lfoBottom)/2, amplitude=(lfoBottom-lfoTop)/2-4;
-        r.box(left,lfoTop,w+1,lfoBottom-lfoTop+1,0xff110e1e);
-        for (int k=0; k<=4; ++k) r.box(left+k*w/4,lfoTop,1,lfoBottom-lfoTop+1,grid);
+        const int upper=lfoTop(), mid=(upper+lfoBottom)/2, amplitude=(lfoBottom-upper)/2-4;
+        r.box(left,upper,w+1,lfoBottom-upper+1,0xff110e1e);
+        for (int k=0; k<=4; ++k) r.box(left+k*w/4,upper,1,lfoBottom-upper+1,grid);
         r.box(left,mid,w,1,grid);
         double prev = mid - amplitude * amount * ToneLfo::waveValue(0.0, shape);
         for (int j=0; j<=w; ++j)
@@ -1148,7 +1224,7 @@ private:
             r.trace(left+j, prev, y, color);
             prev = y;
         }
-        r.right(left+w-3,lfoTop+1,"1 beat",muted);
+        r.right(left+w-3,upper+1,"1 beat",muted);
         for (int i=0; i<int(LfoShape::count); ++i)
         {
             const auto cell = lfoShapeCell(lane,i);
@@ -1193,14 +1269,16 @@ private:
             r.box(cell.x+(cell.w-19)/2,cell.y+19,19,1,ice);
     }
 
-    static constexpr int voiceGridTop=131, voiceGridHeight=113;
-    static constexpr int voiceGridWidth=SIXTEEN_SCREEN_DEFAULT_WIDTH;
+    // The cached grid holds the tallest layout; without the artwork it starts compactLift rows higher.
+    static constexpr int voiceGridWidth=SIXTEEN_SCREEN_DEFAULT_WIDTH, voiceGridCapacity=113+compactLift;
+    int voiceGridTop() const { return 131-lift(); }
+    int voiceGridHeight() const { return 113+lift(); }
     std::unique_ptr<Ink[]> voiceGrid;
     int voiceGridKind=-1;
 
-    static double voiceDbY(double db)
+    double voiceDbY(double db) const
     {
-        constexpr int traceTop=plotTop+4, traceBottom=plotBottom-4;
+        const int traceTop=plotTop()+4, traceBottom=plotBottom-4;
         return traceTop + (36-std::clamp(db,-36.,36.))*(traceBottom-traceTop)/72.;
     }
     static double voiceHzX(double hz, double minHz, double span)
@@ -1208,11 +1286,12 @@ private:
         return plotLeft+(plotRight-plotLeft)*std::log2(hz/minHz)/span;
     }
 
-    static void drawVoiceGrid(const Raster& r, double minHz, double span)
+    void drawVoiceGrid(const Raster& r, double minHz, double span) const
     {
-        constexpr int w=plotRight-plotLeft, h=plotBottom-plotTop;
+        const int plotTop=this->plotTop(), voiceGridTop=this->voiceGridTop();
+        const int w=plotRight-plotLeft, h=plotBottom-plotTop;
         char readout[48];
-        r.plate(gridLeft,0,gridWidth,voiceGridHeight,0xff241a32,0xff100c1a,0xff76678f);
+        r.plate(gridLeft,0,gridWidth,voiceGridHeight(),0xff241a32,0xff100c1a,0xff76678f);
         r.box(plotLeft-1,plotTop-1-voiceGridTop,w+3,h+3,0xff514461);
         for (int y=plotTop; y<=plotBottom; ++y)
             r.box(plotLeft,y-voiceGridTop,w+1,1,y%2 ? 0xff111020 : 0xff131123);
@@ -1243,22 +1322,23 @@ private:
 
     void paintVoiceGrid(const Raster& r, int kind, double minHz, double span)
     {
+        const int height=voiceGridHeight();
         if (!voiceGrid)
-            voiceGrid.reset(new (std::nothrow) Ink[voiceGridWidth*voiceGridHeight]);
-        auto* dest=r.px+voiceGridTop*r.w;
+            voiceGrid.reset(new (std::nothrow) Ink[voiceGridWidth*voiceGridCapacity]);
+        auto* dest=r.px+voiceGridTop()*r.w;
         if (!voiceGrid)
         {
-            drawVoiceGrid(Raster{dest,r.w,voiceGridHeight},minHz,span);
+            drawVoiceGrid(Raster{dest,r.w,height},minHz,span);
             return;
         }
         if (voiceGridKind!=kind)
         {
             // The plate corners are the same flat background as the rest of the Voice page.
-            std::fill_n(voiceGrid.get(),voiceGridWidth*voiceGridHeight,bg);
-            drawVoiceGrid(Raster{voiceGrid.get(),voiceGridWidth,voiceGridHeight},minHz,span);
+            std::fill_n(voiceGrid.get(),voiceGridWidth*height,bg);
+            drawVoiceGrid(Raster{voiceGrid.get(),voiceGridWidth,height},minHz,span);
             voiceGridKind=kind;
         }
-        for (int y=0; y<voiceGridHeight; ++y)
+        for (int y=0; y<height; ++y)
             std::copy_n(voiceGrid.get()+y*voiceGridWidth,voiceGridWidth,dest+y*r.w);
     }
 
@@ -1267,8 +1347,9 @@ private:
         const TextContext ctx {voiceRes, value(filter), value(peakSpread)};
         const FilterResponse response(voiceCutoff,ctx);
         const int kind = response.kind;
-        constexpr int w=plotRight-plotLeft, h=plotBottom-plotTop;
-        constexpr int traceTop=plotTop+4, traceBottom=plotBottom-4;
+        const int plotTop=this->plotTop();
+        const int w=plotRight-plotLeft, h=plotBottom-plotTop;
+        const int traceTop=plotTop+4, traceBottom=plotBottom-4;
         char readout[48];
         for (int i=0; i<int(std::size(voiceControls)); ++i)
         {
@@ -1278,12 +1359,12 @@ private:
             const auto& param = paramTable[paramIndex(id)];
             const float displayed = id==cutoff ? voiceCutoff : id==resonance ? voiceRes : value(id);
             formatParam(param,displayed,readout,sizeof(readout),ctx);
-            r.key(x,ribbonY,width,ribbonHeight,enabled ? slink::keys::Face::control : slink::keys::Face::dormant);
+            r.key(x,ribbonY(),width,ribbonHeight,enabled ? slink::keys::Face::control : slink::keys::Face::dormant);
             const char* label = id==cutoff ? "X  Cutoff" : id==resonance ? "Y  Resonance" : param.name;
             const Ink ink = id==cutoff ? ice : id==resonance ? 0xffcfa7ff : muted;
             const int end = x+width-10;
-            r.text(x+10,109,label,enabled ? ink : inactive);
-            r.reading(end-Raster::readingWidth(readout),106,end,readout,enabled ? paper : inactive);
+            r.text(x+10,ribbonY()+6,label,enabled ? ink : inactive);
+            r.reading(end-Raster::readingWidth(readout),ribbonY()+3,end,readout,enabled ? paper : inactive);
         }
 
         paintVoiceGrid(r,kind,response.minHz,response.span);

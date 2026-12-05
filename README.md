@@ -356,6 +356,8 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 **Pattern Generation** is available from every page. Tap **Edit** beneath **Regen** to put Seed Mode, Seed, Mutate, Density, Scale and Root on the bottom encoders. Edit starts off whenever the screen opens. Tap it again to return to the page’s encoders. **Play** starts a local preview at the host tempo. **Stop** ends it. Starting the host transport takes over and the button reads **Sync**. Tap the seed value to go back, drag its barcode to adjust it, or tap **Regen** for a fresh seed.
 
+**Compact view.** Tap the smiley at the top right to fold the artwork away. The header becomes one strip with the seed, a small playing crown, the step counter, **Play**, **Regen** and **Edit**, and every page gains 66 pixels of height: the Perform pads, the Voice and LFO graphs and the Pattern pitch rows grow into it. The lightning stays in the footer. Tap the smiley again to bring the artwork back. The view lasts while the plug-in stays loaded; projects do not store it.
+
 **LFO** has separate pitch and cutoff pads. Tap a single-cycle waveform to choose sine, triangle, square, rising ramp or falling ramp. Drag horizontally for rate or vertically for depth. Tap the X or Y lock to hold that axis. With one axis locked, the other moves at quarter sensitivity. The assigned encoders still cover the full range.
 
 **Voice** plots the filter response. Drag across the graph to change cutoff, and upward to increase resonance. Peak Spread is available with Twin Peak. Touch the tabs to change pages. Desktop preview hosts that support Slink’s pointer extension also let you right-click a step to press SELECT at that position and use the wheel for a detent.
