@@ -113,12 +113,50 @@ void textMoved (Plugin& p, uint32_t id)
         p.host->request_callback (p.host); // once until the main thread has read them again
 }
 
-// The values the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
-void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
+// A value the host sets in this block or flush is newer than one the page set before it, so the host's wins: the page's
+// report of that parameter is dropped. Told to the host first, the page's older value would leave the host's copy on it
+// while the engine plays the host's. These are the rows the host sets in `in`: tellHost leaves them out of a block's
+// reports, and a flush drops them at its start.
+__attribute__ ((noinline)) uint64_t hostRows (const clap_input_events* in)
 {
-    if (out == nullptr || p.outgoing.load (std::memory_order_relaxed) == 0)
+    uint64_t rows = 0;
+    const uint32_t count = in->size (in);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE)
+            continue;
+        const int row = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (row >= 0)
+            rows |= 1ull << row;
+    }
+    return rows;
+}
+
+// Only when a report waits (a flush, before it takes the host's values; a block yields in tellHost).
+inline void yieldToHost (Plugin& p, const clap_input_events* in)
+{
+    if (p.outgoing.load (std::memory_order_relaxed) != 0 && in != nullptr)
+        if (const uint64_t rows = hostRows (in); rows != 0)
+            p.outgoing.fetch_and (~rows, std::memory_order_relaxed);
+}
+
+// The values the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
+// `in`: the host's events still to come in this block, whose values win over the page's (see hostRows).
+void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
+{
+    if (p.outgoing.load (std::memory_order_relaxed) == 0)
         return;
+    if (out == nullptr)
+    {
+        yieldToHost (p, in);
+        return;
+    }
+    // Taken before the host's rows are read: a page edit made after this waits for the next call, which judges it by
+    // that call's values. (Taken after, it could be told here while the host's value later in this block wins.)
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
+    if (in != nullptr)
+        rows &= ~hostRows (in);
     for (uint32_t i = 0; rows != 0; ++i, rows >>= 1)
     {
         if ((rows & 1u) == 0)
@@ -396,6 +434,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 {
     auto& p = of (plugin);
     if (p.active) applyPendingValues(p);
+    yieldToHost (p, in);
     const uint32_t count = in ? in->size (in) : 0;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -423,7 +462,22 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
             const int index = paramIndex (v->param_id);
-            if (index >= 0 && paramTable[index].kind != Kind::button)
+            if (index >= 0 && paramTable[index].kind == Kind::button)
+            {
+                // A press does nothing here, but the button still reports itself released, as it does when active,
+                // so the host's copy does not stay pressed. (The desktop shell keeps the report if the host has no room.)
+                p.engineOutgoing &= ~(1ull << index);
+                if (out != nullptr && clampParam (paramTable[index], (float) v->value) >= 0.5f)
+                {
+                    clap_event_param_value back {};
+                    back.header = { sizeof (back), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+                    back.param_id = v->param_id;
+                    back.note_id = back.port_index = back.channel = back.key = -1;
+                    back.value = 0.0;
+                    out->try_push (out, &back.header);
+                }
+            }
+            else if (index >= 0)
             {
                 p.engineOutgoing &= ~(1ull << index);
                 p.values[index].exchange(clampParam(paramTable[index],(float)v->value),std::memory_order_relaxed);
@@ -435,7 +489,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
         }
     }
     if (p.active && count && p.hostScreen && publishPattern (p)) p.hostScreen->redraw (p.host, 0);
-    tellHost (p, out, 0);
+    tellHost (p, out, nullptr, 0); // this flush yielded to its own values at its start
     tellEngineChanges(p,out,0);
 }
 
@@ -742,7 +796,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     applyPendingValues(p);
     // The values the screen's page set are told to the host first, at the frame the engine takes them (and before any
     // event this block sends back, so they stay in time order).
-    tellHost (p, process->out_events, 0);
+    tellHost (p, process->out_events, process->in_events, 0);
 
     // Events at the block's first frame come first, the transport after them: a setting the host sends with Play is
     // in place for what Play does (the sequencer's reset at Play, its first step).

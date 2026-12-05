@@ -2000,6 +2000,137 @@ int main (int argc, char** argv)
         });
         std::puts ("ok  VST3 retains the final knob value and both gesture boundaries across a delayed controller tick");
     }
+    if (section ("8o"))
+    {
+        // o. A panel edit kept waiting behind a full controller queue, then a value of the host's: the host's wins, so
+        //    the waiting edit is not told late (the host's copy would end on it while the plug-in plays the host's).
+        VstSynth vst;
+        withPanel (vst, [&] {
+            pumpMainThread (0.1);
+            const auto resonance = tbmpc::ParamId::resonance;
+            const auto knob = layout().slots[size_t (cutoff)];
+            const float x = knob.x + knob.w / 2, y = knob.y + knob.h / 2;
+            vstMouse (0, x, y);
+            for (int batch = 0; batch < 65; ++batch)
+            {
+                for (int move = 0; move < 128; ++move)
+                    vstMouse (1, x, y - (move % 2 ? 8 : 12));
+                processVst (vst, 128, {}, {}, nullptr);
+            }
+            vstMouse (2, x, y - 12);
+            dragSlot (vstMouse, int (resonance), 30, 3); // waits behind Cutoff's edits
+            processVst (vst, 128, {}, {}, nullptr);
+            processVst (vst, 128, { { ParamID (resonance), 0, 0.125 } }, {}, nullptr);
+            for (int i = 0; i < 5; ++i)
+            {
+                processVst (vst, 128, {}, {}, nullptr);
+                pumpMainThread (0.05);
+            }
+            const double played = valueIn (saveVst (vst), resonance);
+            const auto last = std::find_if (vst.handler.edits.rbegin(), vst.handler.edits.rend(),
+                                            [&] (const auto& edit) { return edit.first == ParamID (resonance); });
+            if (std::abs (played - 0.125) >= 1e-6 || (last != vst.handler.edits.rend() && std::abs (last->second - played) >= 1e-6))
+                std::fprintf (stderr, "8o: the plug-in plays %.9g, the host was last told %.9g\n", played,
+                              last != vst.handler.edits.rend() ? last->second : -1.0);
+            CHECK (std::abs (played - 0.125) < 1e-6);
+            CHECK (last == vst.handler.edits.rend() || std::abs (last->second - played) < 1e-6);
+            CHECK (vst.handler.begins == vst.handler.ends);
+        });
+        std::puts ("ok  VST3: the host's own value wins over a panel edit still waiting behind a full controller queue");
+    }
+    if (section ("8p"))
+    {
+        // p. A host that hands back one tick's edits of a drag in one block, one of them a value the drag came back to,
+        //    while a new drag's first value waits: those are echoes, not the host's own values, so the new value wins.
+        //    (The adapter drops the host's values while an edit is open, so the echoes come once the drag has ended.)
+        VstSynth vst;
+        withPanel (vst, [&] {
+            pumpMainThread (0.1);
+            const auto knob = layout().slots[size_t (cutoff)];
+            const float x = knob.x + knob.w / 2, y = knob.y + knob.h / 2;
+            vst.handler.edits.clear();
+            vstMouse (0, x, y);
+            vstMouse (1, x, y - 8);
+            vstMouse (1, x, y - 12);
+            vstMouse (1, x, y - 8); // back to the first value
+            vstMouse (2, x, y - 8);
+            processVst (vst, 128, {}, {}, nullptr);
+            pumpMainThread (0.05);
+            std::vector<VstPoint> echoes;
+            for (const auto& [id, value] : vst.handler.edits)
+                if (id == ParamID (cutoff)) echoes.push_back ({ id, int32 (echoes.size()), value });
+            CHECK (echoes.size() == 3 && echoes[0].value == echoes[2].value && echoes[0].value != echoes[1].value);
+            vstMouse (0, x, y);
+            vstMouse (1, x, y - 20);
+            vstMouse (2, x, y - 20);
+            processVst (vst, 128, echoes, {}, nullptr);
+            for (int i = 0; i < 3; ++i)
+            {
+                processVst (vst, 128, {}, {}, nullptr);
+                pumpMainThread (0.05);
+            }
+            const double played = valueIn (saveVst (vst), cutoff);
+            const auto last = std::find_if (vst.handler.edits.rbegin(), vst.handler.edits.rend(),
+                                            [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
+            if (last == vst.handler.edits.rend() || std::abs (last->second - played) >= 1e-6 || std::abs (played - echoes[1].value) < 1e-6
+                || std::abs (played - echoes[0].value) < 1e-6)
+                std::fprintf (stderr, "8p: the plug-in plays %.9g, the host was last told %.9g; the echoes were %.9g, %.9g\n", played,
+                              last != vst.handler.edits.rend() ? last->second : -1.0, echoes[0].value, echoes[1].value);
+            CHECK (last != vst.handler.edits.rend() && std::abs (last->second - played) < 1e-6);
+            CHECK (std::abs (played - echoes[0].value) >= 1e-6 && std::abs (played - echoes[1].value) >= 1e-6);
+            CHECK (vst.handler.begins == vst.handler.ends);
+        });
+        std::puts ("ok  VST3: a drag's echoes handed back together, one a value it came back to, do not cancel its next value");
+    }
+    if (section ("8q"))
+    {
+        // q. A parameter still waiting for its echoes, whose next panel edit waits behind a full controller queue: the
+        //    host hands back the echo, then sends a value of its own in the same block. The host's value reaches the
+        //    plug-in, so the waiting edit is not told late. (Resonance's drag fills all but three of the queue's 8191
+        //    places, so that Cutoff's edit, its begin, value and end, goes out just before the queue is full and its
+        //    echo wait is still open: filling the queue takes longer than the wait.)
+        VstSynth vst;
+        withPanel (vst, [&] {
+            pumpMainThread (0.1);
+            const auto resonance = tbmpc::ParamId::resonance;
+            const auto c = layout().slots[size_t (cutoff)], r = layout().slots[size_t (resonance)];
+            const float cx = c.x + c.w / 2, cy = c.y + c.h / 2, rx = r.x + r.w / 2, ry = r.y + r.h / 2;
+            const int moves = 8191 - 3 - 2;
+            vstMouse (0, rx, ry);
+            for (int move = 0; move < moves; ++move)
+            {
+                vstMouse (1, rx, ry - (move % 2 ? 8 : 12));
+                if (move % 128 == 127) processVst (vst, 128, {}, {}, nullptr);
+            }
+            vstMouse (2, rx, ry - ((moves - 1) % 2 ? 8 : 12));
+            processVst (vst, 128, {}, {}, nullptr);
+            vstMouse (0, cx, cy);
+            vstMouse (1, cx, cy - 10);
+            vstMouse (2, cx, cy - 10);
+            processVst (vst, 128, {}, {}, nullptr); // Cutoff's edit fills the queue: its echo wait opens
+            const double echo = valueIn (saveVst (vst), cutoff);
+            vstMouse (0, cx, cy);
+            vstMouse (1, cx, cy - 30);
+            vstMouse (2, cx, cy - 30);
+            processVst (vst, 128, {}, {}, nullptr); // Cutoff's next edit waits
+            processVst (vst, 128, { { ParamID (cutoff), 0, echo }, { ParamID (cutoff), 1, 0.0625 } }, {}, nullptr);
+            for (int i = 0; i < 5; ++i)
+            {
+                processVst (vst, 128, {}, {}, nullptr);
+                pumpMainThread (0.05);
+            }
+            const double played = valueIn (saveVst (vst), cutoff);
+            const auto last = std::find_if (vst.handler.edits.rbegin(), vst.handler.edits.rend(),
+                                            [&] (const auto& edit) { return edit.first == ParamID (cutoff); });
+            const bool agree = last != vst.handler.edits.rend() && std::abs (last->second - echo) < 1e-6;
+            if (std::abs (played - 0.0625) >= 1e-6 || !agree)
+                std::fprintf (stderr, "8q: the plug-in plays %.9g, the host was last told %.9g (the echo %.9g)\n", played,
+                              last != vst.handler.edits.rend() ? last->second : -1.0, echo);
+            CHECK (std::abs (played - 0.0625) < 1e-6 && agree);
+            CHECK (vst.handler.begins == vst.handler.ends);
+        });
+        std::puts ("ok  VST3: a value of the host's after an echo wins over a panel edit waiting behind a full queue");
+    }
     if (section ("8h"))
     {
         // h. A value the plug-in reports while a panel drag is held on another control reaches the host.
@@ -2500,6 +2631,199 @@ int main (int argc, char** argv)
             ui->ui_close (clap.plugin);
         }
         std::puts ("ok  desktop knob and pad automation survive zero or one free output slot, recall and later automation");
+    }
+
+    // 9e. A value the host sets wins over one the plug-in has not told it yet: a panel edit (in the same block, or kept
+    //     from a block whose output the host refused), a learned CC before it in the block (or kept the same way), or
+    //     a seed the panel's Regen set. Told after the host's own value, the older one would leave the host's copy on
+    //     it while the plug-in plays the host's.
+    if (section ("9e"))
+    {
+        ClapSynth clap;
+        auto mapped = initState;
+        setCc (mapped, 74, tbmpc::ParamId::resonance);
+        loadClap (clap, mapped);
+        const auto* debug = static_cast<const hdslave_desktop_debug_api_t*> (clap.plugin->get_extension (clap.plugin, "com.hdslave.desktop.debug/1"));
+        CHECK (debug && debug->ui_open (clap.plugin));
+        int w = 0, h = 0;
+        CHECK (debug->ui_render (clap.plugin, panelW, panelH, 1, &w, &h));
+        const Mouse mouse = [&] (int kind, float x, float y) { debug->ui_mouse (clap.plugin, kind, x, y, 0, 0, 0.0f, 1); };
+        const auto resonance = tbmpc::ParamId::resonance, seed = tbmpc::ParamId::seed;
+        std::map<clap_id, double> copy; // the host's copy: the values it sends, then the ones the plug-in reports
+        ClapOut sink;
+        std::vector<Reported> reported;
+        sink.reported = &reported;
+        auto block = [&] (const std::vector<Action>& list, int capacity) {
+            ClapEvents events;
+            for (const auto& a : list)
+            {
+                addClapAction (clap, events, a, 0);
+                if (a.kind == Action::param) copy[clap.named (a.name).id] = plainOf (clap.named (a.name), a.normalized);
+            }
+            reported.clear();
+            sink.capacity = capacity;
+            processClap (clap, events, 0, 256, nullptr, nullptr, nullptr, &sink);
+            for (const auto& r : reported) copy[r.id] = r.value;
+        };
+        auto set = [] (const char* name, double normalized) {
+            Action a { Action::param, 0 };
+            a.name = name;
+            a.normalized = normalized;
+            return a;
+        };
+        auto cc = [] (int value) {
+            Action a { Action::cc, 0 };
+            a.controller = 74;
+            a.value = value;
+            return a;
+        };
+        bool allAgree = true;
+        auto agrees = [&] (const char* what, clap_id id, double expected) {
+            double value = 0;
+            CHECK (clap.params->get_value (clap.plugin, id, &value));
+            const auto known = copy.find (id);
+            // The plug-in keeps its values as floats; a report carries the value it was given.
+            if (float (value) == float (expected) && known != copy.end() && float (known->second) == float (value)) return;
+            std::fprintf (stderr, "9e, %s: the plug-in has %.9g (expected %.9g), the host's copy %.9g\n", what, value, expected,
+                          known != copy.end() ? known->second : -1.0);
+            allAgree = false;
+        };
+        const auto& res = clap.named ("Resonance");
+        auto ccValue = [&] (int value) { return res.min + double (value) / 127.0 * (res.max - res.min); };
+        block ({}, -1);
+
+        dragSlot (mouse, int (resonance), 20, 2);
+        block ({ set ("Resonance", 0.25) }, -1);
+        agrees ("a drag, then the host's value in the same block", resonance, plainOf (res, 0.25));
+
+        dragSlot (mouse, int (resonance), -30, 3);
+        block ({}, 0);
+        block ({ set ("Resonance", 0.6) }, 0);
+        block ({}, -1);
+        block ({}, -1);
+        agrees ("a refused drag, then the host's value", resonance, plainOf (res, 0.6));
+
+        block ({ cc (100), set ("Resonance", 0.1) }, -1);
+        agrees ("a learned CC, then the host's value", resonance, plainOf (res, 0.1));
+        block ({ set ("Resonance", 0.3), cc (90) }, -1);
+        agrees ("the host's value, then a learned CC", resonance, ccValue (90));
+
+        block ({ cc (20) }, 0);
+        block ({ set ("Resonance", 0.9) }, 0);
+        block ({}, -1);
+        agrees ("a refused learned CC, then the host's value", resonance, plainOf (res, 0.9));
+
+        double before = 0;
+        CHECK (clap.params->get_value (clap.plugin, seed, &before));
+        const auto key = layout().regenKey;
+        mouse (0, key.x + key.w / 2, key.y + key.h / 2);
+        mouse (2, key.x + key.w / 2, key.y + key.h / 2);
+        double rolled = 0;
+        CHECK (clap.params->get_value (clap.plugin, seed, &rolled) && rolled != before
+               && rolled != plainOf (clap.named ("Seed"), 0.5));
+        block ({ set ("Seed", 0.5) }, -1);
+        agrees ("a seed the panel rolled, then the host's", seed, plainOf (clap.named ("Seed"), 0.5));
+
+        // A seed the panel rolled, then the host's in a flush: the plug-in yields at once and does not tell the host's
+        // own value back as an edit of its own (a host recording automation would take it for the user's).
+        mouse (0, key.x + key.w / 2, key.y + key.h / 2);
+        mouse (2, key.x + key.w / 2, key.y + key.h / 2);
+        {
+            ClapEvents events;
+            addClapAction (clap, events, set ("Seed", 0.75), 0);
+            copy[seed] = plainOf (clap.named ("Seed"), 0.75);
+            clap_input_events_t in { &events, ClapEvents::size, ClapEvents::get };
+            clap_output_events_t out { &sink, ClapOut::push };
+            reported.clear();
+            sink.capacity = -1;
+            clap.params->flush (clap.plugin, &in, &out);
+            for (const auto& r : reported) copy[r.id] = r.value;
+            const bool toldBack = std::any_of (reported.begin(), reported.end(), [&] (const Reported& r) { return r.id == seed; });
+            if (toldBack) std::fprintf (stderr, "9e: a flush told the host's own seed back\n");
+            allAgree = allAgree && !toldBack;
+        }
+        agrees ("a seed the panel rolled, then the host's in a flush", seed, plainOf (clap.named ("Seed"), 0.75));
+
+        // A burst of learned CCs past the block's room for mapped values, the host's value before its last message:
+        // that message's value goes to the place of the last one that fitted, before the host's, which wins.
+        {
+            std::vector<Action> burst;
+            for (int i = 0; i < int (4096 + 1); ++i) burst.push_back (cc (i % 128));
+            burst.insert (burst.end() - 1, set ("Resonance", 0.45));
+            burst.back() = cc (5);
+            block (burst, -1);
+        }
+        agrees ("a learned-CC burst past the block's room around the host's value", resonance, plainOf (res, 0.45));
+
+        // A panel edit after the host's value is told as before.
+        dragSlot (mouse, int (resonance), 40, 2);
+        block ({}, -1);
+        double dragged = 0;
+        CHECK (clap.params->get_value (clap.plugin, resonance, &dragged) && dragged != plainOf (res, 0.9));
+        agrees ("a later drag", resonance, dragged);
+        CHECK (allAgree && sink.begins == sink.ends);
+        debug->ui_close (clap.plugin);
+        std::puts ("ok  CLAP: the host's own value wins over a panel edit, learned CC or panel seed it has not been told");
+    }
+
+    // 9f. A Regen or Seed Back press that reaches an inactive plug-in does nothing, and the button reports itself
+    //     released, so the host's copy does not stay pressed: also when a release from an active block waits for room.
+    if (section ("9f"))
+    {
+        ClapSynth clap;
+        ClapOut sink;
+        std::vector<Reported> reported;
+        sink.reported = &reported;
+        std::map<clap_id, double> copy;
+        auto press = [&] (const char* name) {
+            Action a { Action::param, 0 };
+            a.name = name;
+            a.normalized = 1.0;
+            return a;
+        };
+        auto apply = [&] (const std::vector<Action>& list, ClapEvents& events) {
+            for (const auto& a : list)
+            {
+                addClapAction (clap, events, a, 0);
+                copy[clap.named (a.name).id] = plainOf (clap.named (a.name), a.normalized);
+            }
+        };
+        auto flush = [&] (const std::vector<Action>& list, int capacity) {
+            ClapEvents events;
+            apply (list, events);
+            clap_input_events_t in { &events, ClapEvents::size, ClapEvents::get };
+            clap_output_events_t out { &sink, ClapOut::push };
+            reported.clear();
+            sink.capacity = capacity;
+            clap.params->flush (clap.plugin, &in, &out);
+            for (const auto& r : reported) copy[r.id] = r.value;
+        };
+        bool released = true;
+        auto check = [&] (const char* what, clap_id id) {
+            double value = 1;
+            CHECK (clap.params->get_value (clap.plugin, id, &value));
+            if (value == 0 && copy.count (id) && copy[id] == 0) return;
+            std::fprintf (stderr, "9f, %s: the plug-in has %.9g, the host's copy %.9g\n", what, value, copy.count (id) ? copy[id] : -1.0);
+            released = false;
+        };
+        const auto regen = tbmpc::ParamId::regen, back = tbmpc::ParamId::seedBack;
+        // A release the host refused in an active block, then the same button pressed again while inactive.
+        {
+            ClapEvents events;
+            apply ({ press ("Regen") }, events);
+            reported.clear();
+            sink.capacity = 0;
+            processClap (clap, events, 0, 64, nullptr, nullptr, nullptr, &sink);
+        }
+        clap.plugin->stop_processing (clap.plugin);
+        clap.plugin->deactivate (clap.plugin);
+        flush ({ press ("Regen") }, -1);
+        check ("a refused release, then a press while inactive", regen);
+        flush ({ press ("Seed Back") }, -1);
+        check ("a press while inactive", back);
+        CHECK (clap.plugin->activate (clap.plugin, rate, 1, maxBlock) && clap.plugin->start_processing (clap.plugin));
+        CHECK (released && sink.begins == sink.ends);
+        std::puts ("ok  CLAP: a button pressed while inactive reports itself released");
     }
 
     // 10. MIDI, both formats.

@@ -86,13 +86,14 @@ struct MergedInputEvents
     }
 
     // No room left in this block: the parameter's last injected value becomes this one, so a burst ends where the
-    // controller did.
-    bool updateLatest (clap_id paramId, double value)
+    // controller did. `afterHost`: the host event that value follows.
+    bool updateLatest (clap_id paramId, double value, int32_t& afterHost)
     {
         for (uint32_t j = injectedCount; j-- > 0;)
             if (injected[j].param_id == paramId)
             {
                 injected[j].value = value;
+                afterHost = injectedAfter[j];
                 return true;
             }
         return false;
@@ -100,14 +101,13 @@ struct MergedInputEvents
 
     // The panel's edits first (they were made before this block), then the host's events, each mapped CC's value
     // right after its own MIDI message (before a note on the same sample). `echoes`, if given, drops the host's
-    // stale echoes of panel edits (VST3).
-    void finish (DesktopPlugin* echoes)
+    // stale echoes of panel edits (VST3), as at `now` (the time hostValues judged them by).
+    void finish (DesktopPlugin* echoes, uint64_t now)
     {
         orderCount = 0;
         passthrough = injectedCount == 0 && echoes == nullptr;
         if (passthrough) return;
         if (size_t (hostCount) + injectedCount > order.size()) { passthrough = true; return; } // nothing was injected
-        const uint64_t now = echoes ? nowMs() : 0;
         uint32_t j = 0;
         while (j < injectedCount && injectedAfter[j] < 0)
             order[orderCount++] = &injected[j++].header;
@@ -402,6 +402,7 @@ struct SafeOutputEvents
     uint32_t maxTime = 0;
     uint32_t lastTime = 0;
     uint64_t awaitingValue = 0; // brackets whose value the host refused in this callback
+    uint64_t panelValuesSent = 0; // VST3: parameters with a panel value told in this callback (each opens an echo wait)
 
     bool pushRaw (const clap_event_header_t* h)
     {
@@ -480,6 +481,7 @@ struct SafeOutputEvents
         const bool ok = pushRaw (&ev.header);
         if (ok && kVst3)
         {
+            panelValuesSent |= uint64_t (1) << idx;
             dp->echoValue[idx] = value;
             dp->echoUntilMs[idx] = dp->echoSweepMs = nowMs() + 1000;
             dp->echoPending |= uint64_t (1) << idx;
@@ -511,6 +513,30 @@ struct SafeOutputEvents
             }
         }
         pending[dp->pendingPanelCount++] = edit;
+    }
+
+    // The host set these parameters after the panel's waiting edits of them were made: their values are not told
+    // (the inner plug-in ends on the host's, and the host's copy would end on the panel's). A begin and end left
+    // with nothing between them go too; an end whose begin went out already stays.
+    void dropPanelValues (uint64_t bits)
+    {
+        auto& pending = dp->pendingPanel;
+        size_t kept = 0;
+        for (size_t i = 0; i < dp->pendingPanelCount; ++i)
+        {
+            const UiParamEvent edit = pending[i];
+            const int index = dp->findParamIndex (edit.paramId);
+            const bool dropped = index >= 0 && size_t (index) < kMaxTrackedParams && ((bits >> index) & 1u) != 0;
+            if (dropped && edit.kind == UiEventKind::Value) continue;
+            if (dropped && edit.kind == UiEventKind::GestureEnd && kept > 0
+                && pending[kept - 1].kind == UiEventKind::GestureBegin && pending[kept - 1].paramId == edit.paramId)
+            {
+                --kept;
+                continue;
+            }
+            pending[kept++] = edit;
+        }
+        dp->pendingPanelCount = kept;
     }
 
     void flushPanel()
@@ -625,8 +651,43 @@ bool channelModeCommand (uint8_t cc, uint8_t value)
     return cc >= 120 && (value == 0 || (cc == 122 && value == 127) || (cc == 126 && value <= 16));
 }
 
+// The parameters whose value from the host reaches the inner plug-in in this callback, and in `last` the place of
+// the last such value of each. The host's value is newer than any panel edit still to be told (made before this
+// callback) and than a learned CC before it, so the host's wins: those are not told, since the host's copy would end
+// on them while the inner plug-in plays the host's. On VST3 a value the echo filter drops (MergedInputEvents::finish)
+// does not count: the filter is walked as isStaleEcho will walk it at `now`, without changing it. `waiting`: the
+// parameters among them whose echo wait is open (drainUiAndMidiEvents says how those are judged).
+uint64_t hostValues (const DesktopPlugin& dp, const clap_input_events_t* in, uint32_t count, uint64_t now, int32_t* last,
+                     uint64_t& waiting)
+{
+    uint64_t set = 0;
+    uint64_t echoes = kVst3 ? dp.echoPending : 0;
+    for (uint64_t open = echoes; open != 0; open &= open - 1)
+        if (now > dp.echoUntilMs[size_t (__builtin_ctzll (open))]) echoes &= ~(open & (~open + 1));
+    waiting = echoes;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* h = in->get (in, i);
+        if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) continue;
+        const auto* pv = reinterpret_cast<const clap_event_param_value_t*> (h);
+        const int index = dp.findParamIndex (pv->param_id);
+        if (index < 0 || size_t (index) >= kMaxTrackedParams) continue;
+        const uint64_t bit = uint64_t (1) << index;
+        if (echoes & bit)
+        {
+            if (std::fabs (pv->value - dp.echoValue[index]) <= 1.0e-5 * dp.params[size_t (index)].range())
+                echoes &= ~bit; // the last edit's echo: dropped, and the wait ends
+            continue;
+        }
+        set |= bit;
+        last[index] = int32_t (i);
+    }
+    return set;
+}
+
+// `hostSet`: the parameters the host sets later in this callback (hostValues).
 void applyUiEvent (DesktopPlugin& dp, MergedInputEvents& merged, SafeOutputEvents& out, UiEventKind kind, clap_id id,
-                   double value, bool current)
+                   double value, bool current, uint64_t hostSet)
 {
     if (!current) return;
     const int index = dp.findParamIndex(id);
@@ -646,6 +707,7 @@ void applyUiEvent (DesktopPlugin& dp, MergedInputEvents& merged, SafeOutputEvent
     {
         if (!merged.addInjected(0,id,value,-1)) return;
         dp.deferredReports &= ~bit; // the user's edit supersedes an older pending report
+        if (hostSet & bit) return; // the host's later value wins; a drag's begin and end are still told
         if (!(dp.panelGestures & bit))
         {
             out.reportPanel(UiEventKind::GestureBegin,id);
@@ -677,6 +739,21 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         dp.echoPending = 0;
         dp.reportGeneration = generation;
     }
+    // The host's own values in this callback win over what the panel and learned CCs set before them (hostValues).
+    // On VST3 a parameter still waiting for the echoes of the panel's edits keeps the panel's newer value instead: its
+    // edits are told as before, and the echo filter judges the host's values against the newest one (a host may hand
+    // back a whole tick of edits at once, one of them a value a drag came back to). Only if none of its values is told
+    // in this callback does the filter judge them as hostValues did; one it passes wins then too (`late`, below).
+    const uint64_t now = kVst3 ? nowMs() : 0;
+    int32_t hostLast[kMaxTrackedParams];
+    uint64_t waiting = 0;
+    const uint64_t hostSeen = hostValues (dp, in, merged.hostCount, now, hostLast, waiting);
+    uint64_t hostSet = hostSeen & ~waiting;
+    if (hostSet != 0)
+    {
+        dp.deferredReports &= ~hostSet;
+        out.dropPanelValues (hostSet);
+    }
     out.flushPanel();
     bool drained = true;
     UiParamEvent uev {};
@@ -684,7 +761,7 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
     {
         if (!merged.room (MergedInputEvents::kMappedReserve + 1)) { drained = false; break; }
         if (!dp.uiToAudio.pop (uev)) break;
-        applyUiEvent (dp, merged, out, uev.kind, uev.paramId, uev.value, uev.generation == generation);
+        applyUiEvent (dp, merged, out, uev.kind, uev.paramId, uev.value, uev.generation == generation, hostSet);
     }
     // Then what the queue had no room for, in each parameter's order: begin, latest value, end.
     if (drained && dp.uiSpilled.load (std::memory_order_acquire))
@@ -698,11 +775,19 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         {
             const uint64_t bit = uint64_t (1) << i;
             const clap_id id = dp.params[i].id;
-            if (begins & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureBegin, id, 0.0, current);
+            if (begins & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureBegin, id, 0.0, current, hostSet);
             if (values & bit)
-                applyUiEvent (dp, merged, out, UiEventKind::Value, id, dp.spillValues[i].load (std::memory_order_relaxed), current);
-            if (ends & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureEnd, id, 0.0, current);
+                applyUiEvent (dp, merged, out, UiEventKind::Value, id, dp.spillValues[i].load (std::memory_order_relaxed),
+                              current, hostSet);
+            if (ends & bit) applyUiEvent (dp, merged, out, UiEventKind::GestureEnd, id, 0.0, current, hostSet);
         }
+    }
+
+    if (const uint64_t late = hostSeen & waiting & ~out.panelValuesSent; late != 0)
+    {
+        hostSet |= late;
+        dp.deferredReports &= ~late;
+        out.dropPanelValues (late);
     }
 
     // 2. MIDI CCs: learn, then mapped CC -> parameter right after the CC's own message.
@@ -735,13 +820,16 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         double v = p.minVal + (double (val) / 127.0) * p.range();
         if (p.isStepped()) v = std::clamp (std::round (v), p.minVal, p.maxVal);
         // The mapped value stands in for the CC: a learned CC 1 moves its parameter, not the mod wheel too.
-        if (merged.addInjected (h->time, mappedId, v, int32_t (i), true) || merged.updateLatest (mappedId, v))
-            out.pushReported (h->time, mappedId, v);
+        int32_t at = int32_t (i);
+        if (!merged.addInjected (h->time, mappedId, v, at, true) && !merged.updateLatest (mappedId, v, at)) continue;
+        // A value the host sets after it in this callback wins.
+        if (size_t (idx) < kMaxTrackedParams && ((hostSet >> idx) & 1u) != 0 && hostLast[idx] > at) continue;
+        out.pushReported (h->time, mappedId, v);
     }
 
     // Every wait has run out, with no value for its parameter since: the filter stops running.
-    if (kVst3 && dp.echoPending != 0 && nowMs() > dp.echoSweepMs) dp.echoPending = 0;
-    merged.finish (kVst3 && dp.echoPending != 0 ? &dp : nullptr);
+    if (kVst3 && dp.echoPending != 0 && now > dp.echoSweepMs) dp.echoPending = 0;
+    merged.finish (kVst3 && dp.echoPending != 0 ? &dp : nullptr, now);
 }
 
 // Memory stream helpers for CLAP_EXT_STATE envelope -----------------------------------------------------------
