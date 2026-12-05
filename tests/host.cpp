@@ -42,7 +42,7 @@ const clap_plugin_factory* factory = nullptr;
 // The host side: log, and the two a preset load tells (counted); the plug-in must cope without the rest.
 bool freescreenHost = false;
 int rescans = 0, textRescans = 0, callbacks = 0, flushes = 0, paints = 0, processRequests = 0, presetsLoaded = 0, presetErrors = 0;
-int redraw16Requests = 0, remoteChangedCount = 0;
+int redraw16Requests = 0, remoteChangedCount = 0, dirtyMarks = 0;
 std::vector<clap_id> suggestedPages;
 clap_id nextTimerId = 100;
 std::vector<std::pair<clap_id, uint32_t>> registeredTimers;
@@ -79,6 +79,9 @@ const void* hostExtension (const clap_host*, const char* id)
     if (freescreenHost && (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0))
         return &remote;
     if (freescreenHost && std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timer;
+    // freesp16 and hdslaveOS-SP16 save a plug-in's own state only once it is marked dirty.
+    static const clap_host_state state { [] (const clap_host*) { ++dirtyMarks; } };
+    if (freescreenHost && std::strcmp (id, CLAP_EXT_STATE) == 0) return &state;
     static const clap_host_preset_load presetLoad {
         [] (const clap_host*, uint32_t, const char*, const char*, int32_t, const char*) { ++presetErrors; },
         [] (const clap_host*, uint32_t, const char*, const char*) { ++presetsLoaded; },
@@ -4737,6 +4740,42 @@ void testSp16Panel(const std::string& folder)
     ui->on_close(touch.plugin);
 }
 
+// freesp16 and hdslaveOS-SP16 save a plug-in's own state only once it is marked dirty. A page edit marks it
+// once, when the finger lets go; a page switch and playback without edits do not.
+void testSp16PageEditsMarkDirty()
+{
+    Instance a(44100);
+    const auto* ui = static_cast<const sixteen_plugin_screen_v1_t*>(a.plugin->get_extension(a.plugin, SIXTEEN_EXT_SCREEN_V1));
+    CHECK(ui != nullptr);
+    if (!ui) return;
+    ui->on_open(a.plugin);
+    std::vector<float> left, right;
+    auto stopped = [] (uint64_t) { return Transport { false, 120.0, 0.0 }; };
+    a.render(256, 64, left, right, stopped);
+    auto tap = [&](int x, int y) {
+        ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, x, y);
+        ui->touch(a.plugin, SIXTEEN_TOUCH_UP, x, y);
+    };
+    tap(339, 264); // Perform
+    int before = dirtyMarks;
+    const double cutoff = a.value("Cutoff");
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 100, 150));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_MOVE, 200, 130));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_MOVE, 250, 140));
+    CHECK(a.value("Cutoff") != cutoff && dirtyMarks == before);
+    ui->touch(a.plugin, SIXTEEN_TOUCH_UP, 250, 140);
+    CHECK(dirtyMarks == before+1);
+    before = dirtyMarks;
+    tap(745, 75); // Regen
+    CHECK(dirtyMarks == before+1);
+    a.render(256, 64, left, right, stopped);
+    before = dirtyMarks;
+    tap(339+79, 264); // Voice
+    a.render(48000, 128, left, right, [](uint64_t at) { return playingFrom(0, 120, 44100, at); });
+    CHECK(dirtyMarks == before);
+    ui->on_close(a.plugin);
+}
+
 // sp16plugins SPEC 0.2: clap.remote-controls (6 pages), org.sixteen.screen/2 dirty rectangles,
 // suggest_page, request_redraw coalescing, optional clap.timer-support, and paired touch gestures.
 void testSp16V2AndRemoteControls()
@@ -5593,6 +5632,7 @@ int main (int argc, char** argv)
         testNullFlushNoLoop();
         testInactiveButtonRelease();
         testSp16Panel(argv[2]);
+        testSp16PageEditsMarkDirty();
         testSp16V2AndRemoteControls();
         testSp16DeferredGestures();
         testSp16HostValueBeatsPanel();

@@ -109,6 +109,7 @@ struct Plugin
     const clap_host_remote_controls_t* hostRemote = nullptr;
     const sixteen_host_screen_t* hostScreen16 = nullptr;
     const clap_host_timer_support_t* hostTimer = nullptr;
+    const clap_host_state* hostState = nullptr;
     clap_id screenTimerId = CLAP_INVALID_ID;
     std::atomic<bool> redraw16Pending { false };
     std::atomic<bool> remoteStale { false };
@@ -127,6 +128,8 @@ struct Plugin
     std::atomic<uint32_t> hostSets[paramCount] {};
     int openGestureCount = 0;
     uint32_t openGestures[2] = { hdui::noParam, hdui::noParam };
+    // A value the page changed or a key it pressed, not yet reported to the host's clap.state (main thread).
+    bool pageEdited = false;
     sp16::Panel panel;
     std::atomic<bool> panelOpen { false };
     std::atomic<bool> showEnvelope { false };
@@ -1188,6 +1191,7 @@ bool pluginInit (const clap_plugin* plugin)
     if (s16 != nullptr && s16->struct_size >= sizeof (sixteen_host_screen_t) && s16->version >= SIXTEEN_SCREEN_VERSION)
         p.hostScreen16 = s16;
     p.hostTimer = static_cast<const clap_host_timer_support_t*> (p.host->get_extension (p.host, CLAP_EXT_TIMER_SUPPORT));
+    p.hostState = static_cast<const clap_host_state*> (p.host->get_extension (p.host, CLAP_EXT_STATE));
 #endif
     p.shownPattern.steps = -1; // nothing shown yet
     return true;
@@ -1701,6 +1705,15 @@ void syncPanelGestures (Plugin& p, const uint32_t nextIds[2], int nextCount, con
     }
     if ((changed || pressed || gestureChanged) && p.host != nullptr && p.host->request_process != nullptr)
         p.host->request_process (p.host);
+    // A host that keeps this plug-in's own state may save only a state marked dirty, without counting the page's
+    // value reports as a change. Mark it once the page lets go: a drag at its end, not at every move.
+    p.pageEdited |= changed || pressed;
+    if (p.pageEdited && p.openGestureCount == 0)
+    {
+        p.pageEdited = false;
+        if (p.hostState != nullptr && p.hostState->mark_dirty != nullptr)
+            p.hostState->mark_dirty (p.host);
+    }
 }
 
 int panelSteps (const Plugin& p) { return int(valueOf(p, ParamId::steps)); }
