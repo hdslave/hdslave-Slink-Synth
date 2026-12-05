@@ -113,7 +113,8 @@ struct Plugin
     std::atomic<bool> redraw16Pending { false };
     std::atomic<bool> remoteStale { false };
     enum class ScreenEvKind : uint8_t { GestureBegin, ParamValue, GestureEnd };
-    struct ScreenEv { ScreenEvKind kind; uint32_t paramId; float value; uint32_t recall; };
+    // hostSets: how many host values its parameter had had when the page set this one (see yieldRows).
+    struct ScreenEv { ScreenEvKind kind; uint32_t paramId; float value; uint32_t recall; uint32_t hostSets; };
     static constexpr uint32_t screenQueueMask = 255;
     ScreenEv screenQueue[screenQueueMask + 1] {};
     std::atomic<uint32_t> screenQueueHead { 0 }, screenQueueTail { 0 };
@@ -122,6 +123,8 @@ struct Plugin
     std::array<ScreenEv, 3 * paramCount> deferredScreen {};
     size_t deferredCount = 0;
     std::atomic<bool> hasDeferredScreen {false}, screenServiceRequested {false};
+    // Host values seen per row while panel values waited (audio thread writes, the page reads when it queues one).
+    std::atomic<uint32_t> hostSets[paramCount] {};
     int openGestureCount = 0;
     uint32_t openGestures[2] = { hdui::noParam, hdui::noParam };
     sp16::Panel panel;
@@ -203,7 +206,9 @@ void requestScreenService(Plugin& p)
 void pushScreenEvent(Plugin& p, Plugin::ScreenEvKind kind, uint32_t paramId, float value = 0.0f)
 {
     using Kind = Plugin::ScreenEvKind;
-    const Plugin::ScreenEv event {kind,paramId,value,p.recallSerial.load(std::memory_order_relaxed)};
+    const int row = paramIndex (paramId);
+    const uint32_t seen = row >= 0 ? p.hostSets[row].load (std::memory_order_relaxed) : 0;
+    const Plugin::ScreenEv event {kind,paramId,value,p.recallSerial.load(std::memory_order_relaxed),seen};
     const bool firstDeferred = p.deferredCount == 0;
     if (firstDeferred && enqueueScreenEvent(p,event)) return;
 
@@ -274,14 +279,76 @@ void askToReport (Plugin& p)
     else if (p.hostParams && p.hostParams->request_flush) p.hostParams->request_flush (p.host);
 }
 
-// The values and gestures the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
-void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
+#ifdef TBMPC_SP16
+// The host set a row's value (process or flush, which never overlap: a load and a store do, and the page only reads).
+inline void countHostSet (Plugin& p, int row)
 {
+    p.hostSets[row].store (p.hostSets[row].load (std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+#endif
+
+// A value the host sets in this block or flush is newer than one the page set before it, so the host's wins: the page's
+// report of that parameter is dropped. Told to the host first, the page's older value would leave the host's copy on it
+// while the engine plays the host's. Called before the page's reports go out: in tellHost for a block, at a flush's start.
+__attribute__ ((noinline)) void yieldRows (Plugin& p, const clap_input_events* in)
+{
+    uint64_t rows = 0;
+    const uint32_t count = in->size (in);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE)
+            continue;
+        const int row = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (row < 0)
+            continue;
+        rows |= 1ull << row;
+#ifdef TBMPC_SP16
+        countHostSet (p, row);
+#endif
+    }
+    if (rows != 0)
+        p.outgoing.fetch_and (~rows, std::memory_order_relaxed);
+}
+
+#ifdef TBMPC_SP16
+// Whether a panel value may wait, given the queue's end as read: the spill flag is read first, since the main thread
+// moves spilled events into the queue before it clears the flag.
+inline bool panelWaits (Plugin& p, uint32_t& tail)
+{
+    const bool spilled = p.hasDeferredScreen.load (std::memory_order_acquire);
+    tail = p.screenQueueTail.load (std::memory_order_acquire);
+    return spilled || p.screenQueueHead.load (std::memory_order_relaxed) != tail;
+}
+#endif
+
+// Only when a report waits (a flush, before it takes the host's values; a block yields in tellHost).
+inline void yieldToHost (Plugin& p, const clap_input_events* in)
+{
+    bool waiting = p.outgoing.load (std::memory_order_relaxed) != 0;
+#ifdef TBMPC_SP16
+    uint32_t tail;
+    waiting = panelWaits (p, tail) || waiting;
+#endif
+    if (waiting && in != nullptr)
+        yieldRows (p, in);
+}
+
+// The values and gestures the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
+// `in`: the host's events still to come in this block, whose values win over the page's (see yieldRows).
+void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
+{
+#ifdef TBMPC_SP16
+    // Sent only up to the queue's end as read here, before this block's host values are counted: a panel value queued
+    // after it is judged by the next call, once handle() has counted them too.
+    uint32_t tail;
+    const bool waits = panelWaits (p, tail);
+    if (in != nullptr && (waits || p.outgoing.load (std::memory_order_relaxed) != 0))
+        yieldRows (p, in);
+    in = nullptr;
     if (out == nullptr)
         return;
-#ifdef TBMPC_SP16
     uint32_t head = p.screenQueueHead.load (std::memory_order_relaxed);
-    const uint32_t tail = p.screenQueueTail.load (std::memory_order_acquire);
     const uint32_t before = head;
     while (head != tail)
     {
@@ -292,6 +359,9 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
             // The host has already rescanned this parameter if a newer preset was recalled.
             // Keep the old gesture boundaries paired, but never announce a superseded value.
             if (ev.recall != p.recallSerial.load(std::memory_order_acquire)) { ++head; continue; }
+            // Nor one the host has set itself since the panel did: the host's value is the newer one.
+            if (const int row = paramIndex (ev.paramId); row >= 0
+                && p.hostSets[row].load (std::memory_order_relaxed) != ev.hostSets) { ++head; continue; }
             clap_event_param_value e {};
             e.header = { sizeof (e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
             e.param_id = ev.paramId;
@@ -317,6 +387,10 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
         requestScreenService(p);
 #endif
     if (p.outgoing.load (std::memory_order_relaxed) == 0)
+        return;
+    if (in != nullptr)
+        yieldRows (p, in);
+    if (out == nullptr)
         return;
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
     bool refused = false;
@@ -599,6 +673,10 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
             const int index = paramIndex (v->param_id);
             if (index < 0)
                 break;
+#ifdef TBMPC_SP16
+            // Counted again as it lands: a panel value queued while this block ran, before this frame, is older too.
+            countHostSet (p, index);
+#endif
             if (p.engineOutgoing) p.engineOutgoing &= ~(1ull << index); // host input supersedes a retry
             const auto& info = paramTable[index];
             const float value = clampParam (info, (float) v->value);
@@ -704,6 +782,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
     auto& p = of (plugin);
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     const auto serial = p.recallSerial.load(std::memory_order_acquire);
+    yieldToHost (p, in);
     if (p.active) applyPendingValues(p);
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -730,6 +809,9 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 continue;
             }
             const int index = paramIndex (v->param_id);
+#ifdef TBMPC_SP16
+            if (index >= 0) countHostSet (p, index); // as handle() does
+#endif
             if (index >= 0 && paramTable[index].kind == Kind::button)
             {
                 // A press does nothing here, but the button still reports itself released, as it does when active,
@@ -759,7 +841,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 #else
     if (updated && p.hostScreen) p.hostScreen->redraw(p.host,0);
 #endif
-    tellHost (p, out, 0);
+    tellHost (p, out, nullptr, 0); // this flush yielded to its own values at its start
     tellEngineChanges(p,out,0,serial);
 }
 
@@ -1177,8 +1259,8 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
 
     applyPendingValues(p);
     // The values the screen's page set are told to the host first, at the frame the engine takes them (and before any
-    // event this block sends back, so they stay in time order).
-    tellHost (p, process->out_events, 0);
+    // event this block sends back, so they stay in time order), except those the host sets again in this block.
+    tellHost (p, process->out_events, process->in_events, 0);
 
     // Events at the block's first frame come first, the transport after them: a setting the host sends with Play is
     // in place for what Play does (the sequencer's reset at Play, its first step).

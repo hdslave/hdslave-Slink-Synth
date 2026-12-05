@@ -3476,6 +3476,72 @@ void testScreenReportRetry()
     }
 }
 
+// A value the host sets in the same block or flush as a page edit it has not yet heard wins: the host never hears the
+// page's older value after its own, so its copy ends where the engine does. A host value for another parameter leaves
+// the page's report alone.
+void testHostValueBeatsScreenReport()
+{
+    enum Mode { sameBlock, laterFrame, afterRefusal, activeFlush, inactiveFlush, otherParameter };
+    for (int mode = sameBlock; mode <= otherParameter; ++mode)
+    {
+        Instance a;
+        auto* screen = static_cast<const melodee_screen_t*>(a.plugin->get_extension(a.plugin,MELODEE_SCREEN_CLAP));
+        a.setup({{"Seed Mode",1},{"Seed",0x1234}});
+        std::vector<float> left,right;
+        a.render(128,128,left,right,stoppedTransport,{});
+        const auto seed = a.id("Seed"), cutoff = a.id("Cutoff");
+        if (mode == inactiveFlush)
+        {
+            a.plugin->stop_processing(a.plugin);
+            a.plugin->deactivate(a.plugin);
+        }
+        melodee_screen_input_t e {MELODEE_SCREEN_WHEEL,3,0};
+        CHECK(screen->input(a.plugin,&e));
+        const double dialled = a.value("Seed");
+        CHECK(dialled == 0x1237);
+        const double host = 0x2000;
+        OutEvents out;
+        if (mode == afterRefusal)
+        {
+            out.rejectedParam = seed;
+            a.render(128,128,left,right,stoppedTransport,{},&out);
+            out.rejectedParam = CLAP_INVALID_ID;
+        }
+        if (mode == activeFlush || mode == inactiveFlush)
+        {
+            Events in;
+            in.param(0,seed,host);
+            a.params->flush(a.plugin,&in.in,&out.out);
+        }
+        else
+            a.render(128,128,left,right,stoppedTransport,[&](uint64_t,uint32_t,Events& ev) {
+                if (mode == otherParameter) ev.param(0,cutoff,0.25);
+                else ev.param(mode == laterFrame ? 77 : 0,seed,host);
+            },&out);
+        const double expect = mode == otherParameter ? dialled : host;
+        CHECK(a.value("Seed") == expect);
+        int reports = 0;
+        for (const auto& [id,v] : out.values)
+            if (id == seed) { CHECK(v == expect); ++reports; }
+        if (mode == otherParameter) CHECK(reports == 1);
+        // A page edit after the host's value is the newer one: the host hears it.
+        CHECK(screen->input(a.plugin,&e));
+        const double again = a.value("Seed");
+        CHECK(again != expect);
+        OutEvents later;
+        Events none;
+        if (mode == inactiveFlush) a.params->flush(a.plugin,&none.in,&later.out);
+        else a.render(128,128,left,right,stoppedTransport,{},&later);
+        const std::pair<clap_id,double> report{seed,again};
+        CHECK(std::count(later.values.begin(),later.values.end(),report)==1);
+        if (mode == inactiveFlush)
+        {
+            CHECK(a.plugin->activate(a.plugin,a.rate,1,4096));
+            CHECK(a.plugin->start_processing(a.plugin));
+        }
+    }
+}
+
 // 0.5.2 (master review fixes): panic closes a sequencer gate, a scale change requantizes the held transposition,
 // self-set seed events are DONT_RECORD, nan/inf text is refused, a null flush is safe, CC 121 centres bend and the
 // wheel, a state loaded over a sounding note settles at once, Play's window no longer depends on the block size,
@@ -5003,6 +5069,117 @@ void testSp16DeferredGestures()
     }
 }
 
+// A panel value still waiting for the host (refused, queued behind a refused event, or spilled past the full queue) is
+// dropped once the host sets that parameter itself, in a flush or a block, so the host's copy ends on its own value as
+// the engine does. The gesture still opens and closes, and the other parameter's values still arrive.
+void testSp16HostValueBeatsPanel()
+{
+    enum Mode { byFlush, byFlushSpilled, byBlock };
+    for (int mode = byFlush; mode <= byBlock; ++mode)
+    {
+        Instance a(44100);
+        const auto* ui = static_cast<const sixteen_plugin_screen_t*>(a.plugin->get_extension(a.plugin,SIXTEEN_EXT_SCREEN));
+        uint16_t width=0,height=0;
+        CHECK(ui && ui->preferred_size(a.plugin,&width,&height));
+        if (!width || !height) return;
+        ui->on_open(a.plugin,width,height);
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,418,264)); // Voice tab
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,40,225));
+        const int moves = mode == byFlushSpilled ? 300 : 30; // 300: more than the queue holds, the rest spilled
+        for (int i=0; i<moves; ++i)
+            CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_MOVE,45+(23*i)%680,136+(7*i)%88));
+        ui->on_close(a.plugin);
+
+        struct Limited {
+            OutEvents accepted;
+            int room=0;
+            clap_output_events out {this,[](const clap_output_events* out,const clap_event_header* e) {
+                auto& self = *static_cast<Limited*>(out->ctx);
+                if (self.room == 0) return false;
+                --self.room;
+                return self.accepted.out.try_push(&self.accepted.out,e);
+            }};
+        } output;
+        const auto cutoff = a.id("Cutoff");
+        const double host = 0.25;
+        Events empty, hostSets;
+        hostSets.param(mode == byBlock ? 40 : 0,cutoff,host);
+        // One stopped 64-frame block, its events and output as given.
+        auto block = [&](Events& in) {
+            std::vector<float> l(64),r(64);
+            float* outs[2] = {l.data(),r.data()};
+            clap_audio_buffer buffer {};
+            buffer.data32 = outs;
+            buffer.channel_count = 2;
+            clap_event_transport tr {};
+            tr.header = {sizeof(tr),0,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_TRANSPORT,0};
+            tr.flags = CLAP_TRANSPORT_HAS_TEMPO;
+            tr.tempo = 120;
+            clap_process pr {};
+            pr.frames_count = 64;
+            pr.transport = &tr;
+            pr.audio_outputs = &buffer;
+            pr.audio_outputs_count = 1;
+            pr.in_events = &in.in;
+            pr.out_events = &output.out;
+            CHECK(a.plugin->process(a.plugin,&pr) != CLAP_PROCESS_ERROR);
+        };
+        auto call = [&](Events& in) {
+            if (mode == byBlock) block(in);
+            else a.params->flush(a.plugin,&in.in,&output.out);
+            a.plugin->on_main_thread(a.plugin);
+        };
+        // Nothing gets through, then the host sets Cutoff while still refusing everything; then all of it gets through.
+        output.room = 0;
+        call(empty);
+        call(hostSets);
+        for (int pass=0; pass<100; ++pass)
+        {
+            const int priorFlush = flushes;
+            output.room = 1000;
+            call(empty);
+            if (flushes == priorFlush && pass > 1) break;
+        }
+        CHECK(a.value("Cutoff") == host);
+        for (const char* name : {"Cutoff","Resonance"})
+        {
+            const auto id = a.id(name);
+            int begin=0,end=0,values=0;
+            double last=-1;
+            for (const auto& ev : output.accepted.stream)
+            {
+                if (ev.id != id) continue;
+                if (ev.type == CLAP_EVENT_PARAM_GESTURE_BEGIN) { CHECK(begin == end); ++begin; }
+                if (ev.type == CLAP_EVENT_PARAM_GESTURE_END) { CHECK(begin == end+1); ++end; }
+                if (ev.type == CLAP_EVENT_PARAM_VALUE) { CHECK(begin == end+1); ++values; last=ev.value; }
+            }
+            CHECK(begin == 1 && end == 1);
+            if (id == cutoff) CHECK(values == 0);
+            else CHECK(values > 0 && last == a.value(name));
+        }
+        // A panel edit after the host's value is the newer one: the host hears it.
+        const size_t heard = output.accepted.stream.size();
+        ui->on_open(a.plugin,width,height);
+        CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_DOWN,40,225));
+        for (int i=0; i<5; ++i)
+            CHECK(ui->touch(a.plugin,SIXTEEN_TOUCH_MOVE,300+40*i,150+5*i));
+        ui->on_close(a.plugin);
+        for (int pass=0; pass<100; ++pass)
+        {
+            const int priorFlush = flushes;
+            output.room = 1000;
+            call(empty);
+            if (flushes == priorFlush && pass > 1) break;
+        }
+        int later = 0;
+        double last = -1;
+        for (size_t k = heard; k < output.accepted.stream.size(); ++k)
+            if (output.accepted.stream[k].id == cutoff && output.accepted.stream[k].type == CLAP_EVENT_PARAM_VALUE)
+                ++later, last = output.accepted.stream[k].value;
+        CHECK(later > 0 && last == a.value("Cutoff") && last != host);
+    }
+}
+
 // Remote step values and note text must work without a plug-in editor. Query a freshly
 // loaded preset before processing, then change the seed with the panel closed.
 void testSp16ClosedStepControls()
@@ -5418,6 +5595,7 @@ int main (int argc, char** argv)
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
         testSp16DeferredGestures();
+        testSp16HostValueBeatsPanel();
         testLfoShapes();
         testSp16PlayheadDamage();
         testSp16RecallActions();
@@ -5469,6 +5647,7 @@ int main (int argc, char** argv)
     testNullFlushNoLoop();
     testInactiveButtonRelease();
     testScreenReportRetry();
+    testHostValueBeatsScreenReport();
     testMasterFixes();
     testCleanAttackAndShortNotes();
     testExtremes();
