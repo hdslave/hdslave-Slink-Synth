@@ -267,6 +267,13 @@ void textMoved (Plugin& p, uint32_t id)
         p.host->request_callback (p.host); // once until the main thread has read them again
 }
 
+// A report the host refused waits for its next callback: ask for one, since a host may not run a sleeping instrument.
+void askToReport (Plugin& p)
+{
+    if (p.active) p.host->request_process (p.host);
+    else if (p.hostParams && p.hostParams->request_flush) p.hostParams->request_flush (p.host);
+}
+
 // The values and gestures the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
 void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
 {
@@ -312,6 +319,7 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
     if (p.outgoing.load (std::memory_order_relaxed) == 0)
         return;
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
+    bool refused = false;
     for (uint32_t i = 0; rows != 0; ++i, rows >>= 1)
     {
         if ((rows & 1u) == 0)
@@ -322,8 +330,13 @@ void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
         e.note_id = e.port_index = e.channel = e.key = -1;
         e.value = p.values[i].load (std::memory_order_relaxed);
         if (! out->try_push (out, &e.header))
+        {
             p.outgoing.fetch_or (1ull << i, std::memory_order_relaxed); // again next time
+            refused = true;
+        }
     }
+    if (refused)
+        askToReport (p);
 }
 
 // Keep a final parameter report for the current project until the host can receive it.
@@ -366,8 +379,9 @@ void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, 
         if (p.recallSerial.load(std::memory_order_acquire) != serial) { p.engineOutgoing = 0; return; }
         if (!out || !out->try_push(out,&event.header))
         {
-            if (p.active) p.host->request_process(p.host);
-            else if (p.hostParams && p.hostParams->request_flush) p.hostParams->request_flush(p.host);
+            // With no queue at all, an inactive flush asks for nothing: a host that answered with another such flush
+            // would loop. The next flush with a queue, or the next block, sends it.
+            if (out || p.active) askToReport(p);
             return;
         }
         p.engineOutgoing &= ~(1ull << i);
@@ -716,7 +730,15 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 continue;
             }
             const int index = paramIndex (v->param_id);
-            if (index >= 0 && paramTable[index].kind != Kind::button)
+            if (index >= 0 && paramTable[index].kind == Kind::button)
+            {
+                // A press does nothing here, but the button still reports itself released, as it does when active,
+                // so the host's copy does not stay pressed.
+                if (p.engineOutgoing) p.engineOutgoing &= ~(1ull << index);
+                if (clampParam (paramTable[index], (float) v->value) >= 0.5f)
+                    queueEngineReport (p, index, serial);
+            }
+            else if (index >= 0)
             {
                 if (p.engineOutgoing) p.engineOutgoing &= ~(1ull << index);
                 p.values[index].exchange(clampParam(paramTable[index],(float)v->value),std::memory_order_relaxed);

@@ -3353,6 +3353,8 @@ void testButtonReleaseRetry()
                     e.param(17,button,1);
                 },&out);
             CHECK(processRequests > requestsBefore);
+            // A block takes the press (one made in a flush acts in the next block); the release is still refused.
+            a.render(128,128,left,right,stoppedTransport,{},&out);
             const auto seed = a.value("Seed");
             out.rejectedParam = CLAP_INVALID_ID;
             Events none;
@@ -3360,7 +3362,116 @@ void testButtonReleaseRetry()
             a.params->flush(a.plugin,&none.in,&out.out);
             const std::pair<clap_id,double> release{button,0};
             CHECK(std::count(out.values.begin(),out.values.end(),release)==1);
+            for (size_t i=0; i<out.values.size(); ++i)
+                if (out.values[i]==release) CHECK(out.flags[i]==0 && out.times[i]==0); // recordable, at the flush's frame
+            // The resent release does not press again: the next block keeps the seed.
+            a.render(128,128,left,right,stoppedTransport,{},&out);
             CHECK(a.value(name)==0 && a.value("Seed")==seed);
+        }
+    }
+}
+
+// 0.9.22 review: an inactive flush with no output queue keeps a refused report for later and asks for no flush from
+// inside it (a host that answered with another such flush would loop).
+void testNullFlushNoLoop()
+{
+    Instance a;
+    a.setup({{"Seed Mode",0}});
+    const auto button = a.id("Regen");
+    OutEvents out;
+    out.rejectedParam = button;
+    std::vector<float> left,right;
+    a.render(128,128,left,right,stoppedTransport,[&](uint64_t,uint32_t,Events& e) { e.param(0,button,1); },&out);
+    a.plugin->stop_processing(a.plugin);
+    a.plugin->deactivate(a.plugin);
+    const int before = flushes;
+    Events empty;
+    a.params->flush(a.plugin,&empty.in,nullptr);
+    a.params->flush(a.plugin,&empty.in,nullptr);
+    CHECK(flushes == before);
+    out.rejectedParam = CLAP_INVALID_ID;
+    a.params->flush(a.plugin,&empty.in,&out.out);
+    const std::pair<clap_id,double> release{button,0};
+    CHECK(std::count(out.values.begin(),out.values.end(),release)==1);
+    CHECK(a.plugin->activate(a.plugin,a.rate,1,4096));
+    CHECK(a.plugin->start_processing(a.plugin));
+}
+
+// 0.9.22 review: a button pressed through a flush while inactive does nothing, and reports itself released as it does
+// when active, so a host's copy never stays pressed. Refused, the release waits for the next flush.
+void testInactiveButtonRelease()
+{
+    for (const char* name : {"Regen","Seed Back"})
+    {
+        for (bool refuse : {false,true})
+        {
+            Instance a;
+            a.setup({{"Seed Mode",1},{"Seed",0x1234}});
+            const auto button = a.id(name);
+            a.plugin->stop_processing(a.plugin);
+            a.plugin->deactivate(a.plugin);
+            OutEvents out;
+            if (refuse) out.rejectedParam = button;
+            Events press;
+            press.param(0,button,1);
+            a.params->flush(a.plugin,&press.in,&out.out);
+            if (refuse)
+            {
+                out.rejectedParam = CLAP_INVALID_ID;
+                Events none;
+                a.params->flush(a.plugin,&none.in,&out.out);
+            }
+            const std::pair<clap_id,double> release{button,0};
+            CHECK(std::count(out.values.begin(),out.values.end(),release)==1);
+            for (size_t i=0; i<out.values.size(); ++i)
+                if (out.values[i]==release) CHECK(out.flags[i]==0 && out.times[i]==0);
+            CHECK(a.value(name)==0 && a.value("Seed")==0x1234);
+            CHECK(a.plugin->activate(a.plugin,a.rate,1,4096));
+            CHECK(a.plugin->start_processing(a.plugin));
+            std::vector<float> left,right;
+            a.render(128,128,left,right,stoppedTransport,{},&out);
+            CHECK(a.value("Seed")==0x1234); // the inactive press did not act later either
+        }
+    }
+}
+
+// 0.9.22 review: a value the page set that the host refuses asks to be run again (or flushed, inactive), so a host
+// that puts the instrument to sleep still hears it.
+void testScreenReportRetry()
+{
+    for (bool active : {true,false})
+    {
+        Instance a;
+        auto* screen = static_cast<const melodee_screen_t*>(a.plugin->get_extension(a.plugin,MELODEE_SCREEN_CLAP));
+        a.setup({{"Seed Mode",1},{"Seed",0x1234}});
+        std::vector<float> left,right;
+        a.render(128,128,left,right,stoppedTransport,{});
+        const auto seed = a.id("Seed");
+        if (!active)
+        {
+            a.plugin->stop_processing(a.plugin);
+            a.plugin->deactivate(a.plugin);
+        }
+        melodee_screen_input_t e {MELODEE_SCREEN_WHEEL,3,0};
+        CHECK(screen->input(a.plugin,&e));
+        const double dialled = a.value("Seed");
+        CHECK(dialled == 0x1237);
+        OutEvents out;
+        out.rejectedParam = seed;
+        const int processBefore = processRequests, flushesBefore = flushes;
+        Events none;
+        if (active) a.render(128,128,left,right,stoppedTransport,{},&out);
+        else a.params->flush(a.plugin,&none.in,&out.out);
+        CHECK(active ? processRequests > processBefore : flushes > flushesBefore);
+        out.rejectedParam = CLAP_INVALID_ID;
+        if (active) a.render(128,128,left,right,stoppedTransport,{},&out);
+        else a.params->flush(a.plugin,&none.in,&out.out);
+        const std::pair<clap_id,double> report{seed,dialled};
+        CHECK(std::count(out.values.begin(),out.values.end(),report)==1);
+        if (!active)
+        {
+            CHECK(a.plugin->activate(a.plugin,a.rate,1,4096));
+            CHECK(a.plugin->start_processing(a.plugin));
         }
     }
 }
@@ -5302,6 +5413,8 @@ int main (int argc, char** argv)
         testPresets();
         testSeedOutputRetry();
         testButtonReleaseRetry();
+        testNullFlushNoLoop();
+        testInactiveButtonRelease();
         testSp16Panel(argv[2]);
         testSp16V2AndRemoteControls();
         testSp16DeferredGestures();
@@ -5353,6 +5466,9 @@ int main (int argc, char** argv)
     testBendAndWheel();
     testSeedOutputRetry();
     testButtonReleaseRetry();
+    testNullFlushNoLoop();
+    testInactiveButtonRelease();
+    testScreenReportRetry();
     testMasterFixes();
     testCleanAttackAndShortNotes();
     testExtremes();
