@@ -38,6 +38,18 @@ These six captures show the Linux ARM64 preview build of Slink 0.9.20 playing th
 
 On any page, **Edit** below **Regen** switches the encoders to Pattern Generation. Turn Density while stopped to preview the score, or during playback to apply the change on the next clock. Tap Edit again to resume the page’s assignments. [Complete controls and encoder assignments](../README.md#hdslaveos-sp16)
 
+### Compact view
+
+Slink 0.9.23 folds the artwork away when the smiley is tapped. These six captures are the same 16-step pattern as above, at 780 × 285, with the header as one strip: the SLINK wordmark and seed on one key, the crown filling its plate, then the step counter, Play, Regen, Edit and a half-size smiley.
+
+| Pattern | Voice |
+| --- | --- |
+| [![Compact Pattern with the shared Slink and seed key, the framed crown and the step score](slink-sp16-compact-pattern.webp)](slink-sp16-compact-pattern.webp) | [![Compact Voice with the filter response grown into the header’s rows](slink-sp16-compact-voice.webp)](slink-sp16-compact-voice.webp) |
+| **Perform** | **Slide** |
+| [![Compact Perform with the wordmark, seed, crown and the two XY pads](slink-sp16-compact-perform.webp)](slink-sp16-compact-perform.webp) | [![Compact Slide with pitch transitions and gate lengths](slink-sp16-compact-slide.webp)](slink-sp16-compact-slide.webp) |
+| **LFO** | **Clock** |
+| [![Compact LFO with two modulation pads](slink-sp16-compact-lfo.webp)](slink-sp16-compact-lfo.webp) | [![Compact Clock with the swing ruler](slink-sp16-compact-clock.webp)](slink-sp16-compact-clock.webp) |
+
 ## Silver panel on MPC
 
 <table>
