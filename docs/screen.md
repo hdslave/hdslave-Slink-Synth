@@ -107,7 +107,7 @@ docker --context colima-melodee run --rm --platform linux/arm64 \
 tools/ui_preview/melodee
 ```
 
-The last command runs the built plug-in through the sibling hdslaveOS checkout (`../melodee-hdslave-0.7.1`, version 0.7.1), mounted read-only. Set `MELODEE_SCREEN_TREE` to use a different path to that build. It captures the first six prescribed states, then exercises the two other filters and both sequencer lists.
+The last command runs the built plug-in in an hdslaveOS 0.7.1 host, mounted read-only: by default the kept host build in the workspace's `../Workflow/tools/melodee-0.7.1-host` (its `build/melodee`). Set `MELODEE_SCREEN_TREE` to use another folder with a 0.7.1 `build/melodee`. Later hosts open a plug-in track on the generic EDIT page, so these steps need 0.7.1. It captures the first six prescribed states, then exercises the two other filters and both sequencer lists.
 
 | Capture | Live host state |
 |---|---|

@@ -2,7 +2,12 @@
 # Capture the actual plug-in in Melodee's Edit and Stage hosts.
 set -eu
 cd "$(dirname "$0")/../.."
-host=${MELODEE_SCREEN_TREE:-"$PWD/../melodee-hdslave-0.7.1"}
+# The steps need a 0.7.1 host: from 0.8 a plug-in track opens on the generic EDIT page.
+host=${MELODEE_SCREEN_TREE:-"$PWD/../Workflow/tools/melodee-0.7.1-host"}
+[ -x "$host/build/melodee" ] || {
+    echo "no 0.7.1 host at $host/build/melodee: set MELODEE_SCREEN_TREE to a folder whose build/melodee is one" >&2
+    exit 1
+}
 dest=assets/previews/melodee
 mkdir -p "$dest" build/melodee-shots
 docker --context colima-melodee run --rm --platform linux/arm64 \
