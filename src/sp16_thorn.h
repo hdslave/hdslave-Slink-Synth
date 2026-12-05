@@ -168,13 +168,13 @@ public:
             lastSelection=selection;
             lastPlayhead=playhead;
         }
-        // Without the artwork the crown plays at a third of its size between the plates, and the smiley at half
-        // size is the key that brings the art back. The strip repaints both when it is drawn again.
+        // Without the artwork the crown plays framed between Seed and Step, and the smiley at half size is the
+        // key that brings the art back. The strip repaints both when it is drawn again.
         const bool crestChanged = full || camera!=lastCamera || (compact && updateHeader);
         const bool faceChanged = full || face!=lastFace || (compact && updateHeader);
         const bool stormChanged = full || storm!=lastStorm;
         if (crestChanged && compact)
-            drawReduced<compactStrip::crestReduction>(r,thorn::crest,camera,crestScratch.data(),compactStrip::crest);
+            drawCompactCrest(r,camera);
         else if (crestChanged) image(r,thorn::crest,camera,186,6);
         if (faceChanged && compact) drawReduced<2>(r,thorn::face,face,faceScratch.data(),compactStrip::face);
         else if (faceChanged) image(r,thorn::face,face,faceX,faceY);
@@ -226,32 +226,154 @@ private:
         }
     }
 
-    // The strip that replaces the artwork: the seed, then the step, the transport, Regen and Edit.
+    // The 30 px strip that replaces the artwork: SLINK and Seed on one key, framed crown, Step, Play, Regen, Edit, smiley.
     void drawCompactHeader(const Raster& r,int seed) const
     {
         namespace s=compactStrip;
         r.box(0,0,780,compactTop,bg);
-        const auto& plate=s::seedPlate;
-        r.plate(plate.x,plate.y,plate.w,plate.h,0xff15151f,0xff0d0d17,0xff8d97b2);
-        r.tile(controls::seedTitle,0,14,11);
+        const auto& plate=s::identity;
+        r.tintedKey(plate.x,plate.y,plate.w,plate.h,0xff141420,0xff0d0d18,0xff696579,0xff393447);
+        // The baked wordmark sits on the card fill. Leave that fill out so the letters share this key.
+        drawAreaBytes(r,slink_sp16_thorn_bank+thorn::backdropOffsets[0],thorn::backdrop.w,
+                      s::logoSourceX,s::logoSourceY,s::logoSourceW,s::logoSourceH,
+                      s::logoDrawX,s::logoDrawY,s::logoDrawW,s::logoDrawH,28);
+        const auto* seedSrc=slink_sp16_controls+controls::seedTitle.offset;
+        const int seedTitleY=s::stripY+(s::stripH-controls::seedTitle.h)/2;
+        for (int row=0; row<controls::seedTitle.h; ++row)
+            for (int col=0; col<controls::seedTitle.w; ++col)
+            {
+                const Ink c=seedSrc[row*controls::seedTitle.w+col];
+                const int rr=int((c>>16)&255), gg=int((c>>8)&255), bb=int(c&255);
+                if (std::abs(rr-16)+std::abs(gg-16)+std::abs(bb-27)>8)
+                    r.px[(seedTitleY+row)*r.w+s::seedTitleX+col]=c;
+            }
+        const int digitsY=s::stripY+(s::stripH-controls::hexDigit.h)/2;
         for (int i=0; i<4; ++i)
-            r.tile(controls::hexDigit,(unsigned(seed) >> ((3-i)*4)) & 15,s::seedDigitsX+11*i,6);
+            r.tile(controls::hexDigit,(unsigned(seed) >> ((3-i)*4)) & 15,s::seedDigitsX+11*i,digitsY);
         for (int i=0; i<16; ++i)
-            r.box(s::seedBarsX+i*9/2,7,((seed>>i)&1)?3:1,20,i%6?0xff919fbe:0xffced7ff);
-        r.tile(controls::regen,0,compactHeader.regen.x,compactHeader.regen.y);
+            r.box(s::seedBarsX+i*3,s::stripY+5,((seed>>i)&1)?2:1,s::stripH-10,i%6?0xff919fbe:0xffced7ff);
+
+        const auto& regen=compactHeader.regen;
+        r.key(regen.x,regen.y,regen.w,regen.h,slink::keys::Face::control);
+        const auto* regenSrc=slink_sp16_controls+controls::regen.offset;
+        // The reload mark sits in rows 7..18 of the baked 26 px tile. Centre those 12 rows in the strip key.
+        constexpr int iconTop=7, iconRows=12;
+        const int destTop=regen.y+(regen.h-iconRows)/2;
+        for (int row=0; row<iconRows; ++row)
+            std::memcpy(r.px+(destTop+row)*r.w+regen.x+5,regenSrc+(iconTop+row)*controls::regen.w+5,43*sizeof(Ink));
     }
 
     void drawCompactStep(const Raster& r,const PatternView& v,int button,bool freshPlate)
     {
         namespace s=compactStrip;
         const auto& plate=s::stepPlate;
-        r.plate(plate.x,plate.y,plate.w,plate.h,0xff24193a,0xff1b142a,0xff7a6d95);
+        r.tintedKey(plate.x,plate.y,plate.w,plate.h,0xff1d1838,0xff100e26,0xff766c92,0xff423a5c);
         const int focus=focusStep(v);
-        r.tile(controls::stepTitle,0,s::stepTitleX,11);
-        r.tile(controls::stepNumber,std::clamp(focus,0,31),s::stepNumberX,7);
-        r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),s::lengthX,14);
+        const auto* titleSrc=slink_sp16_controls+controls::stepTitle.offset;
+        const int titleY=s::stripY+(s::stripH-controls::stepTitle.h)/2;
+        for (int row=0; row<controls::stepTitle.h; ++row)
+            for (int col=0; col<controls::stepTitle.w; ++col)
+            {
+                const Ink c=titleSrc[row*controls::stepTitle.w+col];
+                const int rr=int((c>>16)&255), gg=int((c>>8)&255), bb=int(c&255);
+                const int lum=std::max({std::max(0,rr-24),std::max(0,gg-20),std::max(0,bb-48)});
+                if (lum>12)
+                {
+                    const unsigned a=unsigned(std::min(255,lum*255/70));
+                    auto& dst=r.px[(titleY+row)*r.w+s::stepTitleX+col];
+                    const unsigned dr=(dst>>16)&255, dg=(dst>>8)&255, db=dst&255;
+                    dst=0xff000000u|((unsigned(rr)*a+dr*(255-a))/255)<<16
+                        |((unsigned(gg)*a+dg*(255-a))/255)<<8|((unsigned(bb)*a+db*(255-a))/255);
+                }
+            }
+        r.tile(controls::stepNumber,std::clamp(focus,0,31),s::stepNumberX,
+               s::stripY+(s::stripH-controls::stepNumber.h)/2);
+        r.tile(controls::length,std::clamp(int(v.steps)-1,0,31),s::lengthX,
+               s::stripY+(s::stripH-controls::length.h)/2);
         drawTrace(r,v,s::traceX,s::traceY,s::traceW,s::traceH);
         drawTransport(r,compactHeader.transport,button,focus,v.steps,freshPlate);
+    }
+
+    void drawCompactCrest(const Raster& r,int frame)
+    {
+        namespace s=compactStrip;
+        image(Raster{crestScratch.data(),thorn::crest.w,thorn::crest.h},thorn::crest,frame,0,0);
+        // The crop matches the plate, so this scale does not stretch. A one-pixel swept bezel then trims the
+        // corners, the way the footer storm fills its aperture.
+        drawArea(r,crestScratch.data(),thorn::crest.w,s::crestSourceX,0,s::crestSourceW,thorn::crest.h,
+                 s::crest.x,s::crest.y,s::crest.w,s::crest.h);
+        r.key(s::crest.x,s::crest.y,s::crest.w,s::crest.h,slink::keys::Face::window,bg,1,false);
+    }
+
+    // Exact integer box-filter resample of an opaque Ink region into (dx, dy, dw, dh).
+    static void drawArea(const Raster& r,const Ink* src,int srcStride,int sx,int sy,int sw,int sh,
+                         int dx,int dy,int dw,int dh)
+    {
+        const unsigned weightTotal=unsigned(sw)*unsigned(sh);
+        for (int y=0; y<dh; ++y)
+        {
+            const int yLo=y*sh, yHi=(y+1)*sh;
+            const int iy0=yLo/dh, iy1=std::min(sh,(yHi+dh-1)/dh);
+            Ink* dest=r.px+(dy+y)*r.w+dx;
+            for (int x=0; x<dw; ++x)
+            {
+                const int xLo=x*sw, xHi=(x+1)*sw;
+                const int ix0=xLo/dw, ix1=std::min(sw,(xHi+dw-1)/dw);
+                unsigned red=0, green=0, blue=0;
+                for (int iy=iy0; iy<iy1; ++iy)
+                {
+                    const unsigned wy=unsigned(std::min((iy+1)*dh,yHi)-std::max(iy*dh,yLo));
+                    const Ink* row=src+(sy+iy)*srcStride+sx;
+                    for (int ix=ix0; ix<ix1; ++ix)
+                    {
+                        const unsigned wx=unsigned(std::min((ix+1)*dw,xHi)-std::max(ix*dw,xLo));
+                        const unsigned wt=wx*wy;
+                        const Ink c=row[ix];
+                        red+=((c>>16)&255)*wt; green+=((c>>8)&255)*wt; blue+=(c&255)*wt;
+                    }
+                }
+                dest[x]=0xff000000u|((red+weightTotal/2)/weightTotal)<<16
+                        |((green+weightTotal/2)/weightTotal)<<8|((blue+weightTotal/2)/weightTotal);
+            }
+        }
+    }
+
+    // clearDistance drops resampled pixels still near the card fill (16,16,27), so a mark can sit on a key.
+    static void drawAreaBytes(const Raster& r,const unsigned char* srcBytes,int srcStride,int sx,int sy,int sw,int sh,
+                              int dx,int dy,int dw,int dh,int clearDistance=0)
+    {
+        const unsigned weightTotal=unsigned(sw)*unsigned(sh);
+        for (int y=0; y<dh; ++y)
+        {
+            const int yLo=y*sh, yHi=(y+1)*sh;
+            const int iy0=yLo/dh, iy1=std::min(sh,(yHi+dh-1)/dh);
+            Ink* dest=r.px+(dy+y)*r.w+dx;
+            for (int x=0; x<dw; ++x)
+            {
+                const int xLo=x*sw, xHi=(x+1)*sw;
+                const int ix0=xLo/dw, ix1=std::min(sw,(xHi+dw-1)/dw);
+                unsigned red=0, green=0, blue=0;
+                for (int iy=iy0; iy<iy1; ++iy)
+                {
+                    const unsigned wy=unsigned(std::min((iy+1)*dh,yHi)-std::max(iy*dh,yLo));
+                    const unsigned char* row=srcBytes+4*((sy+iy)*srcStride+sx);
+                    for (int ix=ix0; ix<ix1; ++ix)
+                    {
+                        const unsigned wx=unsigned(std::min((ix+1)*dw,xHi)-std::max(ix*dw,xLo));
+                        const unsigned wt=wx*wy;
+                        Ink c=0;
+                        std::memcpy(&c,row+4*ix,sizeof(c));
+                        red+=((c>>16)&255)*wt; green+=((c>>8)&255)*wt; blue+=(c&255)*wt;
+                    }
+                }
+                const unsigned rr=(red+weightTotal/2)/weightTotal;
+                const unsigned gg=(green+weightTotal/2)/weightTotal;
+                const unsigned bb=(blue+weightTotal/2)/weightTotal;
+                if (clearDistance && std::abs(int(rr)-16)+std::abs(int(gg)-16)+std::abs(int(bb)-27) <= clearDistance)
+                    continue;
+                dest[x]=0xff000000u|(rr<<16)|(gg<<8)|bb;
+            }
+        }
     }
 
     // An opaque baked frame at 1/n size: each output pixel averages an n x n block, rounded. The frame is
@@ -279,8 +401,10 @@ private:
         }
     }
     static_assert(!thorn::face.alpha && 2*compactStrip::face.w <= thorn::face.w && 2*compactStrip::face.h <= thorn::face.h);
-    static_assert(!thorn::crest.alpha && compactStrip::crestReduction*compactStrip::crest.w <= thorn::crest.w &&
-                  compactStrip::crestReduction*compactStrip::crest.h <= thorn::crest.h);
+    static_assert(!thorn::crest.alpha && compactStrip::crestSourceX+compactStrip::crestSourceW <= thorn::crest.w);
+    static_assert(compactStrip::stepPlate.y <= compactHeader.transport.y &&
+                  compactStrip::stepPlate.y + compactStrip::stepPlate.h ==
+                      compactHeader.transport.y + compactHeader.transport.h);
 
     // The baked plate row under a score row. Without the artwork the rows above the pitch rail move up
     // and the rail's rows stretch over the height the header gave up.
@@ -335,6 +459,20 @@ private:
             if (!freshPlate && compact) r.box(t.x,t.y,t.w,t.h,bg);
             else if (!freshPlate) restore(r,t.x,t.y,t.w,t.h);
             r.tile(controls::transport,mode,t.x,t.y);
+            if (compact)
+            {
+                // The baked transport tile sits on the full-art Step card; trim its outer purple corners on bg.
+                static constexpr uint8_t trim[29][2] = {
+                    {6,14},{4,12},{2,10},{2,9},{1,7},{1,6},{0,4},{0,3},{0,2},{0,1},{0,1},{0,1},
+                    {0,0},{0,0},{0,0},{0,0},{0,0},{0,0},
+                    {1,0},{1,0},{2,0},{3,0},{4,0},{6,1},{7,1},{8,1},{10,2},{12,3},{14,5}
+                };
+                for (int j=0; j<t.h; ++j)
+                {
+                    if (trim[j][0]) r.box(t.x,t.y+j,trim[j][0],1,bg);
+                    if (trim[j][1]) r.box(t.x+t.w-trim[j][1],t.y+j,trim[j][1],1,bg);
+                }
+            }
             for (int y=0; y<2; ++y)
                 std::copy_n(r.px+(t.y+22+y)*r.w+t.x,t.w,transportUnderlay[y].begin());
             lastTransport = mode;

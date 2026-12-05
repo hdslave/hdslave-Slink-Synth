@@ -58,9 +58,10 @@ struct ActionButton
 constexpr ActionButton transportButton{624,60,81,29}, regenButton{gridLeft+gridWidth-controls::regen.w,55,controls::regen.w,controls::regen.h},
                        patternSetupButton{regenButton.x,82,regenButton.w,17};
 
-// Tapping the smiley folds the artwork away. The header becomes one strip with the crown playing small in it,
-// every page moves up by compactLift rows, and the XY pads, plots and pitch rail take the extra height. The
-// lightning stays in the footer.
+// Tapping the smiley folds the artwork away. The header becomes one 30-pixel strip (y = 2..31), with two
+// background rows above it and two below, holding the SLINK wordmark and seed on one key, a framed crown,
+// the step counter, Play, Regen, Edit and a half-size smiley. Every page moves up by compactLift rows, and
+// the XY pads, plots and pitch rail take the extra height. The lightning stays in the footer.
 constexpr int compactLift = 66, compactTop = bodyTop - compactLift;
 // The header's keys and their hit areas, with and without the artwork.
 struct HeaderLayout
@@ -68,19 +69,57 @@ struct HeaderLayout
     ActionButton transport, regen, edit, faceHit;
 };
 inline constexpr HeaderLayout fullHeader{transportButton, regenButton, patternSetupButton, {720,0,55,51}};
-inline constexpr HeaderLayout compactHeader{{546,3,81,29}, {632,4,controls::regen.w,controls::regen.h},
-                                            {689,4,controls::regen.w,controls::regen.h}, {743,0,37,compactTop}};
 namespace compactStrip
 {
-inline constexpr ActionButton seedPlate{6,2,174,30}, stepPlate{334,2,206,30}, face{745,2,30,29};
-// The crown at a third of its size, centred in the gap between the seed and step plates.
-inline constexpr int crestReduction = 3;
-inline constexpr ActionButton crest{seedPlate.x+seedPlate.w+(stepPlate.x-seedPlate.x-seedPlate.w-thorn::crest.w/crestReduction)/2,
-                                    seedPlate.y, thorn::crest.w/crestReduction, thorn::crest.h/crestReduction};
-static_assert(crest.h == seedPlate.h && crest.x+crest.w <= stepPlate.x);
-inline constexpr int seedDigitsX = 52, seedBarsX = 104, stepTitleX = 342, stepNumberX = 378, lengthX = 422,
-                     traceX = 452, traceY = 6, traceW = 77, traceH = 23;
+inline constexpr int stripY = 2, stripH = 30;
+// One key from the old wordmark plate through the seed plate, including the gap that separated them.
+inline constexpr ActionButton identity{6,stripY,264,stripH};
+// Seed taps stay on the barcode side. The wordmark itself does not recall a seed.
+inline constexpr ActionButton seedPlate{126,stripY,identity.x+identity.w-126,stripH};
+// The crown plate. Its picture is a uniform crop of the 332x90 crown, drawn to the plate edges.
+inline constexpr ActionButton crest{275,stripY,83,stripH},
+                              stepPlate{363,stripY,176,stripH},
+                              face{744,stripY,30,29};
+inline constexpr int crestSourceW = (crest.w * thorn::crest.h + crest.h / 2) / crest.h;
+inline constexpr int crestSourceX = (thorn::crest.w - crestSourceW) / 2;
+// The SLINK wordmark slice in thorn::backdrop (165x26 at 10,11), uniformly reduced to 108x17.
+inline constexpr int logoSourceX = 10, logoSourceY = 11, logoSourceW = 165, logoSourceH = 26;
+inline constexpr int logoDrawH = 17;
+inline constexpr int logoDrawW = (logoDrawH * logoSourceW + logoSourceH / 2) / logoSourceH;
+inline constexpr int logoDrawX = identity.x + 9;
+inline constexpr int logoDrawY = stripY + (stripH - logoDrawH) / 2;
+// The label, number and barcode sit with the wordmark. Three pixels closer than the first shared plate.
+inline constexpr int seedNudge = -6;
+inline constexpr int seedTitleX = seedPlate.x + 7 + seedNudge;
+inline constexpr int seedDigitsX = seedTitleX + controls::seedTitle.w + 4;
+inline constexpr int seedBarsX = seedDigitsX + 4 * controls::hexDigit.w + 3;
+inline constexpr int stepTitleX = stepPlate.x + 7;
+inline constexpr int stepNumberX = stepTitleX + controls::stepTitle.w + 4;
+inline constexpr int lengthX = stepNumberX + controls::stepNumber.w + 4;
+inline constexpr int traceX = lengthX + controls::length.w + 4;
+inline constexpr int traceY = stripY + 4, traceH = stripH - 8;
+inline constexpr int traceW = stepPlate.x + stepPlate.w - 8 - traceX;
+static_assert(stripY > 0 && stripY + stripH + stripY == compactTop);
+static_assert(crestSourceW == 249 && crestSourceX == 41 && crest.w * thorn::crest.h == crestSourceW * crest.h);
+static_assert(crestSourceX + crestSourceW <= thorn::crest.w);
+static_assert(logoDrawW == 108 && logoDrawX + logoDrawW + 2 <= seedTitleX);
+static_assert(seedPlate.x > identity.x && seedPlate.x + seedPlate.w == identity.x + identity.w);
+static_assert(identity.x + identity.w + 5 == crest.x && crest.x + crest.w + 5 == stepPlate.x);
+static_assert(seedBarsX + 15 * 3 + 2 <= seedPlate.x + seedPlate.w - 6);
+static_assert(traceW >= 48 && traceX + traceW <= stepPlate.x + stepPlate.w - 6);
+static_assert(face.y == stripY && face.y + face.h <= stripY + stripH);
+static_assert(2 * face.w <= thorn::face.w && 2 * face.h <= thorn::face.h);
 }
+inline constexpr HeaderLayout compactHeader{{544,compactStrip::stripY + 1,81,controls::transport.h},
+                                            {630,compactStrip::stripY,controls::regen.w,compactStrip::stripH},
+                                            {688,compactStrip::stripY,controls::regen.w,compactStrip::stripH},
+                                            compactStrip::face};
+static_assert(compactStrip::stepPlate.x + compactStrip::stepPlate.w + 5 == compactHeader.transport.x &&
+              compactHeader.transport.x + compactHeader.transport.w + 5 == compactHeader.regen.x &&
+              compactHeader.regen.x + compactHeader.regen.w + 5 == compactHeader.edit.x &&
+              compactHeader.edit.x + compactHeader.edit.w + 3 == compactStrip::face.x);
+static_assert(compactHeader.transport.y >= compactStrip::stripY &&
+              compactHeader.transport.y + compactHeader.transport.h == compactStrip::stripY + compactStrip::stripH);
 
 struct Raster : hdui::Raster
 {
@@ -210,12 +249,45 @@ struct Raster : hdui::Raster
         }
     }
 
-    void key(int x,int y,int width,int height,slink::keys::Face face,Ink well=bg) const
+    void key(int x,int y,int width,int height,slink::keys::Face face,Ink well=bg,int trim=slink::keys::windowInset,bool contact=true) const
     {
         if (face != slink::keys::Face::window) box(x,y,width,height,well);
         slink::keys::key(x,y,width,height,1,face,[&](int xx,int yy,int w,int h,Ink ink) {
             box(xx,yy,w,h,ink);
-        });
+        }, trim, 0, 14, contact);
+    }
+
+    // Same swept-shoulder geometry as slink::keys::key, with a custom enamel and rim palette.
+    void tintedKey(int x,int y,int width,int height,Ink top,Ink foot,Ink crown,Ink lip) const
+    {
+        box(x,y,width,height,bg);
+        const int shoulder = std::max(1, std::min({14, width / 5, height / 2}));
+        const int heel = std::max(1, shoulder / 3);
+        const auto sweep = [](int radius, int depth) {
+            const int d = std::max(0, radius - depth);
+            return (d * d + radius / 2) / radius;
+        };
+        for (int j = 0; j < height; ++j)
+        {
+            const int fromFoot = height - 1 - j;
+            const int left = std::max(sweep(heel, j), sweep(shoulder, fromFoot));
+            const int right = width - std::max(sweep(shoulder, j), sweep(heel, fromFoot));
+            const int t = 256 * j / (height - 1);
+            const Ink rim = slink::keys::shade(crown, lip, t);
+            if (j == 0 || fromFoot == 0)
+                box(x + left, y + j, right - left, 1, rim);
+            else
+            {
+                box(x + left, y + j, 1, 1, rim);
+                const Ink enamel = slink::keys::shade(top, foot, std::min(256, t * 3 / 2));
+                box(x + left + 1, y + j, right - left - 2, 1, enamel);
+                box(x + right - 1, y + j, 1, 1, slink::keys::shade(rim, foot, 90));
+            }
+        }
+        const int gleam = std::min(width / 4, 16);
+        box(x + heel + 1, y, gleam, 1, slink::keys::shade(crown, 0xffffffffu, 64));
+        const int contact = std::min(width / 5, 12);
+        box(x + width - heel - contact - 2, y + height - 2, contact, 1, slink::keys::shade(lip, crown, 80));
     }
 
 };
@@ -274,11 +346,11 @@ public:
             if (y < 0 || y >= compactTop) return Header::none;
             if (compactStrip::crest.contains(x,y)) return Header::crest;
             if (h.edit.contains(x,y)) return Header::edit;
-            if (x >= compactStrip::stepPlate.x && x < compactStrip::traceX) return Header::counter;
+            if (compactStrip::stepPlate.contains(x,y) && x < compactStrip::traceX) return Header::counter;
             if (h.transport.contains(x,y)) return Header::transport;
             if (h.regen.contains(x,y)) return Header::regen;
-            if (x >= 7 && x < compactStrip::seedBarsX-4) return Header::seedBack;
-            if (x >= compactStrip::seedBarsX-4 && x < compactStrip::seedPlate.x+compactStrip::seedPlate.w) return Header::seed;
+            if (compactStrip::seedPlate.contains(x,y))
+                return x < compactStrip::seedBarsX-3 ? Header::seedBack : Header::seed;
             return Header::none;
         }
         if (x>=186 && x<518 && y>=6 && y<96) return Header::crest;
@@ -631,7 +703,7 @@ public:
                 constexpr auto& plate = compactStrip::stepPlate;
                 constexpr auto& transport = compactHeader.transport;
                 if (tf.stepHeader)
-                    rects[count++] = {plate.x, plate.y, uint16_t(transport.x+transport.w-plate.x), uint16_t(plate.h+1)};
+                    rects[count++] = {plate.x, plate.y, uint16_t(transport.x+transport.w-plate.x), uint16_t(plate.h)};
                 if (tf.crest) rects[count++] = screenRect(compactStrip::crest);
                 if (tf.face) rects[count++] = screenRect(compactStrip::face);
             }

@@ -22,7 +22,7 @@ inline Color shade(Color a, Color b, int amount)
 // The shoulder sweeps farther on the leading edge. A brushed bevel catches light
 // at the crown, then falls into a darker seam along the opposite edge.
 template<class Fill>
-void key(int x, int y, int w, int h, int scale, Face face, Fill fill, int trim = windowInset, int cut = 0, int maxShoulder = 14)
+void key(int x, int y, int w, int h, int scale, Face face, Fill fill, int trim = windowInset, int cut = 0, int maxShoulder = 14, bool contact = true)
 {
     if (w < 4 * scale || h < 4 * scale) return;
     const bool note = face == Face::note || face == Face::noteFocus;
@@ -79,11 +79,11 @@ void key(int x, int y, int w, int h, int scale, Face face, Fill fill, int trim =
     const int gleam = std::min(w / 4, 16 * scale);
     fill(x + heel + scale, y, gleam, scale,
          lit ? 0xffe1ebff : note ? 0xff524c60 : 0xff908b9f);
-    if (!note && h >= 11 * scale)
+    if (contact && !note && h >= 11 * scale)
     {
-        const int contact = std::min(w / 5, 12 * scale);
-        fill(x + w - heel - contact - 2 * scale, y + h - 2 * scale,
-             contact, scale, lit ? 0xff93aaff : 0xff514b67);
+        const int mark = std::min(w / 5, 12 * scale);
+        fill(x + w - heel - mark - 2 * scale, y + h - 2 * scale,
+             mark, scale, lit ? 0xff93aaff : 0xff514b67);
     }
 }
 

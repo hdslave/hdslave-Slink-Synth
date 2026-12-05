@@ -4782,8 +4782,8 @@ void testSp16CompactArt(const std::string& folder)
     CHECK(!smiley(745, 54));  // the gap above Regen stays dead
     CHECK(smiley(746, 20));
     CHECK(ui->render(a.plugin, &surface, false));
-    // The crown moved into the strip: a third of its size (110x30 at 202,2) between the seed and the step
-    // plates, with the page background on either side of it. The lightning stays in the footer.
+    // The strip is y = 2..31: two background rows above and below. The wordmark and seed share one key, and
+    // the crown fills its plate to the edges between that key and Step, with background in the gap beside it.
     const auto plainArea = [&](int left, int top, int right, int bottom) {
         bool plain = true;
         for (int y=top; y<bottom; ++y)
@@ -4791,19 +4791,20 @@ void testSp16CompactArt(const std::string& folder)
                 plain &= pixels[y*stride+x] == 0xff080812u;
         return plain;
     };
-    CHECK(plainArea(181, 0, 202, 34) && plainArea(312, 0, 334, 34));
-    CHECK(plainArea(202, 0, 312, 2) && plainArea(202, 32, 312, 34));
-    CHECK(!plainArea(202, 2, 212, 32) && !plainArea(302, 2, 312, 32) && !plainArea(202, 2, 312, 4) && !plainArea(202, 30, 312, 32));
+    CHECK(plainArea(6, 0, 774, 2) && plainArea(6, 32, 774, 34));
+    CHECK(plainArea(270, 2, 275, 32));
+    CHECK(!plainArea(6, 2, 121, 32) && !plainArea(121, 12, 126, 20));
+    CHECK(!plainArea(275, 2, 358, 32) && !plainArea(300, 12, 330, 22));
     // The storm's footer aperture (168x33 at 127,249) as on the full-art Perform page.
     bool sameStorm = true;
     for (int y=249; y<282; ++y)
         for (int x=127; x<295; ++x)
             sameStorm &= pixels[y*stride+x] == full[0][y*780+x];
     CHECK(sameStorm && !plainArea(127, 250, 295, 281));
-    // A tap on the small crown holds the camera, as on the full one; the gap beside it stays dead.
-    CHECK(smiley(257, 17));
-    CHECK(smiley(257, 17));
-    CHECK(!smiley(190, 17));
+    // A tap on the framed crown holds the camera, as on the full one; the gap beside it stays dead.
+    CHECK(smiley(316, 17));
+    CHECK(smiley(316, 17));
+    CHECK(!smiley(272, 17));
     for (int page=0; page<6; ++page)
     {
         open(page);
@@ -4856,9 +4857,9 @@ void testSp16CompactArt(const std::string& folder)
     CHECK(ui->knobs(a.plugin, ids, label) && std::string(label) == "Pattern");
     CHECK(ui->knobs(a.plugin, ids, label));
     const uint32_t firstBank = ids[0];
-    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 360, 16));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 420, 16));
     CHECK(ui->knobs(a.plugin, ids, label) && ids[0] != firstBank);
-    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 360, 16));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 420, 16));
     CHECK(ui->knobs(a.plugin, ids, label) && ids[0] == firstBank);
     std::vector<float> left, right;
     auto stopped = [] (uint64_t) { return Transport { false, 120.0, 0.0 }; };
@@ -4868,7 +4869,7 @@ void testSp16CompactArt(const std::string& folder)
     CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 660, 16));
     a.render(8000, 64, left, right, [](uint64_t at) { return playingFrom(0,120,44100,8000+at); });
     CHECK(int(a.value("Seed")) != original);
-    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 30, 16));
+    CHECK(ui->touch(a.plugin, SIXTEEN_TOUCH_DOWN, 150, 16));
     a.render(8000, 64, left, right, [](uint64_t at) { return playingFrom(0,120,44100,16000+at); });
     CHECK(int(a.value("Seed")) == original);
     a.render(256, 64, left, right, stopped);
