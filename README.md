@@ -31,18 +31,18 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 
 | Platform | Packaged build |
 | --- | --- |
-| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.21 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-MPC-Sample.zip) |
+| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.22 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/mpc-v0.9.22/Slink-0.9.22-MPC-Sample.zip) |
 | SP-16 with hdslaveOS-SP16 | [Slink 0.9.21 for hdslaveOS-SP16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-SP-16.zip) |
 | macOS, Apple Silicon and Intel | [Slink 0.9.24 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.24/Slink-0.9.24-macOS-universal.zip) |
 | Windows x64 | [Slink 0.9.24 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.24/Slink-0.9.24-Windows-x64.zip) |
 
-Release notes: [0.9.24 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.24) · [0.9.21 for MPC Sample and SP-16](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · SHA-256 checksums: [0.9.24](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.24/SHA256SUMS.txt) · [0.9.21](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
+Release notes: [0.9.24 for macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.24) · [0.9.22 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/mpc-v0.9.22) · [0.9.21 for SP-16](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21) · SHA-256 checksums: [0.9.24](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.24/SHA256SUMS.txt) · [0.9.22](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/mpc-v0.9.22/SHA256SUMS.txt) · [0.9.21](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/SHA256SUMS.txt)
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
 On MPC, open **Step Edit** to select and audition steps. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. Desktop 0.9.22 lets a touch screen play two XY pads at once, one finger each. [Desktop controls and installation](mac-clap/README.md)
 
-Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.21).
+Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.22).
 
 On hdslaveOS 0.11.0, select **Stage → PANEL** to open Slink’s custom screen. Edit opens the host parameter list. On hdslaveOS 0.7.1, the custom screen also opens directly in Edit. Both use the `melodee.screen/1` extension. An MPC instance that has never received a screen callback uses 413,832 fewer bytes than in 0.5.3. It creates the page on first use.
 
@@ -99,7 +99,7 @@ in a few ms when the gate shuts.
 Each **Speed** knob goes from four beats per cycle to an eighth of a beat per cycle and follows the host BPM.
 Virtual detents lock the cycle to **1/1**, **3/4**, **1/2**, or **1/3** of a beat, with continuous speeds in between.
 Both LFOs run when playing notes with transport stopped. Each Amount starts at zero.
-On MPC 0.9.21, each LFO also has a Shape row. Select it with the wheel or turn the assigned pot to choose sine, triangle, square, rising ramp or falling ramp. The panel shows one cycle of the selected wave. Older projects open with both shapes set to sine.
+Since MPC 0.9.21, each LFO also has a Shape row. Select it with the wheel or turn the assigned pot to choose sine, triangle, square, rising ramp or falling ramp. The panel shows one cycle of the selected wave. Older projects open with both shapes set to sine.
 
 While the song plays they keep to its place: a Play or a jump sets them on it, and so does the place drifting more
 than 0.0025 of a quarter from their own count (MTC's speed trim adds up; before 0.8.2 they drifted off the song
@@ -290,7 +290,7 @@ These come from the applet's code and are kept so the plug-in plays what the mod
 
 ## The screen
 
-The controls below apply to Slink 0.9.21 for MPC Sample.
+The controls below apply to Slink 0.9.22 for MPC Sample.
 
 Slink’s MPC panel opens in **Press Plate**: a stamped cobalt and aluminium panel with a lime melting smiley, whose drips jump on a
 four-step downbeat or an accented gate. A wide blue-chrome Slink wordmark fills the header. The silver surfaces have a fine horizontal grain, with antialiased labels and readouts. The three satin-chrome dials have a white pointer and a cobalt value arc. **Blacklight Transfer** pairs the chrome title with a navy header, a glossy lime smiley ticket and a recessed pitch roll. Antialiased type and shaded control panels carry across the dark pages.
