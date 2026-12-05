@@ -113,7 +113,7 @@ struct Plugin
     std::atomic<bool> redraw16Pending { false };
     std::atomic<bool> remoteStale { false };
     enum class ScreenEvKind : uint8_t { GestureBegin, ParamValue, GestureEnd };
-    // hostSets: how many host values its parameter had had when the page set this one (see yieldRows).
+    // hostSets: how many host values its parameter had had when the page set this one (see hostRows).
     struct ScreenEv { ScreenEvKind kind; uint32_t paramId; float value; uint32_t recall; uint32_t hostSets; };
     static constexpr uint32_t screenQueueMask = 255;
     ScreenEv screenQueue[screenQueueMask + 1] {};
@@ -289,8 +289,9 @@ inline void countHostSet (Plugin& p, int row)
 
 // A value the host sets in this block or flush is newer than one the page set before it, so the host's wins: the page's
 // report of that parameter is dropped. Told to the host first, the page's older value would leave the host's copy on it
-// while the engine plays the host's. Called before the page's reports go out: in tellHost for a block, at a flush's start.
-__attribute__ ((noinline)) void yieldRows (Plugin& p, const clap_input_events* in)
+// while the engine plays the host's. These are the rows the host sets in `in` (SP-16 counts them, as handle() does):
+// tellHost leaves them out of a block's reports, and a flush drops them at its start.
+__attribute__ ((noinline)) uint64_t hostRows ([[maybe_unused]] Plugin& p, const clap_input_events* in)
 {
     uint64_t rows = 0;
     const uint32_t count = in->size (in);
@@ -307,8 +308,7 @@ __attribute__ ((noinline)) void yieldRows (Plugin& p, const clap_input_events* i
         countHostSet (p, row);
 #endif
     }
-    if (rows != 0)
-        p.outgoing.fetch_and (~rows, std::memory_order_relaxed);
+    return rows;
 }
 
 #ifdef TBMPC_SP16
@@ -331,23 +331,32 @@ inline void yieldToHost (Plugin& p, const clap_input_events* in)
     waiting = panelWaits (p, tail) || waiting;
 #endif
     if (waiting && in != nullptr)
-        yieldRows (p, in);
+        if (const uint64_t rows = hostRows (p, in); rows != 0)
+            p.outgoing.fetch_and (~rows, std::memory_order_relaxed);
 }
 
 // The values and gestures the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
-// `in`: the host's events still to come in this block, whose values win over the page's (see yieldRows).
+// `in`: the host's events still to come in this block, whose values win over the page's (see hostRows).
 void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
 {
+    uint64_t hostSet = 0; // the host's rows, once read
+    bool read = false;
 #ifdef TBMPC_SP16
     // Sent only up to the queue's end as read here, before this block's host values are counted: a panel value queued
     // after it is judged by the next call, once handle() has counted them too.
     uint32_t tail;
     const bool waits = panelWaits (p, tail);
     if (in != nullptr && (waits || p.outgoing.load (std::memory_order_relaxed) != 0))
-        yieldRows (p, in);
-    in = nullptr;
+    {
+        hostSet = hostRows (p, in);
+        read = true;
+    }
     if (out == nullptr)
+    {
+        if (hostSet != 0)
+            p.outgoing.fetch_and (~hostSet, std::memory_order_relaxed);
         return;
+    }
     uint32_t head = p.screenQueueHead.load (std::memory_order_relaxed);
     const uint32_t before = head;
     while (head != tail)
@@ -388,11 +397,17 @@ void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events
 #endif
     if (p.outgoing.load (std::memory_order_relaxed) == 0)
         return;
-    if (in != nullptr)
-        yieldRows (p, in);
     if (out == nullptr)
+    {
+        yieldToHost (p, in);
         return;
+    }
+    // Taken before the host's rows are left out: a page edit made after this waits for the next call, which judges it by
+    // that call's values. (Dropping the host's rows from `outgoing` first, an edit made between that and this would be
+    // told here while the host's value later in this block wins.)
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
+    if (in != nullptr)
+        rows &= ~(read ? hostSet : hostRows (p, in));
     bool refused = false;
     for (uint32_t i = 0; rows != 0; ++i, rows >>= 1)
     {
