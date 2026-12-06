@@ -17,7 +17,7 @@
   </tr>
 </table>
 
-[See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
+[Annotated interface guide](#annotated-interface) · [See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
 
 ## Donate
 
@@ -67,7 +67,15 @@ The drum map and bank rule of 0.9.0 (see [MIDI notes and pads](#midi-notes-and-p
 
 ## Controls
 
-In the order Melodee's Edit page lists them, three to a page.
+### Annotated interface
+
+The desktop CLAP and VST3 panel shows all 36 synth parameters in one window. The control map uses the actual Slink desktop capture (0.9.22), with side labels pointing to the seed and transport controls, step editor and each parameter in Perform, Voice, Glide, LFO, Pattern and Clock. Each bank is enlarged below the full panel for readability.
+
+[![Annotated Slink desktop interface with arrows to each of the 36 synth parameters and step-editing controls](docs/slink-desktop-control-map.webp)](docs/slink-desktop-control-map.webp)
+
+*Click the image for the full-size guide.* The parameter functions carry across editions, but the MPC Sample and SP-16 arrange their controls differently; see [the hardware screen guide](docs/screen.md) for those layouts.
+
+The tables below follow the order Melodee's Edit page lists the controls, three to a page.
 
 ### The voice (the 303's panel)
 
