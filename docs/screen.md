@@ -40,7 +40,7 @@ On any page, **Edit** below **Regen** switches the encoders to Pattern Generatio
 
 ### Compact view
 
-Slink 0.9.23 folds the artwork away when the smiley is tapped. These six captures are the same 16-step pattern as above, at 780 × 285, with the header as one strip: the SLINK wordmark and seed on one key, the crown filling its plate, then the step counter, Play, Regen, Edit and a half-size smiley.
+Slink 0.9.25 folds the artwork away when the smiley is tapped. These six captures are the same 16-step pattern as above, at 780 × 285, with the header as one strip: the SLINK wordmark and seed on one key, the crown filling its plate, then the step counter, Play, Regen, Edit and a half-size smiley.
 
 | Pattern | Voice |
 | --- | --- |
