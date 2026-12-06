@@ -73,7 +73,11 @@ The desktop CLAP and VST3 panel shows all 36 synth parameters in one window. The
 
 [![Annotated Slink desktop interface with arrows to each of the 36 synth parameters and step-editing controls](docs/slink-desktop-control-map.webp)](docs/slink-desktop-control-map.webp)
 
-*Click the image for the full-size guide.* The parameter functions carry across editions, but the MPC Sample and SP-16 arrange their controls differently; see [the hardware screen guide](docs/screen.md) for those layouts.
+*Click the image for the full-size guide.* The parameter functions carry across editions. On SP-16 the same controls are the touch page plus six encoders, and the smiley folds the header:
+
+[![Annotated Slink SP-16 page, with the full header, the compact strip, and the encoders for every page](docs/slink-sp16-control-map.webp)](docs/slink-sp16-control-map.webp)
+
+*Click the image for the full-size SP-16 guide.* MPC Sample arranges the same controls on its own screen; see [the hardware screen guide](docs/screen.md).
 
 The tables below follow the order Melodee's Edit page lists the controls, three to a page.
 
