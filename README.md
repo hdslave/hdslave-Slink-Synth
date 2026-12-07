@@ -17,7 +17,7 @@
   </tr>
 </table>
 
-[Annotated interface guide](#annotated-interface) · [See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
+[Annotated control guides](#annotated-interface) · [See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
 
 ## Donate
 
@@ -69,7 +69,11 @@ The drum map and bank rule of 0.9.0 (see [MIDI notes and pads](#midi-notes-and-p
 
 ### Annotated interface
 
-The desktop CLAP and VST3 panel shows all 36 synth parameters in one window. The control map uses the actual Slink desktop capture (0.9.22), with side labels pointing to the seed and transport controls, step editor and each parameter in Perform, Voice, Glide, LFO, Pattern and Clock. Each bank is enlarged below the full panel for readability.
+**MPC Sample 0.9.25.** On Voice, scroll to **LFO Shape** to select the cutoff waveform. On Tone, the same row selects the pitch waveform. Each LFO offers sine, triangle, square, rising ramp and falling ramp. The guide shows a square cutoff LFO and a rising pitch LFO. [Open the MPC control guide and parameter sheets](docs/control-guides/mpc/README.md).
+
+[![Slink MPC Pattern and Step Edit screens with side labels, plus Voice and Tone scrolled to their independent LFO Shape controls](docs/control-guides/mpc/overview.webp)](docs/control-guides/mpc/README.md)
+
+The desktop CLAP and VST3 panel shows all 36 synth parameters in one window. The panel captured in desktop 0.9.22 has the same control layout in 0.9.25, with side labels pointing to the seed and transport controls, step editor and each parameter in Perform, Voice, Glide, LFO, Pattern and Clock. Each bank is enlarged below the full panel for readability.
 
 [![Annotated Slink desktop interface with arrows to each of the 36 synth parameters and step-editing controls](docs/slink-desktop-control-map.webp)](docs/slink-desktop-control-map.webp)
 
@@ -77,7 +81,7 @@ The desktop CLAP and VST3 panel shows all 36 synth parameters in one window. The
 
 [![Annotated Slink SP-16 page, with the full header, the compact strip, and the encoders for every page](docs/slink-sp16-control-map.webp)](docs/slink-sp16-control-map.webp)
 
-*Click the image for the full-size SP-16 guide.* MPC Sample arranges the same controls on its own screen; see [the hardware screen guide](docs/screen.md).
+*Click the image for the full-size SP-16 guide.* [Hardware screen gallery and navigation](docs/screen.md)
 
 The tables below follow the order Melodee's Edit page lists the controls, three to a page.
 

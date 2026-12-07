@@ -52,6 +52,30 @@ Slink 0.9.25 folds the artwork away when the smiley is tapped. These six capture
 
 ## Silver panel on MPC
 
+These captures show all six pages in Slink 0.9.25. On Voice and Tone, turn the wheel down to **LFO Shape**. Turn K1 to choose the waveform for that page. [Annotated MPC guide and parameter sheets](control-guides/mpc/README.md)
+
+<table>
+  <tr><th>Pattern</th><th>Step Edit</th></tr>
+  <tr>
+    <td><a href="control-guides/mpc/pattern.webp"><img src="control-guides/mpc/pattern.webp" alt="A generated 16-step pattern with note, gate, accent and slide lanes." width="320"></a></td>
+    <td><a href="control-guides/mpc/step-edit.webp"><img src="control-guides/mpc/step-edit.webp" alt="A selected note with pitch, accent and slide on K1–K3." width="320"></a></td>
+  </tr>
+  <tr><th>Voice · cutoff LFO</th><th>Tone · pitch LFO</th></tr>
+  <tr>
+    <td><a href="control-guides/mpc/cutoff-lfo-shape.webp"><img src="control-guides/mpc/cutoff-lfo-shape.webp" alt="The LFO Shape row is selected, with a square wave in the Voice header and K1 card." width="320"></a></td>
+    <td><a href="control-guides/mpc/pitch-lfo-shape.webp"><img src="control-guides/mpc/pitch-lfo-shape.webp" alt="The LFO Shape row is selected, with a rising ramp in the Tone header and K1 card." width="320"></a></td>
+  </tr>
+  <tr><th>TB-3PO</th><th>Clock</th></tr>
+  <tr>
+    <td><a href="control-guides/mpc/sequencer.webp"><img src="control-guides/mpc/sequencer.webp" alt="Seed and pattern generation settings beside the step sequence." width="320"></a></td>
+    <td><a href="control-guides/mpc/clock.webp"><img src="control-guides/mpc/clock.webp" alt="Clock division, swing, reset and theme above the step timings." width="320"></a></td>
+  </tr>
+</table>
+
+<details>
+<summary>Earlier animated gallery · Slink 0.8.0 in hdslaveOS Stage</summary>
+
+
 <table>
   <tr><th>Pattern</th><th>Voice</th></tr>
   <tr>
@@ -70,6 +94,8 @@ Slink 0.9.25 folds the artwork away when the smiley is tapped. These six capture
 </table>
 
 These images show Slink 0.8.0 in hdslaveOS Stage at twice the native resolution. [Watch all five pages in motion](slink-screen.webp) A faint horizontal grain runs through the silver title plate, step cells, parameter rows and knob panels. On Pattern, K1–K3 control Cutoff, Resonance and Env Mod. On Voice, they follow the selected row and the two below it.
+
+</details>
 
 Voice and Tone draw the filter response in lime on a plain charcoal field. The 1 kHz mark sits on the lower scale. Sequencer and Clock use the same charcoal behind the notes. Sequencer pairs the settings with a taller note display. Clock arranges its four settings in one row above a full-width score and swing indicator.
 
