@@ -52,7 +52,7 @@ Slink 0.9.25 folds the artwork away when the smiley is tapped. These six capture
 
 ## Silver panel on MPC
 
-These captures show all six pages in Slink 0.9.25. On Voice and Tone, turn the wheel down to **LFO Shape**. Turn K1 to choose the waveform for that page. [Annotated MPC guide and parameter sheets](control-guides/mpc/README.md)
+These captures show all six pages in Slink 0.9.25. [Watch the six-page playback](control-guides/mpc/pages.webp). On Voice and Tone, turn the wheel down to **LFO Shape**. Turn K1 to choose the waveform for that page. [Annotated MPC guide and parameter sheets](control-guides/mpc/README.md)
 
 <table>
   <tr><th>Pattern</th><th>Step Edit</th></tr>

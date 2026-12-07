@@ -11,9 +11,9 @@
     <th width="48%">macOS and Windows · CLAP and VST3</th>
   </tr>
   <tr>
-    <td align="center"><a href="docs/slink-screen.webp"><img src="docs/slink-screen.webp" alt="Slink cycling through Pattern, Voice, Tone, Sequencer, and Clock in hdslaveOS Stage"></a></td>
-    <td align="center"><a href="docs/slink-sp16.webp"><img src="docs/slink-sp16-thorn.webp" alt="Thorn Crown playing a sixteen-step pattern on hdslaveOS-SP16"></a></td>
-    <td align="center"><a href="docs/slink-desktop-0.9.11.webp"><img src="docs/desktop-loop.webp" alt="Slink on macOS with the chrome smiley, 16-step sequencer and six control groups"></a></td>
+    <td align="center"><a href="docs/control-guides/mpc/pages.webp"><img src="docs/control-guides/mpc/pages.webp" alt="Slink 0.9.25 playing through six MPC pages, with a square cutoff LFO on Voice and a rising pitch LFO on Tone"></a></td>
+    <td align="center"><a href="docs/slink-sp16-control-map.webp"><img src="docs/slink-sp16-compact-perform.webp" alt="Slink 0.9.25 on the SP-16 Perform page with its compact header and two touch pads"></a></td>
+    <td align="center"><a href="mac-clap/assets/thorn-crown-desktop.png"><img src="docs/slink-desktop-panel.webp" alt="Slink on macOS with the chrome smiley, 16-step sequencer and six control groups"></a></td>
   </tr>
 </table>
 
