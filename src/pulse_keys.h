@@ -35,22 +35,32 @@ void key(int x, int y, int w, int h, int scale, Face face, Fill fill, int trim =
     const Color foot = lit ? 0xff202751 : muted ? 0xff13131b : 0xff10101c;
     const Color crown = lit ? 0xffb5c7fe : note ? 0xff39364b : muted ? 0xff41404a : face == Face::step ? 0xff494359 : 0xff696579;
     const Color lip = lit ? 0xff6d81c6 : muted ? 0xff303039 : 0xff393447;
-    const auto sweep = [](int radius,int depth) {
+    // Exact ceil(2^32 / d) reciprocal for d >= 2 when n * d < 2^32.
+    const auto recip = [](int d) -> uint32_t {
+        return d > 1 ? (0xffffffffu / uint32_t(d)) + 1u : 0u;
+    };
+    const auto divFast = [](int n, int d, uint32_t inv) -> int {
+        return d > 1 ? int((uint64_t(uint32_t(n)) * inv) >> 32) : n;
+    };
+    const uint32_t invShoulder = recip(shoulder);
+    const uint32_t invHeel = recip(heel);
+    const uint32_t invH = recip(h - 1);
+    const auto sweep = [&](int radius, uint32_t invR, int depth) {
         const int d = std::max(0,radius - depth);
-        return (d*d + radius/2) / radius;
+        return divFast(d*d + radius/2, radius, invR);
     };
     for (int j = 0; j < h; ++j)
     {
         const int fromFoot = h - 1 - j;
-        const int left = std::max(sweep(heel,j), sweep(shoulder,fromFoot));
-        const int right = w - std::max(sweep(shoulder,j), sweep(heel,fromFoot));
+        const int left = std::max(sweep(heel,invHeel,j), sweep(shoulder,invShoulder,fromFoot));
+        const int right = w - std::max(sweep(shoulder,invShoulder,j), sweep(heel,invHeel,fromFoot));
         // The film is already on the surface. Trim its corners to the panel well.
         if (face == Face::window)
         {
             if (left > 0) fill(x, y + j, left, 1, 0xff080812);
             if (right < w) fill(x + right, y + j, w - right, 1, 0xff080812);
         }
-        const int t = 256 * j / (h - 1);
+        const int t = divFast(256 * j, h - 1, invH);
         const Color rim = bit && !lit ? shade(0xff393249,0xff181522,t) : shade(crown, lip, t);
         if (j < scale || fromFoot < scale)
             fill(x + left, y + j, right - left, 1, rim);

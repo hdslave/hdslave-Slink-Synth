@@ -27,18 +27,48 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace tbmpc
 {
 // 2^x to about 3e-6 relative, for x within +-30.
 inline float exp2Fast (float x)
 {
+#if defined(TBMPC_SP16) && defined(__arm__)
+    // ARMv7 VFPv3 vcvtr.s32.f32 rounds with the current FPSCR mode (nearest-even), matching std::rint
+    // for |x| <= 126 without calling the sysroot's soft-float libm rintf().
+    float roundedInt, xi;
+    asm ("vcvtr.s32.f32 %0, %2\n\t"
+         "vcvt.f32.s32  %1, %0"
+         : "=&t"(roundedInt), "=t"(xi)
+         : "t"(x));
+    int32_t n;
+    std::memcpy (&n, &roundedInt, sizeof (n));
+    const float f = x - xi;
+    const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+    const int32_t bits = (n + 127) << 23;
+    float scale;
+    std::memcpy (&scale, &bits, sizeof (scale));
+    return p * scale;
+#else
     const float xi = std::rint (x), f = x - xi;
     const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
     const int32_t bits = ((int32_t) xi + 127) << 23;
     float scale;
     std::memcpy (&scale, &bits, sizeof (scale));
     return p * scale;
+#endif
+}
+
+inline float minFinite (float a, float b)
+{
+#ifdef TBMPC_SP16
+    return a < b ? a : b;
+#else
+    return std::fmin (a, b);
+#endif
 }
 
 inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax (x, lo), hi); }
@@ -247,6 +277,102 @@ public:
 
     void render (float* __restrict left, float* __restrict right, uint32_t frames, uint64_t firstFrame)
     {
+#ifdef TBMPC_SP16
+        uint32_t i = 0;
+        float pitchBuf[maxLfoChunk];
+        float cutoffBuf[maxLfoChunk];
+        while (i < frames)
+        {
+            if ((tick & 7u) == 0)
+                control();
+            const uint32_t untilControl = (! dirty && ! moving) ? (frames - i) : (8u - (tick & 7u));
+            uint32_t chunk = (frames - i) < untilControl ? (frames - i) : untilControl;
+
+            if (! silent())
+            {
+                const bool pitchMod = smooth[pitchDepth] > 0.0f;
+                const bool cutoffMod = smooth[cutoffDepth] > 0.0f;
+                const float* pBuf = nullptr;
+                const float* cBuf = nullptr;
+                if (pitchMod || cutoffMod)
+                {
+                    if (chunk > maxLfoChunk)
+                        chunk = maxLfoChunk;
+                    if (pitchMod)
+                    {
+                        fillLfo (pitchBuf, chunk, firstFrame + i, lfoClock, pitchLfo);
+                        pBuf = pitchBuf;
+                    }
+                    if (cutoffMod)
+                    {
+                        if (pitchMod && sharedLfoWave)
+                            cBuf = pitchBuf;
+                        else
+                        {
+                            fillLfo (cutoffBuf, chunk, firstFrame + i, lfoClock, cutoffLfo);
+                            cBuf = cutoffBuf;
+                        }
+                    }
+                }
+                const bool driveOn = smooth[driveWet] > 0.0f;
+                if (! driveOn)
+                    driving = false;
+
+                uint32_t produced;
+                if (filterKind == filter303)
+                    produced = renderChunk<filter303> (left + i, chunk, pBuf, cBuf, driveOn);
+                else if (filterKind == filter18dB)
+                    produced = renderChunk<filter18dB> (left + i, chunk, pBuf, cBuf, driveOn);
+                else
+                    produced = renderChunk<filterTwinPeak> (left + i, chunk, pBuf, cBuf, driveOn);
+
+                if (driveOn)
+                    applyDriveAndClip (left + i, produced);
+
+                i += produced;
+                tick += produced;
+            }
+            else if (meg != 0.0f || sweep != 0.0f
+                     || (sliding && (moving || dirty || noteGlide || glide303() || slideEndCv < slideStartCv)))
+            {
+                left[i] = 0.0f;
+                idle();
+                ++i;
+                ++tick;
+            }
+            else
+            {
+                // An upward applet slide holds its starting pitch. Apply it once in case Glide changed.
+                if (sliding)
+                    slide();
+                // Nothing moves until the next gate: the rest of this run is silence. The knobs are taken as they are
+                // (eased or not, they end the same, whatever the host's block size). The filter starts clean at the
+                // next gate, as after idle(): a note held until its MEG died comes here straight from sample().
+                s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
+                if (dirty)
+                    retarget();
+                if (moving)
+                {
+                    for (int k = 0; k < smoothed; ++k)
+                        smooth[k] = target[k];
+                    moving = false;
+                    tuneMoved = true;
+                }
+                const uint32_t n = frames - i;
+                std::memset (left + i, 0, sizeof (float) * n);
+                if (right && right != left)
+                {
+                    if (i > 0)
+                        copyStereo (right, left, i);
+                    std::memset (right + i, 0, sizeof (float) * n);
+                }
+                tick += n;
+                return;
+            }
+        }
+        if (right && right != left && frames > 0)
+            copyStereo (right, left, frames);
+#else
         for (uint32_t i = 0; i < frames; ++i)
         {
             if ((tick++ & 7) == 0)
@@ -286,6 +412,7 @@ public:
             if (right)
                 right[i] = y;
         }
+#endif
     }
 
 private:
@@ -337,7 +464,7 @@ private:
     }
 
     // The applet's slide at frame slideFrames after the step: one tick at the step, one more each 1/16666.7 s.
-    void slideToFrame()
+    [[gnu::noinline]] void slideToFrame()
     {
         const int64_t ticks = 1 + (int64_t) ((double) slideFrames * ticksPerFrame);
         const int32_t cv = Tb3po::slideAfter (slideStartCv, slideEndCv, ticks);
@@ -349,7 +476,7 @@ private:
     // --- The knobs ---
     enum Smoothed { tune, cutBase, envDepth, reso, makeup, gain, accentAmount, drivePre, drivePost, driveWet, spreadMul, pitchDepth, cutoffDepth, smoothed };
 
-    void retarget()
+    [[gnu::noinline]] void retarget()
     {
         // Env Mod: more sweep, and a lower floor under it.
         const float envMod = knob[ParamId::envMod];
@@ -393,7 +520,7 @@ private:
             const float driveKnob = knob[ParamId::drive];
             target[drivePre] = std::exp2 (driveKnob * driveOctaves);
             target[drivePost] = 1.0f / (1.0f + driveMakeup * driveKnob * driveOctaves);
-            target[driveWet] = std::fmin (driveKnob * 8.0f, 1.0f);
+            target[driveWet] = minFinite (driveKnob * 8.0f, 1.0f);
         }
         // The 303 glide's time (Slide Time) and an accented step's MEG decay (Accent Decay), worked out as they were
         // when they were fixed, so their defaults give the same numbers.
@@ -447,13 +574,376 @@ private:
         tuneMoved |= smooth[tune] != previousTune;
     }
 
+#ifdef TBMPC_SP16
+    static constexpr uint32_t maxLfoChunk = 64;
+
+    static void copyStereo (float* __restrict dst, const float* __restrict src, uint32_t frames)
+    {
+        uint32_t i = 0;
+#ifdef __ARM_NEON
+        for (; i + 4 <= frames; i += 4)
+            vst1q_f32 (dst + i, vld1q_f32 (src + i));
+#endif
+        for (; i < frames; ++i)
+            dst[i] = src[i];
+    }
+
+    [[gnu::noinline]] static void fillLfo (float* __restrict dst, uint32_t count, uint64_t firstFrame,
+                                           const LfoClock& clock, const ToneLfo& lfo)
+    {
+        const LfoClock::Chunk chunk = clock.chunkAt (firstFrame, count);
+        const ToneLfo local = lfo;
+        for (uint32_t k = 0; k < count; ++k)
+            dst[k] = local.valueAt (chunk.beatAtOffset (k));
+    }
+
+    [[gnu::noinline]] void applyDriveAndClip (float* __restrict buf, uint32_t count)
+    {
+        const float pre = smooth[drivePre];
+        const float post = smooth[drivePost];
+        const float wet = smooth[driveWet];
+        const float g = smooth[gain];
+        float lastIn = clipIn;
+        float lastInt = lastClipIntegral;
+        bool drv = driving;
+        bool valid = clipIntegralValid;
+        for (uint32_t k = 0; k < count; ++k)
+        {
+            const float v = buf[k];
+            const float x = v * pre;
+            const float last = drv ? lastIn : x;
+            lastIn = x;
+            drv = true;
+            const float d = x - last;
+            float clipped;
+            if (std::fabs (d) > 1.0e-4f)
+            {
+                const float integral = clipIntegral (x);
+                const float previous = valid ? lastInt : clipIntegral (last);
+                clipped = (integral - previous) / d;
+                lastInt = integral;
+                valid = true;
+            }
+            else
+            {
+                clipped = softClip (0.5f * (x + last));
+                valid = false;
+            }
+            const float driven = v + wet * (clipped * post - v);
+            buf[k] = softClip (driven * g);
+        }
+        clipIn = lastIn;
+        lastClipIntegral = lastInt;
+        driving = drv;
+        clipIntegralValid = valid;
+    }
+
+    template <int Kind>
+    [[gnu::noinline]] uint32_t renderChunk (float* __restrict out, uint32_t frames,
+                                            const float* __restrict pBuf, const float* __restrict cBuf, bool driveOn)
+    {
+        const float accentScale = accentOn ? smooth[accentAmount] : 0.0f;
+        const float megDec = accentOn ? accentDecay : megDecay;
+        const bool smoothGlide = noteGlide || glide303();
+
+        // Only keep mutated hot DSP state in locals so VFP/NEON registers do not spill to stack.
+        float phaseL = phase;
+        float dtL = dt;
+        float pitchOctL = pitchOct;
+        float megL = meg;
+        float vegL = veg;
+        float sweepL = sweep;
+        bool megAtkL = megAttacking;
+        bool vegAtkL = vegAttacking;
+        bool slidingL = sliding;
+        bool tuneMovedL = tuneMoved;
+
+        if (! slidingL && tuneMovedL)
+        {
+            dtL = minFinite (exp2Fast (logBaseOverRate + pitchOctL + smooth[tune]), 0.45f);
+            tuneMovedL = false;
+        }
+
+        float ls1 = 0.0f, ls2 = 0.0f, ls3 = 0.0f, ls4 = 0.0f;
+#ifdef __ARM_NEON
+        auto makePair = [] (float lo, float hi) -> float32x2_t {
+            return vset_lane_f32 (hi, vdup_n_f32 (lo), 1);
+        };
+        float32x2_t vr1 {}, vr2 {}, vr3 {}, vr4 {};
+        const float32x2_t vOne = vdup_n_f32 (1.0f);
+        const float32x2_t vMinAngle = vdup_n_f32 (minAngle);
+        const float32x2_t vMaxAngle = makePair (maxAngle * 0.70710678f, maxAngle);
+        const float32x2_t vScale = makePair (1.0f, smooth[spreadMul]);
+        const float32x2_t vTan1 = vdup_n_f32 (0.33333333f);
+        const float32x2_t vTan2 = vdup_n_f32 (0.13333333f);
+        const float32x2_t vTan3 = vdup_n_f32 (0.05396825f);
+        const float32x2_t vK = vdup_n_f32 (smooth[reso]);
+        const float32x2_t vClipLo = vdup_n_f32 (-1.5f);
+        const float32x2_t vClipHi = vdup_n_f32 (1.5f);
+        const float32x2_t vClipC = vdup_n_f32 (4.0f / 27.0f);
+#else
+        float lt1 = 0.0f, lt2 = 0.0f, lt3 = 0.0f, lt4 = 0.0f;
+#endif
+        if constexpr (Kind == filter303)
+        {
+            ls1 = s1; ls2 = s2; ls3 = s3; ls4 = s4;
+        }
+        else if constexpr (Kind == filter18dB)
+        {
+            ls1 = s1; ls2 = s2; ls3 = s3;
+        }
+        else
+        {
+#ifdef __ARM_NEON
+            vr1 = makePair (s1, t1); vr2 = makePair (s2, t2); vr3 = makePair (s3, t3); vr4 = makePair (s4, t4);
+#else
+            ls1 = s1; ls2 = s2; ls3 = s3; ls4 = s4;
+            lt1 = t1; lt2 = t2; lt3 = t3; lt4 = t4;
+#endif
+        }
+
+        uint32_t produced = frames;
+        for (uint32_t k = 0; k < frames; ++k)
+        {
+            if (slidingL)
+            {
+                const float previousPitch = pitchOctL;
+                if (smoothGlide)
+                {
+                    pitchOctL += (targetOct - pitchOctL) * glideCoeff;
+                    if (std::fabs (targetOct - pitchOctL) < 1.0e-6f)
+                        pitchOctL = targetOct, slidingL = false;
+                }
+                else
+                {
+                    pitchOct = pitchOctL;
+                    sliding = true;
+                    slideToFrame();
+                    ++slideFrames;
+                    pitchOctL = pitchOct;
+                    slidingL = sliding;
+                }
+                if (pitchOctL != previousPitch || tuneMovedL)
+                {
+                    dtL = minFinite (exp2Fast (logBaseOverRate + pitchOctL + smooth[tune]), 0.45f);
+                    tuneMovedL = false;
+                }
+            }
+
+            if (megAtkL)
+            {
+                megL += (1.25f - megL) * megAttack;
+                if (megL >= 1.0f)
+                    megL = 1.0f, megAtkL = false;
+            }
+            else
+            {
+                megL *= megDec;
+                if (megL < 1.0e-6f)
+                    megL = 0.0f;
+            }
+            if (gateOpen)
+            {
+                if (vegAtkL)
+                {
+                    vegL += (1.25f - vegL) * vegAttack;
+                    if (vegL >= 1.0f)
+                        vegL = 1.0f, vegAtkL = false;
+                }
+                else
+                    vegL *= vegDecay;
+            }
+            else
+            {
+                vegL *= vegRelease;
+                if (vegL < 1.0e-5f)
+                    vegL = 0.0f;
+            }
+            const float accentCv = accentScale * megL;
+            sweepL += (accentCv - sweepL) * sweepCoeff;
+
+            float oscDt = dtL;
+            if (pBuf)
+            {
+                const float bendOctaves = smooth[pitchDepth] * pBuf[k];
+                oscDt = minFinite (exp2Fast (logBaseOverRate + pitchOctL + smooth[tune] + bendOctaves), 0.45f);
+            }
+
+            float p = phaseL + oscDt;
+            p -= p >= 1.0f ? 1.0f : 0.0f;
+            phaseL = p;
+            float osc;
+            if (square)
+            {
+                float q = p + 0.5f;
+                q -= q >= 1.0f ? 1.0f : 0.0f;
+                osc = (p < 0.5f ? 1.0f : -1.0f) + polyBlep (p, oscDt) - polyBlep (q, oscDt);
+            }
+            else
+                osc = 2.0f * p - 1.0f - polyBlep (p, oscDt);
+
+            float cutoff = smooth[cutBase] + megL * smooth[envDepth] + sweepL * accentOctaves;
+            if (cBuf)
+                cutoff += smooth[cutoffDepth] * cBuf[k];
+            const float angle = exp2Fast (cutoff);
+
+            float y4;
+            if constexpr (Kind == filter303)
+            {
+                const float g = tanOf (clampAngle (angle, maxAngle));
+                const float resoVal = smooth[reso];
+                const float q1 = 1.0f + g, q2 = 1.0f + g * (3.0f + g), q3 = 1.0f + g * (5.0f + g * (6.0f + g));
+                const float q4 = 1.0f + g * (7.0f + g * (15.0f + g * (10.0f + g)));
+                const float g2 = g * g, qk = q4 + resoVal * g2 * g2;
+                const float p2 = q1 * q2, p3 = p2 * q3, p4 = p3 * q4;
+                float t = 1.0f / (p4 * qk);
+                const float iqk = t * p4;
+                t *= qk;
+                const float iq4 = t * p3;
+                t *= q4;
+                const float iq3 = t * p2;
+                t *= q3;
+                const float iq2 = t * q1;
+                const float iq1 = t * q2;
+                const float n3 = ls3 * q1 + g * ls4, n2 = ls2 * q2 + g * n3, n1 = ls1 * q3 + g * n2;
+                const float a4 = ls4 * iq1, a3 = n3 * iq2, a2 = n2 * iq3, a1 = n1 * iq4;
+                const float b4 = g * iq1, b3 = g * q1 * iq2, b2 = g * q2 * iq3, b1 = g * q3 * iq4;
+                const float S = a4 + b4 * (a3 + b3 * (a2 + b2 * a1));
+                const float u = softClip ((osc * inputDrive - resoVal * S) * q4 * iqk);
+                const float y1 = a1 + b1 * u, y2 = a2 + b2 * y1, y3 = a3 + b3 * y2;
+                y4 = a4 + b4 * y3;
+                ls1 = y1 + y1 - ls1;
+                ls2 = y2 + y2 - ls2;
+                ls3 = y3 + y3 - ls3;
+                ls4 = y4 + y4 - ls4;
+            }
+            else if constexpr (Kind == filter18dB)
+            {
+                const float g = tanOf (clampAngle (angle, maxAngle));
+                const float resoVal = smooth[reso];
+                const float in = osc * inputDrive;
+                const float a = 1.0f + g, a3 = a * a * a, D = a3 + resoVal * g * g * g;
+                const float inv = 1.0f / (a * D), ia = inv * D, G = g * ia;
+                const float S = G * (G * ls1 * ia + ls2 * ia) + ls3 * ia;
+                const float u = softClip ((in - resoVal * S) * a3 * a * inv);
+                const float y1 = G * u + ls1 * ia, y2 = G * y1 + ls2 * ia, y3 = G * y2 + ls3 * ia;
+                ls1 = y1 + y1 - ls1;
+                ls2 = y2 + y2 - ls2;
+                ls3 = y3 + y3 - ls3;
+                y4 = y3;
+            }
+            else
+            {
+#ifdef __ARM_NEON
+                // Two independent 4-pole ladders evaluated simultaneously in 2-wide NEON (lane 0: lower, lane 1: upper).
+                float32x2_t ang = vmul_f32 (vdup_n_f32 (angle), vScale);
+                ang = vmin_f32 (vmax_f32 (ang, vMinAngle), vMaxAngle);
+                const float32x2_t ang2 = vmul_f32 (ang, ang);
+                float32x2_t g = vmla_f32 (vTan2, ang2, vTan3);
+                g = vmla_f32 (vTan1, ang2, g);
+                g = vmla_f32 (vOne, ang2, g);
+                g = vmul_f32 (ang, g);
+
+                const float32x2_t a = vadd_f32 (vOne, g);
+                const float32x2_t a2 = vmul_f32 (a, a);
+                const float32x2_t a4 = vmul_f32 (a2, a2);
+                const float32x2_t g2 = vmul_f32 (g, g);
+                const float32x2_t D = vmla_f32 (a4, vmul_f32 (vK, g2), g2);
+                const float32x2_t pv = vmul_f32 (a, D);
+                const float inv = 1.0f / (vget_lane_f32 (pv, 0) * vget_lane_f32 (pv, 1));
+                const float32x2_t invLH = vmul_f32 (vdup_n_f32 (inv), vrev64_f32 (pv));
+                const float32x2_t ia = vmul_f32 (invLH, D);
+                const float32x2_t norm = vmul_f32 (vmul_f32 (a4, a), invLH);
+
+                const float32x2_t G = vmul_f32 (g, ia);
+                const float32x2_t r1ia = vmul_f32 (vr1, ia);
+                const float32x2_t r2ia = vmul_f32 (vr2, ia);
+                const float32x2_t r3ia = vmul_f32 (vr3, ia);
+                const float32x2_t r4ia = vmul_f32 (vr4, ia);
+                float32x2_t S = vmla_f32 (r2ia, vmul_f32 (G, vr1), ia);
+                S = vmla_f32 (r3ia, G, S);
+                S = vmla_f32 (r4ia, G, S);
+
+                const float32x2_t vIn = vdup_n_f32 (osc * inputDrive);
+                float32x2_t u = vmul_f32 (vmls_f32 (vIn, vK, S), norm);
+                u = vmin_f32 (vmax_f32 (u, vClipLo), vClipHi);
+                u = vmul_f32 (u, vmls_f32 (vOne, vmul_f32 (vClipC, u), u));
+
+                const float32x2_t y1 = vmla_f32 (r1ia, G, u);
+                const float32x2_t y2 = vmla_f32 (r2ia, G, y1);
+                const float32x2_t y3 = vmla_f32 (r3ia, G, y2);
+                const float32x2_t y4v = vmla_f32 (r4ia, G, y3);
+                vr1 = vsub_f32 (vadd_f32 (y1, y1), vr1);
+                vr2 = vsub_f32 (vadd_f32 (y2, y2), vr2);
+                vr3 = vsub_f32 (vadd_f32 (y3, y3), vr3);
+                vr4 = vsub_f32 (vadd_f32 (y4v, y4v), vr4);
+                y4 = (vget_lane_f32 (y4v, 1) - vget_lane_f32 (y4v, 0)) * twinPeakLevel;
+#else
+                const float resoVal = smooth[reso];
+                const float gL = tanOf (clampAngle (angle, maxAngle * 0.70710678f));
+                const float gH = tanOf (clampAngle (angle * smooth[spreadMul], maxAngle));
+                const float in = osc * inputDrive;
+                const float aL = 1.0f + gL, aL2 = aL * aL, aL4 = aL2 * aL2, gL2 = gL * gL, DL = aL4 + resoVal * gL2 * gL2;
+                const float aH = 1.0f + gH, aH2 = aH * aH, aH4 = aH2 * aH2, gH2 = gH * gH, DH = aH4 + resoVal * gH2 * gH2;
+                const float pL = aL * DL, pH = aH * DH, inv = 1.0f / (pL * pH), invL = inv * pH, invH = inv * pL;
+                const float lo = ladder4 (in, gL, resoVal, invL * DL, aL4 * aL * invL, ls1, ls2, ls3, ls4);
+                const float hi = ladder4 (in, gH, resoVal, invH * DH, aH4 * aH * invH, lt1, lt2, lt3, lt4);
+                y4 = (hi - lo) * twinPeakLevel;
+#endif
+            }
+
+            const float amp = vegL * (1.0f + accentVca * accentCv);
+            const float v = y4 * amp * smooth[makeup];
+            out[k] = driveOn ? v : softClip (v * smooth[gain]);
+
+            if (! gateOpen && vegL == 0.0f)
+            {
+                produced = k + 1;
+                break;
+            }
+        }
+
+        phase = phaseL;
+        dt = dtL;
+        pitchOct = pitchOctL;
+        meg = megL;
+        veg = vegL;
+        sweep = sweepL;
+        megAttacking = megAtkL;
+        vegAttacking = vegAtkL;
+        sliding = slidingL;
+        tuneMoved = tuneMovedL;
+        if constexpr (Kind == filter303)
+        {
+            s1 = ls1; s2 = ls2; s3 = ls3; s4 = ls4;
+        }
+        else if constexpr (Kind == filter18dB)
+        {
+            s1 = ls1; s2 = ls2; s3 = ls3;
+        }
+        else
+        {
+#ifdef __ARM_NEON
+            s1 = vget_lane_f32 (vr1, 0); t1 = vget_lane_f32 (vr1, 1);
+            s2 = vget_lane_f32 (vr2, 0); t2 = vget_lane_f32 (vr2, 1);
+            s3 = vget_lane_f32 (vr3, 0); t3 = vget_lane_f32 (vr3, 1);
+            s4 = vget_lane_f32 (vr4, 0); t4 = vget_lane_f32 (vr4, 1);
+#else
+            s1 = ls1; s2 = ls2; s3 = ls3; s4 = ls4;
+            t1 = lt1; t2 = lt2; t3 = lt3; t4 = lt4;
+#endif
+        }
+        return produced;
+    }
+#endif
+
     [[gnu::always_inline]] float sample (uint64_t frame)
     {
         // Pitch: the slide, then the oscillator's increment (worked out only when the pitch or the tuning moves).
         slide();
         if (tuneMoved)
         {
-            dt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
+            dt = minFinite (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
             tuneMoved = false;
         }
 
@@ -500,7 +990,7 @@ private:
         {
             pitchLfoSample = pitchLfo.valueAt (beat);
             const float bendOctaves = smooth[pitchDepth] * pitchLfoSample;
-            oscDt = std::fmin (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
+            oscDt = minFinite (exp2Fast (logBaseOverRate + pitchOct + smooth[tune] + bendOctaves), 0.45f);
         }
         float p = phase + oscDt;
         p -= p >= 1.0f ? 1.0f : 0.0f;
@@ -524,20 +1014,23 @@ private:
             cutoff += smooth[cutoffDepth] * modulation;
         }
         const float angle = exp2Fast (cutoff);
-        const float x = clampAngle (angle, maxAngle);
-        const float x2 = x * x;
-        const float g = x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
         float y4;
-        if (filterKind == filter303)
-            y4 = diodeLadder (osc, g);
-        else if (filterKind == filter18dB)
-            y4 = threeStages (osc, g, smooth[reso]);
-        else
+        if (filterKind == filterTwinPeak)
         {
             // The lower ladder stops half an octave under the upper's top, so the band never closes up there (the
             // two at the same clamp would cancel).
             const float lower = clampAngle (angle, maxAngle * 0.70710678f);
             y4 = twinPeak (osc, tanOf (lower), tanOf (clampAngle (angle * smooth[spreadMul], maxAngle)), smooth[reso]);
+        }
+        else
+        {
+            const float x = clampAngle (angle, maxAngle);
+            const float x2 = x * x;
+            const float g = x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
+            if (filterKind == filter303)
+                y4 = diodeLadder (osc, g);
+            else
+                y4 = threeStages (osc, g, smooth[reso]);
         }
 
         // The VCA: its envelope, and the accent on top; then Drive, if it is on.
@@ -677,31 +1170,34 @@ private:
         return x2 * (0.5f - x2 * (1.0f / 27.0f));
     }
 
-    float rate = 48000.0f, logPiOverRate = 0.0f, logBaseOverRate = 0.0f;
-    // Each filter's calibrated middle in octaves, worked out once (retarget() used to take log2 of a constant).
-    float centreLog2[3] = { std::log2 (filterCenterHz[0]), std::log2 (filterCenterHz[1]), std::log2 (filterCenterHz[2]) };
-    float knob[ParamId::count] {};
-    float target[smoothed] {}, smooth[smoothed] {};
-    LfoClock lfoClock;
-    ToneLfo pitchLfo, cutoffLfo;
+    // Hot per-sample DSP state packed first (~7 Cortex-A9 32 B cache lines).
+    float smooth[smoothed] {};
     float phase = 0.0f, dt = 0.0f;
     float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f, t4 = 0.0f;
-    int filterKind = filter303;
-    float meg = 0.0f, veg = 0.0f, sweep = 0.0f, clipIn = 0.0f;
+    float meg = 0.0f, veg = 0.0f, sweep = 0.0f, clipIn = 0.0f, lastClipIntegral = 0.0f;
     float megAttack = 0.0f, megDecay = 0.0f, decayKnob = 0.0f, accentDecay = 0.0f;
     float vegAttack = 0.0f, vegDecay = 0.0f, vegRelease = 0.0f, sweepCoeff = 0.0f, glideCoeff = 0.0f;
-    float pitchOct = 0.0f, targetOct = 0.0f, bend = 0.0f, modWheel = 0.0f;
-    double ticksPerFrame = 0.0;
-    int32_t slideStartCv = 0, slideEndCv = 0;
-    int64_t slideFrames = 0;
+    float pitchOct = 0.0f, targetOct = 0.0f, logBaseOverRate = 0.0f;
+    int filterKind = filter303;
     uint32_t tick = 0;
     bool megAttacking = false, vegAttacking = false, gateOpen = false, accentOn = false;
     bool sliding = false, square = false, dirty = true, moving = false, tuneMoved = true;
     bool noteGlide = false; // this slide is a note's glide (Mode: Notes)
     bool driving = false;   // Drive was on last sample (clipIn holds its input)
-    uint64_t dirtyKnobs = ~uint64_t {0};
-    float lastClipIntegral = 0.0f;
     bool clipIntegralValid = false;
     bool sharedLfoWave = true;
+    // Warm LFO & applet slide state (only read when LFOs or applet slide are active).
+    LfoClock lfoClock;
+    ToneLfo pitchLfo, cutoffLfo;
+    double ticksPerFrame = 0.0;
+    int32_t slideStartCv = 0, slideEndCv = 0;
+    int64_t slideFrames = 0;
+    // Cold control/retarget state (only read when knobs move).
+    float rate = 48000.0f, logPiOverRate = 0.0f, bend = 0.0f, modWheel = 0.0f;
+    // Each filter's calibrated middle in octaves, worked out once (retarget() used to take log2 of a constant).
+    float centreLog2[3] = { std::log2 (filterCenterHz[0]), std::log2 (filterCenterHz[1]), std::log2 (filterCenterHz[2]) };
+    float target[smoothed] {};
+    float knob[ParamId::count] {};
+    uint64_t dirtyKnobs = ~uint64_t {0};
 };
 } // namespace tbmpc

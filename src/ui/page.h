@@ -12,6 +12,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace hdui
 {
@@ -73,7 +76,25 @@ struct Raster
     {
         const int left = std::max (0, x), right = std::min (w, x + wide);
         if (right <= left) return;
-        for (int j = std::max (0, y); j < std::min (h, y + high); ++j)
+        const int y0 = std::max (0, y), y1 = std::min (h, y + high);
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+        const int span = right - left;
+        if (span >= 4)
+        {
+            const uint32x4_t vc = vdupq_n_u32 (c);
+            for (int j = y0; j < y1; ++j)
+            {
+                Ink* row = px + j * w + left;
+                int i = 0;
+                for (; i + 4 <= span; i += 4)
+                    vst1q_u32 (row + i, vc);
+                for (; i < span; ++i)
+                    row[i] = c;
+            }
+            return;
+        }
+#endif
+        for (int j = y0; j < y1; ++j)
             std::fill (px + j * w + left, px + j * w + right, c);
     }
 

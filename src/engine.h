@@ -80,9 +80,9 @@ struct NoteAddress
 
     bool matches (NoteAddress filter) const
     {
-        return (filter.key < 0 || filter.key == key)
-            && (filter.channel < 0 || filter.channel == channel)
-            && (filter.id < 0 || filter.id == id);
+        return ((filter.key < 0) | (filter.key == key))
+             & ((filter.channel < 0) | (filter.channel == channel))
+             & ((filter.id < 0) | (filter.id == id));
     }
 };
 
@@ -484,14 +484,23 @@ private:
     double stepBeats() const { return clockDivBeats[(int) knob[ParamId::clockDiv]]; }
     bool swung() const { return knob[ParamId::swing] != 0.5f; }
 
+    static double intToDouble (int64_t v)
+    {
+#if defined(TBMPC_SP16) && defined(__arm__)
+        if (v >= INT32_MIN && v <= INT32_MAX)
+            return static_cast<double> (int32_t (v));
+#endif
+        return static_cast<double> (v);
+    }
+
     // Clock k's place in beats. Swung, every odd clock moves to its pair's start plus Swing's share of the pair; at
     // 50 % the clocks are k grids from the top, worked out exactly as before Swing was added.
     double clockBeat (int64_t k) const
     {
         const double grid = stepBeats();
         if (! swung() || (k & 1) == 0)
-            return (double) k * grid;
-        return (double) (k - 1) * grid + 2.0 * grid * (double) knob[ParamId::swing];
+            return intToDouble (k) * grid;
+        return intToDouble (k - 1) * grid + 2.0 * grid * (double) knob[ParamId::swing];
     }
     // The last clock at or before `beats`.
     int64_t clockAtOrBefore (double beats) const
@@ -667,7 +676,7 @@ private:
         changed |= (1u << 0) | (1u << 1);
     }
 
-    void release (NoteAddress filter, bool retrigger = false)
+    [[gnu::noinline]] void release (NoteAddress filter, bool retrigger = false)
     {
         int remaining = 0;
         for (int i = 0; i < held; ++i)
@@ -695,15 +704,22 @@ private:
         return x;
     }
 
-    Tb3po seq;
+    // Hot voice & per-block transport/timing state packed first.
     Voice voice;
     double rate = 48000.0, perFrame = 0.0, position = 0.0, bar = 4.0;
     double convertedBpm = std::numeric_limits<double>::quiet_NaN();
     double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
+    uint64_t frameCount = 0; // frames rendered since prepare()
+    int64_t lastClock = -1;
+    int64_t clockedAt = 0;   // the frame the last clock came on
+    uint32_t gateOffIn = 0, padOffIn = 0, shortOffIn = 0, lastBlock = 0, draws = 0;
+    uint32_t changed = 0; // values to tell the host: bit 0 the seed, bit 1 Seed Mode
+    bool playing = false, regridWanted = false, gateOffPending = false, regenPressed = false, notesMode = false;
+    bool padWanted = false, padHasVoice = false, padOffPending = false, shortOffPending = false, clockedReset = false;
+    Tb3po seq;
+    // Cold parameter / MIDI-stack / Seed Back state.
     float knob[ParamId::count] {};
     int transposeKnob = 0, midiTranspose = 0;
-    bool playing = false, regridWanted = false, gateOffPending = false, regenPressed = false, notesMode = false;
-    uint32_t changed = 0; // values to tell the host: bit 0 the seed, bit 1 Seed Mode
     // Mode: Notes: the keys held, oldest first.
     static constexpr int maxHeld = 16;
     struct HeldNote
@@ -713,26 +729,17 @@ private:
         int64_t frame = 0;
     } heldNotes[maxHeld];
     int held = 0;
-    bool shortOffPending = false; // the note sounding let go on that frame: it keeps the voice until shortOffIn ends
-    uint32_t shortOffIn = 0;
     NoteAddress shortAddress;
     // Step pads (TB-3PO): the one asked for on this frame (the loudest; it plays at the next sound), and the one that
     // has the voice until the next clock (its gate open until padOffIn runs out).
-    bool padWanted = false, padHasVoice = false, padOffPending = false;
     int wantedStep = 0, wantedShift = 0;
     NoteAddress wantedAddress, padAddress;
     float wantedVelocity = 0.0f;
-    uint32_t padOffIn = 0;
     // Seed Back: the seeds whose patterns played, oldest first.
     static constexpr int historySize = 16;
     uint16_t history[historySize] {};
     int remembered = 0;
     uint16_t shownSeed = 0;
     bool shownPlayed = false, goingBack = false;
-    int64_t lastClock = -1;
-    uint32_t gateOffIn = 0, lastBlock = 0, draws = 0;
-    uint64_t frameCount = 0; // frames rendered since prepare()
-    int64_t clockedAt = 0;   // the frame the last clock came on
-    bool clockedReset = false; // and whether it was a bar reset
 };
 } // namespace tbmpc

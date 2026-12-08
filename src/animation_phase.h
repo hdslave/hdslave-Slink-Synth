@@ -10,6 +10,15 @@ namespace slink::motion
 // late duplicate when a 60 Hz presenter reports 16, 33, 50 ms and so on.
 inline uint64_t tick(uint64_t ms)
 {
+#if defined(TBMPC_SP16) && defined(__arm__)
+    if (ms <= UINT32_MAX)
+    {
+        const uint32_t m = uint32_t(ms);
+        const uint32_t sec = m / 1000u;
+        const uint32_t rem = m - sec * 1000u;
+        return uint64_t(sec) * 60u + (rem * 60u + 500u) / 1000u;
+    }
+#endif
     return ms/1000*60 + (ms%1000*60+500)/1000;
 }
 

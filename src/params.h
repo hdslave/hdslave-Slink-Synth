@@ -140,7 +140,7 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     const double spreadRatio = filter == filterTwinPeak ? std::exp2 ((double) spreadOctaves) : 1.0;
     auto gainAt = [=] (double w) { return filterGain2AtRatio (filter, k, spreadRatio, w); };
     // The highest point: for Twin Peak, the lower peak's (below the band's middle), whichever peak is taller.
-    const double below = filter == filterTwinPeak ? std::exp2 (0.5 * (double) spreadOctaves) : 1.0e9;
+    const double below = filter == filterTwinPeak ? std::sqrt (spreadRatio) : 1.0e9;
     int top = 0;
     double best = -1.0;
     for (int i = 0; i < points && at (i) < below; ++i)
@@ -160,6 +160,16 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
         i += step;
     if (i + step < 0 || i + step >= points)
         return remember ((float) at (i));
+#if defined(TBMPC_SP16) && defined(__arm__)
+    // Geometric-mean bisection uses hardware vsqrt.f64 instead of 41 soft-float libm exp() calls.
+    double insideW = at (i), outsideW = at (i + step);
+    for (int n = 0; n < 40; ++n)
+    {
+        const double mid = std::sqrt (insideW * outsideW);
+        (gainAt (mid) >= half ? insideW : outsideW) = mid;
+    }
+    return remember ((float) std::sqrt (insideW * outsideW));
+#else
     double inside = std::log (at (i)), outside = std::log (at (i + step));
     for (int n = 0; n < 40; ++n)
     {
@@ -167,6 +177,7 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
         (gainAt (std::exp (mid)) >= half ? inside : outside) = mid;
     }
     return remember ((float) std::exp (0.5 * (inside + outside)));
+#endif
 }
 
 // The other values a parameter's text depends on: Cutoff reads by Filter, Resonance and Peak Spread.

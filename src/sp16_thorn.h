@@ -1,6 +1,9 @@
 // Shared Thorn Crown panel artwork. The sequencer owns all musical state.
 #pragma once
 #include "animation_phase.h"
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 extern "C" const unsigned char slink_sp16_thorn_bank[];
 namespace tbmpc::sp16
@@ -47,9 +50,9 @@ public:
     {
         return {columnX(col)+5,pitchTop()-markerHeight,markerWidth,markerHeight};
     }
-    static void pitchLabel(const Raster& r, int cv, int x, int y)
+    static void pitchLabel(const Raster& r, int cv, int x, int y, int rowEnd=-1)
     {
-        image(r,thorn::pitch,pitchFrame(cv),x,y);
+        image(r,thorn::pitch,pitchFrame(cv),x,y,0,rowEnd);
     }
 
     static void bankLabel(const Raster& r, int bank, int x, int y)
@@ -77,9 +80,16 @@ public:
         if (!heldCamera) cameraMs += elapsed;
         // The bank contains one native-size image for each 60 Hz sample.
         const auto wallTick=slink::motion::tick(now);
-        const int camera=int(slink::motion::tick(cameraMs)%thorn::crest.count);
-        const int storm=int(wallTick%thorn::storm.count);
-        const int face=int(wallTick%thorn::face.count);
+        const auto cameraTick=slink::motion::tick(cameraMs);
+        const auto modCount = [](uint64_t t, unsigned n) -> int {
+#if defined(TBMPC_SP16) && defined(__arm__)
+            if (t <= UINT32_MAX) return int(uint32_t(t) % n);
+#endif
+            return int(t % n);
+        };
+        const int camera=modCount(cameraTick,unsigned(thorn::crest.count));
+        const int storm=modCount(wallTick,unsigned(thorn::storm.count));
+        const int face=modCount(wallTick,unsigned(thorn::face.count));
 
         if (updateHeader && compact) drawCompactHeader(r,seed);
         else if (updateHeader)
@@ -176,7 +186,7 @@ public:
         if (crestChanged && compact)
             drawCompactCrest(r,camera);
         else if (crestChanged) image(r,thorn::crest,camera,186,6);
-        if (faceChanged && compact) drawReduced<2>(r,thorn::face,face,faceScratch.data(),compactStrip::face);
+        if (faceChanged && compact) drawReduced2(r,thorn::face,face,compactStrip::face);
         else if (faceChanged) image(r,thorn::face,face,faceX,faceY);
         if (stormChanged)
         {
@@ -206,8 +216,6 @@ private:
     int lastTransport = -1;
     std::array<std::array<Ink,transportButton.w>,2> transportUnderlay{};
     static_assert(compactHeader.transport.w == transportButton.w && compactHeader.transport.h == transportButton.h);
-    std::array<Ink,thorn::face.w*thorn::face.h> faceScratch{};
-    std::array<Ink,thorn::crest.w*thorn::crest.h> crestScratch{};
 
     // The pitch outline of the visible bank, as on the step counter's plate.
     void drawTrace(const Raster& r,const PatternView& v,int x,int y,int w,int h) const
@@ -294,48 +302,95 @@ private:
         drawTransport(r,compactHeader.transport,button,focus,v.steps,freshPlate);
     }
 
-    void drawCompactCrest(const Raster& r,int frame)
+    // Decode one opaque RLE row of width `imgW`, writing only columns [cropX, cropX + cropW) into `out[0..cropW-1]`.
+    static const unsigned char* decodeOpaqueRowSlice(const unsigned char* __restrict data,
+                                                     const uint32_t* __restrict palette,
+                                                     int imgW, int cropX, int cropW, Ink* __restrict out)
     {
-        namespace s=compactStrip;
-        image(Raster{crestScratch.data(),thorn::crest.w,thorn::crest.h},thorn::crest,frame,0,0);
-        // The crop matches the plate, so this scale does not stretch. A one-pixel swept bezel then trims the
-        // corners, the way the footer storm fills its aperture.
-        drawArea(r,crestScratch.data(),thorn::crest.w,s::crestSourceX,0,s::crestSourceW,thorn::crest.h,
-                 s::crest.x,s::crest.y,s::crest.w,s::crest.h);
-        r.key(s::crest.x,s::crest.y,s::crest.w,s::crest.h,slink::keys::Face::window,bg,1,false);
+        const int cropEnd = cropX + cropW;
+        for (int col = 0; col < imgW;)
+        {
+            const uint32_t code = *data++;
+            const int len = int(code & 127u) + 1;
+            const bool repeat = (code & 128u) != 0;
+            const int end = col + len;
+            if (end > cropX && col < cropEnd)
+            {
+                const int lo = col > cropX ? col : cropX;
+                const int hi = end < cropEnd ? end : cropEnd;
+                Ink* __restrict dst = out + (lo - cropX);
+                Ink* const dstEnd = out + (hi - cropX);
+                if (repeat)
+                {
+                    const Ink color = palette[*data];
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+                    if (dstEnd - dst >= 4)
+                    {
+                        const uint32x4_t v = vdupq_n_u32(color);
+                        for (; dst + 4 <= dstEnd; dst += 4)
+                            vst1q_u32(dst, v);
+                    }
+#endif
+                    while (dst < dstEnd) *dst++ = color;
+                }
+                else
+                {
+                    const unsigned char* __restrict src = data + (lo - col);
+                    while (dst + 2 <= dstEnd)
+                    {
+                        const Ink p0 = palette[src[0]];
+                        const Ink p1 = palette[src[1]];
+                        src += 2;
+                        dst[0] = p0;
+                        dst[1] = p1;
+                        dst += 2;
+                    }
+                    if (dst < dstEnd) *dst++ = palette[*src];
+                }
+            }
+            data += repeat ? 1 : len;
+            col = end;
+        }
+        return data;
     }
 
-    // Exact integer box-filter resample of an opaque Ink region into (dx, dy, dw, dh).
-    static void drawArea(const Raster& r,const Ink* src,int srcStride,int sx,int sy,int sw,int sh,
-                         int dx,int dy,int dw,int dh)
+    [[gnu::noinline]] void drawCompactCrest(const Raster& r,int frame)
     {
-        const unsigned weightTotal=unsigned(sw)*unsigned(sh);
-        for (int y=0; y<dh; ++y)
+        namespace s=compactStrip;
+        static_assert(!thorn::crest.alpha && s::crestSourceW == 3 * s::crest.w && thorn::crest.h == 3 * s::crest.h);
+        const auto* data = slink_sp16_thorn_bank + thorn::crest.offsets[frame];
+        const auto* palette = reinterpret_cast<const uint32_t*>(
+            thorn::crest.paletteOffset ? slink_sp16_thorn_bank + thorn::crest.paletteOffset : data);
+        if (!thorn::crest.paletteOffset) data += 1024;
+        // Stream 3 cropped rows at a time (2,988 B in L1D instead of a 119.5 KiB full-frame buffer)
+        // and reduce each exact 3x3 block using ((sum + 4) * 3641) >> 15 == (sum + 4) / 9 for 0..2295.
+        Ink strip[3][s::crestSourceW];
+        for (int y = 0; y < s::crest.h; ++y)
         {
-            const int yLo=y*sh, yHi=(y+1)*sh;
-            const int iy0=yLo/dh, iy1=std::min(sh,(yHi+dh-1)/dh);
-            Ink* dest=r.px+(dy+y)*r.w+dx;
-            for (int x=0; x<dw; ++x)
+            data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[0]);
+            data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[1]);
+            data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[2]);
+            Ink* dest = r.px + (s::crest.y + y) * r.w + s::crest.x;
+            for (int x = 0; x < s::crest.w; ++x)
             {
-                const int xLo=x*sw, xHi=(x+1)*sw;
-                const int ix0=xLo/dw, ix1=std::min(sw,(xHi+dw-1)/dw);
-                unsigned red=0, green=0, blue=0;
-                for (int iy=iy0; iy<iy1; ++iy)
-                {
-                    const unsigned wy=unsigned(std::min((iy+1)*dh,yHi)-std::max(iy*dh,yLo));
-                    const Ink* row=src+(sy+iy)*srcStride+sx;
-                    for (int ix=ix0; ix<ix1; ++ix)
-                    {
-                        const unsigned wx=unsigned(std::min((ix+1)*dw,xHi)-std::max(ix*dw,xLo));
-                        const unsigned wt=wx*wy;
-                        const Ink c=row[ix];
-                        red+=((c>>16)&255)*wt; green+=((c>>8)&255)*wt; blue+=(c&255)*wt;
-                    }
-                }
-                dest[x]=0xff000000u|((red+weightTotal/2)/weightTotal)<<16
-                        |((green+weightTotal/2)/weightTotal)<<8|((blue+weightTotal/2)/weightTotal);
+                const int sx = 3 * x;
+                const Ink* r0 = strip[0] + sx;
+                const Ink* r1 = strip[1] + sx;
+                const Ink* r2 = strip[2] + sx;
+                const uint32_t rb = (r0[0] & 0x00ff00ffu) + (r0[1] & 0x00ff00ffu) + (r0[2] & 0x00ff00ffu)
+                                  + (r1[0] & 0x00ff00ffu) + (r1[1] & 0x00ff00ffu) + (r1[2] & 0x00ff00ffu)
+                                  + (r2[0] & 0x00ff00ffu) + (r2[1] & 0x00ff00ffu) + (r2[2] & 0x00ff00ffu);
+                const uint32_t g  = (r0[0] & 0x0000ff00u) + (r0[1] & 0x0000ff00u) + (r0[2] & 0x0000ff00u)
+                                  + (r1[0] & 0x0000ff00u) + (r1[1] & 0x0000ff00u) + (r1[2] & 0x0000ff00u)
+                                  + (r2[0] & 0x0000ff00u) + (r2[1] & 0x0000ff00u) + (r2[2] & 0x0000ff00u);
+                const unsigned rr = (((rb >> 16) + 4u) * 3641u) >> 15;
+                const unsigned gg = (((g >> 8)   + 4u) * 3641u) >> 15;
+                const unsigned bb = (((rb & 0xffffu) + 4u) * 3641u) >> 15;
+                dest[x] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
             }
         }
+        // A one-pixel swept bezel trims the corners, the way the footer storm fills its aperture.
+        r.key(s::crest.x,s::crest.y,s::crest.w,s::crest.h,slink::keys::Face::window,bg,1,false);
     }
 
     // clearDistance drops resampled pixels still near the card fill (16,16,27), so a mark can sit on a key.
@@ -376,27 +431,28 @@ private:
         }
     }
 
-    // An opaque baked frame at 1/n size: each output pixel averages an n x n block, rounded. The frame is
-    // decoded whole into scratch (img.w x img.h) first; n is a constant, so the division is a multiply.
-    template <int n>
-    static void drawReduced(const Raster& r,const thorn::Images& img,int frame,Ink* scratch,const ActionButton& to)
+    // An opaque baked frame at 1/2 size: stream two rows at a time in L1D and average each 2x2 block, rounded.
+    [[gnu::noinline]] static void drawReduced2(const Raster& r,const thorn::Images& img,int frame,const ActionButton& to)
     {
-        image(Raster{scratch,img.w,img.h},img,frame,0,0);
-        for (int y=0; y<to.h; ++y)
+        const auto* data = slink_sp16_thorn_bank + img.offsets[frame];
+        const auto* palette = reinterpret_cast<const uint32_t*>(
+            img.paletteOffset ? slink_sp16_thorn_bank + img.paletteOffset : data);
+        if (!img.paletteOffset) data += 1024;
+        Ink strip[2][2 * compactStrip::face.w];
+        for (int y = 0; y < to.h; ++y)
         {
-            const Ink* source=scratch+n*y*img.w;
-            Ink* dest=r.px+(to.y+y)*r.w+to.x;
-            for (int x=0; x<to.w; ++x)
+            data = decodeOpaqueRowSlice(data, palette, img.w, 0, 2 * to.w, strip[0]);
+            data = decodeOpaqueRowSlice(data, palette, img.w, 0, 2 * to.w, strip[1]);
+            Ink* dest = r.px + (to.y + y) * r.w + to.x;
+            for (int x = 0; x < to.w; ++x)
             {
-                unsigned red=0, green=0, blue=0;
-                for (int j=0; j<n; ++j)
-                    for (int i=0; i<n; ++i)
-                    {
-                        const Ink c=source[j*img.w+n*x+i];
-                        red+=(c>>16)&255; green+=(c>>8)&255; blue+=c&255;
-                    }
-                constexpr unsigned area=n*n;
-                dest[x]=0xff000000u|((red+area/2)/area)<<16|((green+area/2)/area)<<8|((blue+area/2)/area);
+                const Ink c0 = strip[0][2 * x], c1 = strip[0][2 * x + 1];
+                const Ink c2 = strip[1][2 * x], c3 = strip[1][2 * x + 1];
+                const uint32_t rb = (c0 & 0x00ff00ffu) + (c1 & 0x00ff00ffu)
+                                  + (c2 & 0x00ff00ffu) + (c3 & 0x00ff00ffu) + 0x00020002u;
+                const uint32_t g  = (c0 & 0x0000ff00u) + (c1 & 0x0000ff00u)
+                                  + (c2 & 0x0000ff00u) + (c3 & 0x0000ff00u) + 0x00000200u;
+                dest[x] = 0xff000000u | ((rb >> 2) & 0x00ff00ffu) | ((g >> 2) & 0x0000ff00u);
             }
         }
     }
@@ -607,46 +663,118 @@ private:
 
     // Each scanline is packet encoded. A group may share a palette across its frames.
     // Rows [rowBegin, rowEnd) of a frame, each at y plus its row.
+    [[gnu::noinline]] static void decodeOpaque(const Raster& r,const thorn::Images& img,int frame,int x,int y,int rowBegin,int rowEnd)
+    {
+        const auto* data = slink_sp16_thorn_bank + img.offsets[frame];
+        const auto* palette = reinterpret_cast<const uint32_t*>(
+            img.paletteOffset ? slink_sp16_thorn_bank + img.paletteOffset : data);
+        if (!img.paletteOffset) data += 1024;
+        const int firstRow = std::max(rowBegin, -y);
+        for (int row = 0; row < firstRow; ++row)
+            for (int col = 0; col < img.w;)
+            {
+                const int code = *data++, len = (code & 127) + 1;
+                data += (code & 128) ? 1 : len;
+                col += len;
+            }
+        const int w = img.w;
+        const int stride = r.w;
+        Ink* rowDest = r.px + (firstRow + y) * stride + x;
+        for (int row = firstRow; row < rowEnd; ++row, rowDest += stride)
+        {
+            Ink* __restrict dst = rowDest;
+            Ink* const rowEndPtr = dst + w;
+            while (dst < rowEndPtr)
+            {
+                const uint32_t code = *data++;
+                const uint32_t len = (code & 127u) + 1u;
+                Ink* const runEnd = dst + len;
+                if (code & 128u)
+                {
+                    const Ink color = palette[*data++];
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+                    if (len >= 4)
+                    {
+                        const uint32x4_t v = vdupq_n_u32(color);
+                        for (; dst + 4 <= runEnd; dst += 4)
+                            vst1q_u32(dst, v);
+                    }
+#endif
+                    while (dst < runEnd) *dst++ = color;
+                }
+                else
+                {
+                    while (dst + 2 <= runEnd)
+                    {
+                        const Ink p0 = palette[data[0]];
+                        const Ink p1 = palette[data[1]];
+                        data += 2;
+                        dst[0] = p0;
+                        dst[1] = p1;
+                        dst += 2;
+                    }
+                    if (dst < runEnd) *dst++ = palette[*data++];
+                }
+            }
+        }
+    }
+
+    [[gnu::noinline]] static void decodeAlpha(const Raster& r,const thorn::Images& img,int frame,int x,int y,int rowBegin,int rowEnd)
+    {
+        const auto* data = slink_sp16_thorn_bank + img.offsets[frame];
+        const auto* palette = reinterpret_cast<const uint32_t*>(
+            img.paletteOffset ? slink_sp16_thorn_bank + img.paletteOffset : data);
+        if (!img.paletteOffset) data += 1024;
+        const int firstRow = std::max(rowBegin, -y);
+        for (int row = 0; row < firstRow; ++row)
+            for (int col = 0; col < img.w;)
+            {
+                const int code = *data++, len = (code & 127) + 1;
+                data += (code & 128) ? 1 : len;
+                col += len;
+            }
+        for (int row = firstRow; row < rowEnd; ++row)
+        {
+            Ink* __restrict dest = r.px + (row + y) * r.w + x;
+            for (int col = 0; col < img.w;)
+            {
+                const int code = *data++, len = (code & 127) + 1;
+                if (code & 128)
+                {
+                    const Ink color = palette[*data++];
+                    const unsigned alpha = color >> 24;
+                    if (alpha == 255u)
+                    {
+                        for (int i = 0; i < len; ++i) dest[col + i] = color;
+                    }
+                    else if (alpha)
+                    {
+                        const unsigned a4 = (alpha + 8u) / 17u;
+                        for (int i = 0; i < len; ++i)
+                            dest[col + i] = Raster::composite(dest[col + i], color, a4);
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < len; ++i)
+                    {
+                        const Ink color = palette[data[i]];
+                        const unsigned alpha = color >> 24;
+                        if (alpha == 255u) dest[col + i] = color;
+                        else if (alpha) dest[col + i] = Raster::composite(dest[col + i], color, (alpha + 8u) / 17u);
+                    }
+                    data += len;
+                }
+                col += len;
+            }
+        }
+    }
+
     static void image(const Raster& r,const thorn::Images& img,int frame,int x,int y,int rowBegin=0,int rowEnd=-1)
     {
         if (rowEnd<0) rowEnd=img.h;
-        const auto* data=slink_sp16_thorn_bank+img.offsets[frame];
-        const auto* palette=reinterpret_cast<const uint32_t*>(
-            img.paletteOffset ? slink_sp16_thorn_bank+img.paletteOffset : data);
-        if (!img.paletteOffset) data+=1024;
-        const int firstRow = std::max(rowBegin,-y);
-        for (int row=0; row<firstRow; ++row)
-            for (int col=0; col<img.w;)
-            {
-                const int code=*data++, len=(code&127)+1;
-                data += (code&128) ? 1 : len;
-                col += len;
-            }
-        for (int row=firstRow;row<rowEnd;++row)
-        {
-            auto* dest=r.px+(row+y)*r.w+x;
-            for(int col=0;col<img.w;)
-            {
-                const int code=*data++,len=(code&127)+1;
-                const bool repeat=(code&128)!=0;
-                if (!img.alpha)
-                {
-                    if (repeat) std::fill_n(dest+col,len,palette[*data]);
-                    else for (int i=0;i<len;++i) dest[col+i]=palette[data[i]];
-                }
-                else if (!repeat || (palette[*data]>>24)!=0)
-                {
-                    for (int i=0;i<len;++i)
-                    {
-                        const Ink color=palette[data[repeat?0:i]];
-                        const unsigned alpha=color>>24;
-                        if (alpha==255) dest[col+i]=color;
-                        else if (alpha) r.blend(x+col+i,y+row,color,(alpha+8)/17);
-                    }
-                }
-                data+=repeat?1:len;col+=len;
-            }
-        }
+        if (img.alpha) decodeAlpha(r,img,frame,x,y,rowBegin,rowEnd);
+        else decodeOpaque(r,img,frame,x,y,rowBegin,rowEnd);
     }
 };
 }

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <new>
 
 namespace tbmpc::sp16
 {
@@ -42,7 +43,9 @@ public:
     {
         words.reset(static_cast<uint16_t*>(std::calloc(65536u*32u,sizeof(uint16_t))));
         if (!words) return false;
-        for (auto& group : used) group.store(0,std::memory_order_relaxed);
+        if (!used) used.reset(new (std::nothrow) std::atomic<uint32_t>[2048]);
+        if (!used) { words.reset(); return false; }
+        for (unsigned i=0; i<2048; ++i) used[i].store(0,std::memory_order_relaxed);
         for (const auto& item : records)
         {
             std::copy(item.second.cells.begin(),item.second.cells.end(),words.get()+32u*item.first);
@@ -53,7 +56,7 @@ public:
         version.store(0,std::memory_order_relaxed);
         return true;
     }
-    void discard() { words.reset(); }
+    void discard() { words.reset(); used.reset(); }
 
     uint16_t cell(uint16_t seed,int step) const
     {
@@ -80,14 +83,15 @@ public:
     StepEdits forSeed(uint16_t seed) const
     {
         StepEdits edits{seed};
-        if (used[seed/32].load(std::memory_order_acquire) & (1u<<(seed%32)))
+        if (used && (used[seed/32].load(std::memory_order_acquire) & (1u<<(seed%32))))
             for (unsigned i=0;i<edits.cells.size();++i) edits.cells[i]=cell(seed,i);
         return edits;
     }
     Records records() const
     {
         Records result;
-        for (unsigned group=0;group<used.size();++group)
+        if (!used) return result;
+        for (unsigned group=0;group<2048;++group)
         {
             uint32_t bits=used[group].load(std::memory_order_acquire);
             while (bits)
@@ -102,8 +106,9 @@ public:
     }
     bool readIfChanged(uint16_t seed,uint32_t& last,StepEdits& current) const
     {
-        const uint32_t revision=version.load(std::memory_order_acquire);
+        const uint32_t revision=version.load(std::memory_order_relaxed);
         if (revision==last && current.seed==seed) return false;
+        std::atomic_thread_fence(std::memory_order_acquire);
         const auto next=forSeed(seed);
         last=revision;
         if (current.seed==seed && current.cells==next.cells) return false;
@@ -117,7 +122,7 @@ public:
 private:
     static_assert(__atomic_always_lock_free(sizeof(uint16_t),nullptr),"step writes must be lock-free");
     std::unique_ptr<uint16_t,decltype(&std::free)> words{nullptr,&std::free};
-    std::array<std::atomic<uint32_t>,2048> used{};
+    std::unique_ptr<std::atomic<uint32_t>[]> used;
     std::atomic<uint32_t> version{0};
     void markSeed(uint16_t seed)
     {
@@ -149,7 +154,7 @@ public:
     }
     void receive()
     {
-        if (middle.load(std::memory_order_acquire)&pending)
+        if (middle.load(std::memory_order_relaxed)&pending)
             audioIndex=middle.exchange(audioIndex,std::memory_order_acq_rel)&3u;
     }
 private:

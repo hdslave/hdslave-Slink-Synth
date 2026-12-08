@@ -30,6 +30,36 @@ constexpr double lfoSlack = 0.0025;
 class LfoClock
 {
 public:
+    struct Chunk
+    {
+        uint64_t elapsed0;
+        double beat, step, held;
+        bool fast32;
+        bool checkHeld;
+
+        [[gnu::always_inline]] double beatAtOffset (uint32_t k) const
+        {
+#if defined(TBMPC_SP16) && defined(__arm__)
+            const double distance = fast32 ? static_cast<double> (static_cast<uint32_t> (elapsed0) + k)
+                                           : static_cast<double> (elapsed0 + k);
+#else
+            const double distance = static_cast<double> (elapsed0 + k);
+#endif
+            const double b = beat + distance * step;
+            return (checkHeld && b < held) ? held : b;
+        }
+    };
+
+    Chunk chunkAt (uint64_t firstFrame, uint32_t count) const
+    {
+        const uint64_t elapsed0 = firstFrame - anchor;
+        const bool fast32 = count <= UINT32_MAX && elapsed0 <= uint64_t {UINT32_MAX} - count;
+        const double firstDistance = fast32 ? static_cast<double> (static_cast<uint32_t> (elapsed0))
+                                            : static_cast<double> (elapsed0);
+        const bool checkHeld = ! (fast32 && step >= 0.0 && (beat + firstDistance * step) >= held);
+        return { elapsed0, beat, step, held, fast32, checkHeld };
+    }
+
     double beatAt (uint64_t frame) const
     {
         const uint64_t elapsed = frame - anchor;
@@ -147,9 +177,17 @@ private:
         const float cycle = (float) (p - wholeCycle(p + 0.5));
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
+#ifdef TBMPC_SP16
+        const float rem = 0.5f - half;
+        const float folded = half < rem ? half : rem;
+        const float x = 6.283185307179586f * std::copysign (folded, cycle);
+        const float x2 = x * x;
+        return x * (1.0f + x2 * (-1.0f / 6.0f + x2 * (1.0f / 120.0f + x2 * (-1.0f / 5040.0f + x2 * (1.0f / 362880.0f)))));
+#else
         const float x = 6.283185307179586f * std::copysign (std::fmin (half, 0.5f - half), cycle);
         const float x2 = x * x;
         return x * (1.0f + x2 * (-1.0f / 6.0f + x2 * (1.0f / 120.0f + x2 * (-1.0f / 5040.0f + x2 / 362880.0f))));
+#endif
     }
 
     double phaseAt (double at) const { return phase + (at - beat) * cycles; }
