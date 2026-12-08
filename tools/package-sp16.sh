@@ -25,10 +25,10 @@ cp "$repo/LICENSE.txt" "$stage/docs/licenses/LICENSE-hdslave-plugin.txt"
 cp "$repo/third_party/clap/LICENSE" "$stage/docs/licenses/MIT-CLAP.txt"
 
 cat > "$stage/docs/INSTALL.txt" <<'EOF'
-Unzip the archive at the root of the USB stick you use with hdslaveOS-SP16.
+Unzip the archive at the root of the USB stick you use with DriftOS.
 Keep the installed filename Plugins/TB-MPC-3-P-0.clap so existing projects can find it.
 Open Track Type > Plugin > Select Plugin > hdslave Slink > Open UI.
-The controls and encoder assignments are in the hdslaveOS-SP16 section of README.md.
+The controls and encoder assignments are in the DriftOS section of README.md.
 LICENSE.txt and THIRD_PARTY.md sit beside this file.
 EOF
 

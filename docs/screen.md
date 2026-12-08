@@ -15,8 +15,9 @@ On the Blacklight Transfer pages, the blue-chrome Slink title sits directly on t
 On the five pages shown below in both themes, two narrow slices through the smiley’s lower drips move sideways on a four-step downbeat or a gated accent. The offset grows from one native pixel to two, returns to one, and settles after 144 ms. Closely spaced hits share the current pulse. Stop clears it immediately. The motion uses Melodee’s display clock and the published sequencer position.
 
 <a id="thorn-crown-on-freesp16"></a>
+<a id="thorn-crown-on-hdslaveos-sp16"></a>
 
-## Thorn Crown on hdslaveOS-SP16
+## Thorn Crown on DriftOS
 
 The [Null Port wordmarks](../tools/sp16_thorn/media/null-port-words.png) and [supplemental glyphs](../tools/sp16_thorn/media/null-port-glyphs.png) are the original lettering masters. The [native control sheet](../tools/sp16_thorn/media/null-port.png) contains the finished control states at the SP-16’s pixel size. After editing the sheet, run `python3 tools/sp16_thorn/pack_controls.py` with Pillow installed to rebuild the linked artwork.
 
@@ -36,7 +37,7 @@ These six captures show the Linux ARM64 preview build of Slink 0.9.20 playing th
 
 **LFO** offers five waveforms for each of the pitch and cutoff modulators. Touch the waveform itself to select it. Touch X or Y to lock an axis for finer movement on the other. **Voice** shows the selected filter’s response, **Slide** shows gate lengths and pitch transitions, and **Clock** shows each swing offset against the straight timing grid.
 
-On any page, **Edit** below **Regen** switches the encoders to Pattern Generation. Turn Density while stopped to preview the score, or during playback to apply the change on the next clock. Tap Edit again to resume the page’s assignments. [Complete controls and encoder assignments](../README.md#hdslaveos-sp16)
+On any page, **Edit** below **Regen** switches the encoders to Pattern Generation. Turn Density while stopped to preview the score, or during playback to apply the change on the next clock. Tap Edit again to resume the page’s assignments. [Complete controls and encoder assignments](../README.md#driftos)
 
 ### Compact view
 

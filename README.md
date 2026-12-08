@@ -2,12 +2,12 @@
 
 > **Work in progress.**
 
-**A 303-style acid bass synthesizer driven by a tick-accurate port of Ornament & Crime's TB-3PO generative sequencer, for the Akai MPC Sample, hdslaveOS-SP16 on SP-16, and macOS and Windows as CLAP and VST3.**
+**A 303-style acid bass synthesizer driven by a tick-accurate port of Ornament & Crime's TB-3PO generative sequencer, for the Akai MPC Sample, DriftOS on SP-16, and macOS and Windows as CLAP and VST3.**
 
 <table>
   <tr>
     <th width="26%">MPC Sample</th>
-    <th width="26%">SP-16 · hdslaveOS-SP16</th>
+    <th width="26%">SP-16 · DriftOS</th>
     <th width="48%">macOS and Windows · CLAP and VST3</th>
   </tr>
   <tr>
@@ -17,7 +17,7 @@
   </tr>
 </table>
 
-[Annotated control guides](#annotated-interface) · [See all six SP-16 pages](docs/screen.md#thorn-crown-on-hdslaveos-sp16) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
+[Annotated control guides](#annotated-interface) · [See all six SP-16 pages](docs/screen.md#thorn-crown-on-driftos) · [Watch the SP-16 panel in motion](docs/slink-sp16.webp) · [See the silver MPC panel](docs/screen.md#silver-panel-on-mpc) · [View Blacklight Transfer](docs/slink-mpc-blacklight.png)
 
 ## Donate
 
@@ -32,7 +32,7 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 | Platform | Packaged build |
 | --- | --- |
 | MPC Sample with hdslaveOS or Melodee | [Slink 0.9.25 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-MPC-Sample.zip) |
-| SP-16 with hdslaveOS-SP16 | [Slink 0.9.25 for hdslaveOS-SP16](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-SP-16.zip) |
+| SP-16 with DriftOS | [Slink 0.9.25 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-SP-16.zip) |
 | macOS, Apple Silicon and Intel | [Slink 0.9.25 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-macOS-universal.zip) |
 | Windows x64 | [Slink 0.9.25 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-Windows-x64.zip) |
 
@@ -238,7 +238,7 @@ is), held until the next note. A − / + on the MPC therefore turned the pads in
 Mode: Notes is untouched: the keyboard below, chromatic, every note at its own pitch, as in 0.8.2 to the bit. Pads
 A01 – A16 play C2 – D#3; on bank B, pad 1 (52) plays E3, 16 semitones above pad 1 of bank A, and so on up.
 
-On **SP-16** (hdslaveOS-SP16) none of this changes: notes 60 – 75 (up to 91 with a longer pattern) audition the steps,
+On **SP-16** (DriftOS) none of this changes: notes 60 – 75 (up to 91 with a longer pattern) audition the steps,
 other notes transpose, and Mode: Notes is chromatic. The macOS and Windows build (`mac-clap/`) keeps its own engine
 and its keyboard mapping as before: a desktop keyboard has no banks.
 
@@ -361,8 +361,9 @@ envelopes run, then nothing. The voice's sample is compiled into the run's loop 
 nothing until it is hit (then a step's pitch, or a pattern made again once when one waits for its clock).
 
 <a id="freesp16-on-sp-16"></a>
+<a id="hdslaveos-sp16"></a>
 
-## hdslaveOS-SP16
+## DriftOS
 
 **Slink 0.9.25** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
 
@@ -405,7 +406,7 @@ docker --context colima run --rm --ulimit stack=268435456 -v "$PWD:/work" -w /wo
     sp16-toolchain:gcc11-egl make -j2 sp16-test
 ```
 
-The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU and checks 85 audio fingerprints against the SP-16 reference. The hdslaveOS-SP16 Linux preview also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
+The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU and checks 85 audio fingerprints against the SP-16 reference. The DriftOS Linux preview also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
 
 ### SP-16 performance
 

@@ -33,7 +33,7 @@ The pitch ribbon and chrome note keys line up with the Gate, Accent and Slide ro
 
 During internal Play, browsing through Note Bass suspends the sequence and displays **PLAY MIDI**. A sequenced preset resumes the preview. Starting the DAW takes over playback.
 
-The CLAP ID, parameter IDs and choice order, factory preset keys, MIDI note behavior, and desktop state envelope stay compatible with previous builds. Older projects load without manual step edits. A raw state from the hdslaveOS-SP16 build can also carry the shared step-edit records.
+The CLAP ID, parameter IDs and choice order, factory preset keys, MIDI note behavior, and desktop state envelope stay compatible with previous builds. Older projects load without manual step edits. A raw state from the DriftOS build can also carry the shared step-edit records.
 
 [Download Slink 0.9.25 for MPC Sample, SP-16, macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.25) (the desktop ZIPs each hold the CLAP and the VST3), or build this checkout. On upgrade, keep the installed filename if the host stores plug-ins by path. Install one copy per host.
 
