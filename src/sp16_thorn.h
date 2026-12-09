@@ -309,6 +309,7 @@ private:
         struct OpaquePx { uint8_t row, col; Ink color; };
         struct BlendPx { uint32_t preRB; uint16_t preG; uint8_t col, b; };
         uint16_t opaqueCount = 0;
+        bool overflow = false;
         uint16_t blendRowEnd[controls::stormRim.h] {};
         OpaquePx opaque[256] {};
         BlendPx blend[1280] {};
@@ -329,19 +330,28 @@ private:
                         if (alpha == 0) continue;
                         if (alpha == 255)
                         {
-                            opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color};
+                            if (opaqueCount < std::size(opaque))
+                                opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color};
+                            else
+                                overflow = true;
                             continue;
                         }
                         const unsigned a = ((alpha + 8u) * 241u) >> 12;
                         if (a == 0) continue;
                         if (a == 15)
                         {
-                            opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color | 0xff000000u};
+                            if (opaqueCount < std::size(opaque))
+                                opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color | 0xff000000u};
+                            else
+                                overflow = true;
                             continue;
                         }
                         const uint32_t preRB = (color & 0x00ff00ffu) * a + 0x00080008u;
                         const uint16_t preG = uint16_t(((color >> 8) & 255u) * a + 8u);
-                        blend[bCount++] = {preRB, preG, uint8_t(col), uint8_t(15u - a)};
+                        if (bCount < std::size(blend))
+                            blend[bCount++] = {preRB, preG, uint8_t(col), uint8_t(15u - a)};
+                        else
+                            overflow = true;
                     }
                 };
                 addRange(0, c0);
@@ -355,6 +365,11 @@ private:
     [[gnu::noinline]] static void drawStormRim(const Raster& r)
     {
         static const StormRimCache cache;
+        if (cache.overflow)
+        {
+            r.tile(controls::stormRim, 0, stormX, footerTop, controls::stormRimClear);
+            return;
+        }
         Ink* const base = r.px + footerTop * r.w + stormX;
         const int stride = r.w;
         for (uint16_t i = 0; i < cache.opaqueCount; ++i)

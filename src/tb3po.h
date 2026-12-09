@@ -182,7 +182,7 @@ public:
         int32_t quot;
         if (count == 1)
             quot = index;
-        else if (count <= 16)
+        else if (count >= 2 && count <= 16)
         {
             const uint32_t mag = index >= 0 ? (uint32_t) index : (uint32_t) (-index);
             const int32_t q = (int32_t) (((uint64_t) mag * recip[count]) >> 32);

@@ -1543,7 +1543,7 @@ private:
         int16_t vCols[16];
         Ink vColInk[16];
         int vColCount = 0;
-        for (int col=1; col<columns; ++col)
+        for (int col=1; col<columns && vColCount<16; ++col)
         {
             const int x = stepX(col,columns);
             if (x>right) break;
