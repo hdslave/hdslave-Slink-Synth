@@ -359,12 +359,12 @@ public:
                     tuneMoved = true;
                 }
                 const uint32_t n = frames - i;
-                std::memset (left + i, 0, sizeof (float) * n);
+                zeroBuffer (left + i, n);
                 if (right && right != left)
                 {
                     if (i > 0)
                         copyStereo (right, left, i);
-                    std::memset (right + i, 0, sizeof (float) * n);
+                    zeroBuffer (right + i, n);
                 }
                 tick += n;
                 return;
@@ -577,6 +577,18 @@ private:
 #ifdef TBMPC_SP16
     static constexpr uint32_t maxLfoChunk = 64;
 
+    static void zeroBuffer (float* __restrict dst, uint32_t frames)
+    {
+        uint32_t i = 0;
+#ifdef __ARM_NEON
+        const float32x4_t zero = vdupq_n_f32 (0.0f);
+        for (; i + 4 <= frames; i += 4)
+            vst1q_f32 (dst + i, zero);
+#endif
+        for (; i < frames; ++i)
+            dst[i] = 0.0f;
+    }
+
     static void copyStereo (float* __restrict dst, const float* __restrict src, uint32_t frames)
     {
         uint32_t i = 0;
@@ -592,6 +604,60 @@ private:
                                            const LfoClock& clock, const ToneLfo& lfo)
     {
         const LfoClock::Chunk chunk = clock.chunkAt (firstFrame, count);
+        const double lfoPhase = lfo.basePhase();
+        const double lfoBeat = lfo.baseBeat();
+        const double lfoCycles = lfo.rateCycles();
+        const LfoShape shape = lfo.waveShape();
+#ifdef __ARM_NEON
+        if (chunk.fast32 && ! chunk.checkHeld)
+        {
+            const uint32_t e0 = static_cast<uint32_t> (chunk.elapsed0);
+            const double clkBeat = chunk.beat;
+            const double clkStep = chunk.step;
+            const auto phaseAtK = [&] (uint32_t k) -> double {
+                const double b = clkBeat + static_cast<double> (e0 + k) * clkStep;
+                return lfoPhase + (b - lfoBeat) * lfoCycles;
+            };
+            if (shape == LfoShape::sine)
+            {
+                const float32x4_t vHalfConst = vdupq_n_f32 (0.5f);
+                const uint32x4_t vSignMask = vdupq_n_u32 (0x80000000u);
+                const float32x4_t vTwoPi = vdupq_n_f32 (6.283185307179586f);
+                const float32x4_t vOne = vdupq_n_f32 (1.0f);
+                const float32x4_t vC3 = vdupq_n_f32 (-1.0f / 6.0f);
+                const float32x4_t vC5 = vdupq_n_f32 (1.0f / 120.0f);
+                const float32x4_t vC7 = vdupq_n_f32 (-1.0f / 5040.0f);
+                const float32x4_t vC9 = vdupq_n_f32 (1.0f / 362880.0f);
+                uint32_t k = 0;
+                for (; k + 4 <= count; k += 4)
+                {
+                    float cyc[4];
+                    for (uint32_t j = 0; j < 4; ++j)
+                    {
+                        const double p = phaseAtK (k + j);
+                        cyc[j] = static_cast<float> (p - ToneLfo::wholeCycleOf (p + 0.5));
+                    }
+                    const float32x4_t vCyc = vld1q_f32 (cyc);
+                    const float32x4_t vHalf = vabsq_f32 (vCyc);
+                    const float32x4_t vFolded = vminq_f32 (vHalf, vsubq_f32 (vHalfConst, vHalf));
+                    const float32x4_t vSigned = vbslq_f32 (vSignMask, vCyc, vFolded);
+                    const float32x4_t vX = vmulq_f32 (vTwoPi, vSigned);
+                    const float32x4_t vX2 = vmulq_f32 (vX, vX);
+                    float32x4_t vP = vmlaq_f32 (vC7, vX2, vC9);
+                    vP = vmlaq_f32 (vC5, vX2, vP);
+                    vP = vmlaq_f32 (vC3, vX2, vP);
+                    vP = vmlaq_f32 (vOne, vX2, vP);
+                    vst1q_f32 (dst + k, vmulq_f32 (vX, vP));
+                }
+                for (; k < count; ++k)
+                    dst[k] = ToneLfo::waveValue (phaseAtK (k), LfoShape::sine);
+                return;
+            }
+            for (uint32_t k = 0; k < count; ++k)
+                dst[k] = ToneLfo::waveValue (phaseAtK (k), shape);
+            return;
+        }
+#endif
         const ToneLfo local = lfo;
         for (uint32_t k = 0; k < count; ++k)
             dst[k] = local.valueAt (chunk.beatAtOffset (k));

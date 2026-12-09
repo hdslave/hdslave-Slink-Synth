@@ -42,7 +42,31 @@ public:
         return x;
     }
     // random(howbig): 0 .. howbig - 1.
-    uint32_t below (uint32_t n) { return n == 0 ? 0u : (uint32_t) next() % n; }
+    uint32_t below (uint32_t n)
+    {
+        if (n == 0)
+            return 0u;
+        const uint32_t x = (uint32_t) next(); // strictly in [1, 2^31 - 2]
+#if defined(TBMPC_SP16) && defined(__arm__)
+        // Exact floor(x / n) within 1 for x < 2^31: q = (x * floor((2^32-1)/n)) >> 32, then 1 subtract.
+        static constexpr uint32_t recip[33] = {
+            0u, 0xffffffffu, 0x7fffffffu, 0x55555555u, 0x3fffffffu, 0x33333333u, 0x2aaaaaaau, 0x24924924u,
+            0x1fffffffu, 0x1c71c71cu, 0x19999999u, 0x1745d174u, 0x15555555u, 0x13b13b13u, 0x12492492u, 0x11111111u,
+            0x0fffffffu, 0x0f0f0f0fu, 0x0e38e38eu, 0x0d79435eu, 0x0cccccccu, 0x0c30c30cu, 0x0ba2e8bau, 0x0b21642cu,
+            0x0aaaaaaau, 0x0a3d70a3u, 0x09d89d89u, 0x097b425eu, 0x09249249u, 0x08d3dcb0u, 0x08888888u, 0x08421084u,
+            0x07ffffffu
+        };
+        if (n <= 32u)
+        {
+            if (n == 1u)
+                return 0u;
+            const uint32_t q = (uint32_t) (((uint64_t) x * recip[n]) >> 32);
+            const uint32_t r = x - q * n;
+            return r >= n ? r - n : r;
+        }
+#endif
+        return x % n;
+    }
     // random(howsmall, howbig): howsmall .. howbig - 1.
     int32_t between (int32_t lo, int32_t hi)
     {
@@ -148,7 +172,28 @@ public:
     int32_t lookup (int32_t index) const
     {
         index -= 64;
+#if defined(TBMPC_SP16) && defined(__arm__)
+        // count is in 1..16 and |index| <= 64 (|index| * count <= 1024 << 2^32): exact ceil(2^32 / count) LUT.
+        static constexpr uint32_t recip[17] = {
+            0u, 0u, 0x80000000u, 0x55555556u, 0x40000000u, 0x33333334u, 0x2aaaaaabu, 0x24924925u,
+            0x20000000u, 0x1c71c71du, 0x1999999au, 0x1745d175u, 0x15555556u, 0x13b13b14u, 0x12492493u, 0x11111112u,
+            0x10000000u
+        };
+        int32_t quot;
+        if (count == 1)
+            quot = index;
+        else if (count <= 16)
+        {
+            const uint32_t mag = index >= 0 ? (uint32_t) index : (uint32_t) (-index);
+            const int32_t q = (int32_t) (((uint64_t) mag * recip[count]) >> 32);
+            quot = index >= 0 ? q : -q;
+        }
+        else
+            quot = index / count;
+        const int16_t octave = (int16_t) (quot - (index < 0 ? 1 : 0));
+#else
         const int16_t octave = (int16_t) (index / count - (index < 0 ? 1 : 0));
+#endif
         const int16_t rel = (int16_t) (index - octave * count);
         const int32_t note = rel < 16 ? notes[rel] : (int32_t) count;
         return note + octave * span;

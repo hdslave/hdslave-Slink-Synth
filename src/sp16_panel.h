@@ -233,21 +233,50 @@ struct Raster : hdui::Raster
         traceSixteenths(x,traceCoordinate(from),traceCoordinate(to),fg,halfWidth,opacity);
     }
 
-    void traceSixteenths(int x, int from, int to, Ink fg, int halfWidth, unsigned opacity=15) const
+    [[gnu::noinline]] void traceSixteenths(int x, int from, int to, Ink fg, int halfWidth, unsigned opacity=15) const
     {
         const int upper=std::min(from,to)-halfWidth, lower=std::max(from,to)+halfWidth;
-        const auto edge = [&](int y) {
-            const int coverage=std::min(lower,(y+1)*16)-std::max(upper,y*16);
-            blend(x,y,fg,(unsigned(coverage)*opacity+8)/16);
+        const int first=upper>>4, last=lower>>4;
+        Ink* ptr = px + first * w + x;
+        const uint32_t fgRB = fg & 0x00ff00ffu;
+        const uint32_t fgG  = (fg >> 8) & 255u;
+        const auto blendInline = [&](Ink& dst, unsigned a) {
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = fgRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = fgG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
         };
-        const int first=upper/16, last=lower/16;
-        edge(first);
-        if (first==last) return;
-        if (opacity==15)
-            for (int y=first+1;y<last;++y) px[y*w+x]=fg|0xff000000u;
+        const auto edge = [&](Ink& dst, int y) {
+            const int coverage = std::min(lower, (y + 1) * 16) - std::max(upper, y * 16);
+            blendInline(dst, (unsigned(coverage) * opacity + 8u) >> 4);
+        };
+        edge(*ptr, first);
+        if (first == last) return;
+        ptr += w;
+        if (opacity == 15u)
+        {
+            const Ink solid = fg | 0xff000000u;
+            for (int y = first + 1; y < last; ++y, ptr += w) *ptr = solid;
+        }
         else
-            for (int y=first+1;y<last;++y) blend(x,y,fg,opacity);
-        edge(last);
+        {
+            const uint32_t preRB = fgRB * opacity + 0x00080008u;
+            const uint32_t preG  = fgG  * opacity + 8u;
+            const unsigned b = 15u - opacity;
+            for (int y = first + 1; y < last; ++y, ptr += w)
+            {
+                const Ink d = *ptr;
+                const uint32_t rb = preRB + (d & 0x00ff00ffu) * b;
+                const uint32_t g  = preG  + ((d >> 8) & 255u) * b;
+                *ptr = 0xff000000u
+                     | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                     | ((g * 17u + (g >> 4)) & 0xff00u);
+            }
+        }
+        edge(*ptr, last);
     }
     static int readingWidth(const char* s, bool large=false) { return measure(s, large ? rave::large : rave::normal); }
     void reading(int x,int y,int end,const char* s,Ink fg,bool large=false) const
@@ -475,6 +504,8 @@ public:
         release();
         voiceGridKind=-1;
         shownPatternFocus=-1;
+        performPadHeld={false,false};
+        performPadPainted={false,false};
     }
     void release()
     {
@@ -689,12 +720,12 @@ public:
                 if (std::abs(target-display)<.0005f) display=target;
                 return before!=display;
             };
-            bodyChanged |= changed({cutoff,resonance,filter,peakSpread});
-            bodyChanged |= track(voiceCutoff,value(cutoff));
-            bodyChanged |= track(voiceRes,value(resonance));
+            const bool cutoffMoved = track(voiceCutoff,value(cutoff));
+            const bool resMoved = track(voiceRes,value(resonance));
+            bodyChanged |= changed({cutoff,resonance,filter,peakSpread}) || cutoffMoved || resMoved;
             voiceInitialized=true;
             voiceMs=nowMs;
-            if (bodyChanged) drawVoice(r, layoutChanged);
+            if (bodyChanged) drawVoice(r, layoutChanged, changes, cutoffMoved, resMoved);
         }
         if (bank==lfoPage)
         {
@@ -713,8 +744,8 @@ public:
             envelopePadChanged = layoutChanged || changed({envMod,decay});
             const auto glow = advanceEnvelope(nowMs,envelopeLevel);
             performScoreChanged = layoutChanged || notesChanged;
-            if (filterPadChanged) drawPerformPad(r,0);
-            if (envelopePadChanged) drawPerformPad(r,1,glow);
+            if (filterPadChanged) drawPerformPad(r,0,0,layoutChanged);
+            if (envelopePadChanged) drawPerformPad(r,1,glow,layoutChanged);
             else if (glow != shownEnvelope)
             {
                 const auto bounds = performPad(1);
@@ -823,6 +854,7 @@ public:
             {
                 if (bank == clockPage)
                 {
+                    const int rows = shown.steps > 16 ? 2 : 1;
                     uint32_t pairMask = 0;
                     for (uint32_t s = patternDirtySteps; s; s &= s - 1)
                         pairMask |= 1u << (__builtin_ctz(s) & ~1);
@@ -832,8 +864,12 @@ public:
                         const int row = step0 / 16, col = step0 % 16;
                         const int rowCount = std::min(16, int(shown.steps) - row * 16);
                         const int x0 = stepX(col), x1 = stepX(std::min(rowCount, col + 2));
-                        const int y0 = ribbonTop(row * 16), y1 = ribbonBottom(row);
-                        rects[count++] = {int16_t(x0), int16_t(y0), uint16_t(x1 - x0), uint16_t(y1 - y0 + 1)};
+                        const int y0 = ribbonTop(row * 16), bottom = ribbonBottom(row);
+                        const int plotEnd = ribbonPitchTop(row);
+                        const int noteY = plotEnd + (bottom - plotEnd + 1) / 2 - (thorn::pitch.h + 1) / 2;
+                        const int yEnd = (row == rows - 1) ? std::min(tabTop, std::max(bottom + 1, noteY + thorn::pitch.h))
+                                                           : bottom + 1;
+                        rects[count++] = {int16_t(x0), int16_t(y0), uint16_t(x1 - x0), uint16_t(yEnd - y0)};
                     }
                 }
                 else
@@ -844,10 +880,10 @@ public:
                         const int step = __builtin_ctz(s);
                         const int row = step / 16, col = step % 16;
                         const int x0 = stepX(col), x1 = stepX(col + 1);
-                        const int y0 = ribbonTop(row * 16);
+                        const int y0 = ribbonTop(row * 16), bottom = ribbonBottom(row);
                         const int noteY = ribbonPitchTop(row) + (rows == 1 ? 0 : -3);
-                        const int yEnd = (row == rows - 1) ? std::max(ribbonBottom(row) + 1, noteY + thorn::pitch.h)
-                                                           : ribbonBottom(row) + 1;
+                        const int yEnd = (row == rows - 1) ? std::min(tabTop, std::max(bottom + 1, noteY + thorn::pitch.h))
+                                                           : bottom + 1;
                         rects[count++] = {int16_t(x0), int16_t(y0), uint16_t(x1 - x0), uint16_t(yEnd - y0)};
                     }
                 }
@@ -927,6 +963,8 @@ private:
     bool pendingFull = false;
     int shownSelection = -1;
     int shownPatternFocus = -1;
+    std::array<bool,2> performPadHeld{false,false};
+    std::array<bool,2> performPadPainted{false,false};
     unsigned shownEnvelope = 0;
     uint32_t envelopeMs = 0;
     float displayEnvelope = 0;
@@ -1129,7 +1167,11 @@ private:
                     r.text(key.x + (key.w - Raster::measure(number, rave::small)) / 2, numberTop, number, hit ? paper : muted);
                     r.key(key.x, plotEnd, key.w, bottom - plotEnd + 1, hit ? slink::keys::Face::noteFocus : slink::keys::Face::note);
                     const int noteY = plotEnd + (bottom - plotEnd + 1) / 2 - (thorn::pitch.h + 1) / 2;
-                    ThornPage::pitchLabel(r, shown.pitch[i], key.x + (key.w - thorn::pitch.w) / 2, noteY);
+                    const int clipEnd = (rows == 2 && row == 0) ? (bottom + 1) : tabTop;
+                    const int clipRows = noteY + thorn::pitch.h > clipEnd ? (clipEnd - noteY) : -1;
+                    if (row == rows - 1 && noteY + thorn::pitch.h > bottom + 1)
+                        r.box(key.x, bottom + 1, key.w, std::min(tabTop, noteY + thorn::pitch.h) - (bottom + 1), bg);
+                    ThornPage::pitchLabel(r, shown.pitch[i], key.x + (key.w - thorn::pitch.w) / 2, noteY, clipRows);
                 }
             }
             return;
@@ -1187,9 +1229,10 @@ private:
             r.text(x + (w - Raster::measure(number, rave::small)) / 2, numberTop, number, hit ? paper : muted);
             r.key(key.x, plotEnd, key.w, bottom - plotEnd + 1, hit ? slink::keys::Face::noteFocus : slink::keys::Face::note);
             const int noteY = plotEnd + (rows == 1 ? 0 : -3);
-            const int clipRows = (rows == 2 && row == 0) ? (bottom + 1 - noteY) : -1;
+            const int clipEnd = (rows == 2 && row == 0) ? (bottom + 1) : tabTop;
+            const int clipRows = noteY + thorn::pitch.h > clipEnd ? (clipEnd - noteY) : -1;
             if (row == rows - 1 && noteY + thorn::pitch.h > bottom + 1)
-                r.box(x, bottom + 1, w, noteY + thorn::pitch.h - (bottom + 1), bg);
+                r.box(x, bottom + 1, w, std::min(tabTop, noteY + thorn::pitch.h) - (bottom + 1), bg);
             ThornPage::pitchLabel(r, shown.pitch[i], x + (w - thorn::pitch.w) / 2, noteY, clipRows);
         }
     }
@@ -1295,6 +1338,30 @@ private:
         const float feedback;
         const double spreadRatio;
         double minHz, span, reference, floorGain, ceilingGain;
+
+        static double fastLog2(double x)
+        {
+#if defined(TBMPC_SP16) && defined(__arm__)
+            uint64_t bits;
+            std::memcpy(&bits, &x, sizeof(bits));
+            int exp = int((bits >> 52) & 0x7ffu) - 1023;
+            bits = (bits & 0x000fffffffffffffULL) | 0x3ff0000000000000ULL;
+            double m;
+            std::memcpy(&m, &bits, sizeof(m));
+            if (m >= 1.4142135623730951)
+            {
+                m *= 0.5;
+                ++exp;
+            }
+            const double s = (m - 1.0) / (m + 1.0);
+            const double z = s * s;
+            const double poly = 1.0 + z * (1.0 / 3.0 + z * (1.0 / 5.0 + z * (1.0 / 7.0
+                              + z * (1.0 / 9.0 + z * (1.0 / 11.0 + z * (1.0 / 13.0 + z * (1.0 / 15.0)))))));
+            return double(exp) + (2.0 * s * poly) * 1.44269504088896340736;
+#else
+            return std::log2(x);
+#endif
+        }
 
         static double fastLog10(double x)
         {
@@ -1433,14 +1500,25 @@ private:
         }
     }
 
-    void drawPerformPad(const Raster& r, int pad, unsigned envelopeLevel=0) const
+    void drawPerformPad(const Raster& r, int pad, unsigned envelopeLevel=0, bool layoutChanged=true)
     {
         const TextContext context {value(resonance),value(filter),value(peakSpread)};
         const auto bounds = performPad(pad);
         const bool held = gesture == Gesture::performXY && performLane == pad;
         const Ink hue = pad ? 0xffcea6ef : ice;
-        r.plate(padLeft(pad),top()+3,padWidth(pad),performScoreTop-top()-4,0xff21192f,0xff100d1a,
-                held ? hue : 0xff706580,pad ? Raster::Join::left : Raster::Join::right);
+        const int plateY = top() + 3, plateH = performScoreTop - top() - 4;
+        if (layoutChanged || !performPadPainted[pad] || performPadHeld[pad] != held)
+        {
+            r.plate(padLeft(pad),plateY,padWidth(pad),plateH,0xff21192f,0xff100d1a,
+                    held ? hue : 0xff706580,pad ? Raster::Join::left : Raster::Join::right);
+            performPadHeld[pad] = held;
+            performPadPainted[pad] = true;
+        }
+        else
+        {
+            // Restore only the readout header slice above the pad interior.
+            r.plateSlice(bounds.x + 2, plateY, bounds.w - 7, plateH, 2, bounds.y - plateY, 0xff21192f, 0xff100d1a);
+        }
         for (int axis=0; axis<2; ++axis)
         {
             const uint32_t id = performAxes[pad][axis];
@@ -1453,33 +1531,62 @@ private:
         }
         const int right = bounds.x+bounds.w-1, bottom = bounds.y+bounds.h-1;
         const auto [cx,cy] = padPosition(pad,bounds);
-        r.box(bounds.x,bounds.y,bounds.w,bounds.h,performPadBackground);
         if (pad)
         {
+            r.box(bounds.x,bounds.y,bounds.w,bounds.h,performPadBackground);
             drawEnvelopeGlow(r,glowArea(bounds,cx,cy,envelopeHalo(envelopeLevel)),cx,cy,envelopeLevel);
             return;
         }
 
+        // Row-major pass for pad 0 background + beat/quarter grid + crosshair (no column-major 1px r.box misses).
         const int columns = performColumns();
+        int16_t vCols[16];
+        Ink vColInk[16];
+        int vColCount = 0;
         for (int col=1; col<columns; ++col)
         {
             const int x = stepX(col,columns);
             if (x>right) break;
-            r.box(x,bounds.y,1,bounds.h,col%4 ? 0xff191525 : 0xff211a30);
+            vCols[vColCount] = int16_t(x - bounds.x);
+            vColInk[vColCount] = col%4 ? 0xff191525 : 0xff211a30;
+            ++vColCount;
         }
-        for (int i=1; i<4; ++i)
-            r.box(bounds.x,bounds.y+i*bounds.h/4,bounds.w,1,i==2 ? 0xff211a30 : 0xff191525);
-        r.box(cx,bounds.y,1,bounds.h,0xff31273e);
-        r.box(bounds.x,cy,bounds.w,1,0xff31273e);
+        const int hRow1 = bounds.y + bounds.h/4;
+        const int hRow2 = bounds.y + 2*bounds.h/4;
+        const int hRow3 = bounds.y + 3*bounds.h/4;
+        const int cxRel = cx - bounds.x;
+        for (int y=bounds.y; y<=bottom; ++y)
+        {
+            Ink* __restrict dst = r.px + y * r.w + bounds.x;
+            Ink rowInk = performPadBackground;
+            if (y == cy) rowInk = 0xff31273e;
+            else if (y == hRow2) rowInk = 0xff211a30;
+            else if (y == hRow1 || y == hRow3) rowInk = 0xff191525;
+            int col = 0;
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+            const uint32x4_t vRow = vdupq_n_u32(rowInk);
+            for (; col + 4 <= bounds.w; col += 4)
+                vst1q_u32(dst + col, vRow);
+#endif
+            for (; col < bounds.w; ++col)
+                dst[col] = rowInk;
+            if (y != cy)
+            {
+                if (y != hRow1 && y != hRow2 && y != hRow3)
+                    for (int m=0; m<vColCount; ++m)
+                        dst[vCols[m]] = vColInk[m];
+                dst[cxRel] = 0xff31273e;
+            }
+        }
         const FilterResponse response(value(cutoff),context);
         const double ratio = std::exp2(response.span/(bounds.w-1));
         double hz = response.minHz/response.nominal;
-        double previous = response.y(hz,bounds.y+4,bottom-4);
+        int prevTrace = Raster::traceCoordinate(response.y(hz,bounds.y+4,bottom-4));
         for (int x=bounds.x; x<=right; ++x,hz*=ratio)
         {
-            const double y = response.y(hz,bounds.y+4,bottom-4);
-            r.trace(x,previous,y,0xff62759d,6,9);
-            previous = y;
+            const int curTrace = Raster::traceCoordinate(response.y(hz,bounds.y+4,bottom-4));
+            r.traceSixteenths(x,prevTrace,curTrace,0xff62759d,6,9);
+            prevTrace = curTrace;
         }
         const int tipX = std::clamp(cx,bounds.x+5,right-5), tipY = std::clamp(cy,bounds.y+5,bottom-5);
         for (int row=-4; row<=4; ++row)
@@ -1580,16 +1687,33 @@ private:
         r.reading(x+275, top()+11, x+367, depth, paper);
         const int left=plotStartX(lane), w=plotEndX(lane)-left;
         const int upper=lfoTop(), mid=(upper+lfoBottom)/2, amplitude=(lfoBottom-upper)/2-4;
-        r.box(left,upper,w+1,lfoBottom-upper+1,0xff110e1e);
-        for (int k=0; k<=4; ++k) r.box(left+k*w/4,upper,1,lfoBottom-upper+1,grid);
-        r.box(left,mid,w,1,grid);
-        double prev = mid - amplitude * amount * ToneLfo::waveValue(0.0, shape);
+        const int plotW = w + 1;
+        const int vGrid[5] = { 0, w/4, 2*w/4, 3*w/4, w };
+        for (int y=upper; y<=lfoBottom; ++y)
+        {
+            Ink* __restrict dst = r.px + y * r.w + left;
+            const Ink rowInk = (y == mid) ? grid : 0xff110e1e;
+            int col = 0;
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+            const uint32x4_t vRow = vdupq_n_u32(rowInk);
+            for (; col + 4 <= plotW; col += 4)
+                vst1q_u32(dst + col, vRow);
+#endif
+            for (; col < plotW; ++col)
+                dst[col] = rowInk;
+            if (y != mid)
+                for (int k=0; k<5; ++k) dst[vGrid[k]] = grid;
+            else
+                dst[w] = grid;
+        }
+        const float ampAmt = amplitude * amount;
+        int prevTrace = Raster::traceCoordinate(mid - ampAmt * ToneLfo::waveValue(0.0, shape));
         for (int j=0; j<=w; ++j)
         {
-            const double y = mid - amplitude * amount * ToneLfo::waveValue(cycles*j/w, shape);
-            r.trace(left+j, prev+2, y+2, 0xff51448a);
-            r.trace(left+j, prev, y, color);
-            prev = y;
+            const int curTrace = Raster::traceCoordinate(mid - ampAmt * ToneLfo::waveValue(cycles*j/w, shape));
+            r.traceSixteenths(left+j, prevTrace+32, curTrace+32, 0xff51448a, 12);
+            r.traceSixteenths(left+j, prevTrace, curTrace, color, 12);
+            prevTrace = curTrace;
         }
         r.right(left+w-3,upper+1,"1 beat",muted);
         if (!fullLane) return;
@@ -1651,7 +1775,7 @@ private:
     }
     static double voiceHzX(double hz, double minHz, double span)
     {
-        return plotLeft+(plotRight-plotLeft)*std::log2(hz/minHz)/span;
+        return plotLeft+(plotRight-plotLeft)*FilterResponse::fastLog2(hz/minHz)/span;
     }
 
     // Paint the static plate, border, and axis labels once per layout or filter-kind change,
@@ -1692,7 +1816,7 @@ private:
         voiceGridKind = kind;
     }
 
-    void drawVoice(const Raster& r, bool layoutChanged)
+    void drawVoice(const Raster& r, bool layoutChanged, uint64_t changes, bool cutoffMoved, bool resMoved)
     {
         const TextContext ctx {voiceRes, value(filter), value(peakSpread)};
         const FilterResponse response(voiceCutoff,ctx);
@@ -1700,11 +1824,23 @@ private:
         const int plotTop=this->plotTop();
         const int w=plotRight-plotLeft, h=plotBottom-plotTop;
         const int traceTop=plotTop+4, traceBottom=plotBottom-4;
+        const bool filterChanged = (changes & (uint64_t(1) << filter)) != 0;
+        const bool spreadChanged = (changes & (uint64_t(1) << peakSpread)) != 0;
+        const bool resChanged = resMoved || (changes & (uint64_t(1) << resonance)) != 0;
+        const bool cutChanged = cutoffMoved || filterChanged || spreadChanged || resChanged
+                              || (changes & (uint64_t(1) << cutoff)) != 0;
         char readout[48];
         for (int i=0; i<int(std::size(voiceControls)); ++i)
         {
-            const auto [x,width] = ribbonCard(i);
             const auto id = voiceControls[i];
+            if (!layoutChanged)
+            {
+                if (id == filter && !filterChanged) continue;
+                if (id == peakSpread && !filterChanged && !spreadChanged) continue;
+                if (id == cutoff && !cutChanged) continue;
+                if (id == resonance && !resChanged) continue;
+            }
+            const auto [x,width] = ribbonCard(i);
             const bool enabled = id!=peakSpread || kind==filterTwinPeak;
             const auto& param = paramTable[paramIndex(id)];
             const float displayed = id==cutoff ? voiceCutoff : id==resonance ? voiceRes : value(id);

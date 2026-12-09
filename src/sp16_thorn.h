@@ -193,7 +193,7 @@ public:
             r.box(stormX,footerTop,thorn::storm.w,1,bg);
             r.box(stormX,footerBottom-1,thorn::storm.w,1,bg);
             image(r,thorn::storm,storm,stormX,footerTop+1);
-            r.tile(controls::stormRim,0,stormX,footerTop,controls::stormRimClear);
+            drawStormRim(r);
         }
         lastCamera=camera; lastFace=face; lastStorm=storm;
         flags = { updateHeader, updateStepHeader, scoreVisible && fullScore, crestChanged, faceChanged, stormChanged, columns, markers };
@@ -302,6 +302,85 @@ private:
         drawTransport(r,compactHeader.transport,button,focus,v.steps,freshPlate);
     }
 
+    // Precomputed sparse representation of the static stormRim overlay (168x33):
+    // skips all alpha==0 pixels, separates opaque pixels, and premultiplies fg*a + 8 once.
+    struct StormRimCache
+    {
+        struct OpaquePx { uint8_t row, col; Ink color; };
+        struct BlendPx { uint32_t preRB; uint16_t preG; uint8_t col, b; };
+        uint16_t opaqueCount = 0;
+        uint16_t blendRowEnd[controls::stormRim.h] {};
+        OpaquePx opaque[256] {};
+        BlendPx blend[1280] {};
+
+        StormRimCache()
+        {
+            const auto* src = slink_sp16_controls + controls::stormRim.offset;
+            uint16_t bCount = 0;
+            for (int row = 0; row < controls::stormRim.h; ++row)
+            {
+                const int c0 = controls::stormRimClear[row][0];
+                const int c1 = controls::stormRimClear[row][1];
+                auto addRange = [&](int first, int end) {
+                    for (int col = first; col < end; ++col)
+                    {
+                        const Ink color = src[col];
+                        const unsigned alpha = color >> 24;
+                        if (alpha == 0) continue;
+                        if (alpha == 255)
+                        {
+                            opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color};
+                            continue;
+                        }
+                        const unsigned a = ((alpha + 8u) * 241u) >> 12;
+                        if (a == 0) continue;
+                        if (a == 15)
+                        {
+                            opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color | 0xff000000u};
+                            continue;
+                        }
+                        const uint32_t preRB = (color & 0x00ff00ffu) * a + 0x00080008u;
+                        const uint16_t preG = uint16_t(((color >> 8) & 255u) * a + 8u);
+                        blend[bCount++] = {preRB, preG, uint8_t(col), uint8_t(15u - a)};
+                    }
+                };
+                addRange(0, c0);
+                addRange(c1, controls::stormRim.w);
+                blendRowEnd[row] = bCount;
+                src += controls::stormRim.w;
+            }
+        }
+    };
+
+    [[gnu::noinline]] static void drawStormRim(const Raster& r)
+    {
+        static const StormRimCache cache;
+        Ink* const base = r.px + footerTop * r.w + stormX;
+        const int stride = r.w;
+        for (uint16_t i = 0; i < cache.opaqueCount; ++i)
+        {
+            const auto& p = cache.opaque[i];
+            base[p.row * stride + p.col] = p.color;
+        }
+        uint16_t idx = 0;
+        Ink* rowPtr = base;
+        for (int row = 0; row < controls::stormRim.h; ++row, rowPtr += stride)
+        {
+            const uint16_t end = cache.blendRowEnd[row];
+            for (; idx < end; ++idx)
+            {
+                const auto& p = cache.blend[idx];
+                const Ink d = rowPtr[p.col];
+                const uint32_t b = p.b;
+                const uint32_t rb = p.preRB + (d & 0x00ff00ffu) * b;
+                const uint32_t g  = uint32_t(p.preG) + ((d >> 8) & 255u) * b;
+                rowPtr[p.col] = 0xff000000u
+                              | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                              | ((g * 17u + (g >> 4)) & 0xff00u);
+            }
+        }
+    }
+
     // Decode one opaque RLE row of width `imgW`, writing only columns [cropX, cropX + cropW) into `out[0..cropW-1]`.
     static const unsigned char* decodeOpaqueRowSlice(const unsigned char* __restrict data,
                                                      const uint32_t* __restrict palette,
@@ -341,8 +420,7 @@ private:
                         const Ink p0 = palette[src[0]];
                         const Ink p1 = palette[src[1]];
                         src += 2;
-                        dst[0] = p0;
-                        dst[1] = p1;
+                        dst[0] = p0; dst[1] = p1;
                         dst += 2;
                     }
                     if (dst < dstEnd) *dst++ = palette[*src];
@@ -350,6 +428,17 @@ private:
             }
             data += repeat ? 1 : len;
             col = end;
+            if (col >= cropEnd)
+            {
+                while (col < imgW)
+                {
+                    const uint32_t c = *data++;
+                    const int l = int(c & 127u) + 1;
+                    data += (c & 128u) ? 1 : l;
+                    col += l;
+                }
+                break;
+            }
         }
         return data;
     }
@@ -365,13 +454,39 @@ private:
         // Stream 3 cropped rows at a time (2,988 B in L1D instead of a 119.5 KiB full-frame buffer)
         // and reduce each exact 3x3 block using ((sum + 4) * 3641) >> 15 == (sum + 4) / 9 for 0..2295.
         Ink strip[3][s::crestSourceW];
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+        const uint16x8_t vFour = vdupq_n_u16(4);
+        const uint32x2_t vAlpha = vdup_n_u32(0xff000000u);
+#endif
         for (int y = 0; y < s::crest.h; ++y)
         {
             data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[0]);
             data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[1]);
             data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[2]);
             Ink* dest = r.px + (s::crest.y + y) * r.w + s::crest.x;
-            for (int x = 0; x < s::crest.w; ++x)
+            int x = 0;
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+            for (; x + 2 <= s::crest.w; x += 2)
+            {
+                const int sx = 3 * x;
+                const uint32x2x3_t a0 = vld3_u32(strip[0] + sx);
+                const uint32x2x3_t a1 = vld3_u32(strip[1] + sx);
+                const uint32x2x3_t a2 = vld3_u32(strip[2] + sx);
+                uint16x8_t sum = vaddl_u8(vreinterpret_u8_u32(a0.val[0]), vreinterpret_u8_u32(a0.val[1]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a0.val[2]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a1.val[0]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a1.val[1]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a1.val[2]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a2.val[0]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a2.val[1]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a2.val[2]));
+                const int16x8_t rounded = vreinterpretq_s16_u16(vaddq_u16(sum, vFour));
+                const int16x8_t quot = vqdmulhq_n_s16(rounded, 3641);
+                const uint32x2_t packed = vorr_u32(vreinterpret_u32_u8(vmovn_u16(vreinterpretq_u16_s16(quot))), vAlpha);
+                vst1_u32(dest + x, packed);
+            }
+#endif
+            for (; x < s::crest.w; ++x)
             {
                 const int sx = 3 * x;
                 const Ink* r0 = strip[0] + sx;
@@ -439,12 +554,28 @@ private:
             img.paletteOffset ? slink_sp16_thorn_bank + img.paletteOffset : data);
         if (!img.paletteOffset) data += 1024;
         Ink strip[2][2 * compactStrip::face.w];
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+        const uint32x2_t vAlpha = vdup_n_u32(0xff000000u);
+#endif
         for (int y = 0; y < to.h; ++y)
         {
             data = decodeOpaqueRowSlice(data, palette, img.w, 0, 2 * to.w, strip[0]);
             data = decodeOpaqueRowSlice(data, palette, img.w, 0, 2 * to.w, strip[1]);
             Ink* dest = r.px + (to.y + y) * r.w + to.x;
-            for (int x = 0; x < to.w; ++x)
+            int x = 0;
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+            for (; x + 2 <= to.w; x += 2)
+            {
+                const uint32x2x2_t a0 = vld2_u32(strip[0] + 2 * x);
+                const uint32x2x2_t a1 = vld2_u32(strip[1] + 2 * x);
+                uint16x8_t sum = vaddl_u8(vreinterpret_u8_u32(a0.val[0]), vreinterpret_u8_u32(a0.val[1]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a1.val[0]));
+                sum = vaddw_u8(sum, vreinterpret_u8_u32(a1.val[1]));
+                const uint32x2_t packed = vorr_u32(vreinterpret_u32_u8(vrshrn_n_u16(sum, 2)), vAlpha);
+                vst1_u32(dest + x, packed);
+            }
+#endif
+            for (; x < to.w; ++x)
             {
                 const Ink c0 = strip[0][2 * x], c1 = strip[0][2 * x + 1];
                 const Ink c2 = strip[1][2 * x], c3 = strip[1][2 * x + 1];
@@ -709,8 +840,7 @@ private:
                         const Ink p0 = palette[data[0]];
                         const Ink p1 = palette[data[1]];
                         data += 2;
-                        dst[0] = p0;
-                        dst[1] = p1;
+                        dst[0] = p0; dst[1] = p1;
                         dst += 2;
                     }
                     if (dst < runEnd) *dst++ = palette[*data++];

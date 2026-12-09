@@ -158,6 +158,13 @@ public:
         return waveValue(p,shape);
     }
 
+    double basePhase() const { return phase; }
+    double baseBeat() const { return beat; }
+    double rateCycles() const { return cycles; }
+    LfoShape waveShape() const { return shape; }
+
+    static double wholeCycleOf (double value) { return wholeCycle (value); }
+
 private:
     static double wholeCycle(double value)
     {
