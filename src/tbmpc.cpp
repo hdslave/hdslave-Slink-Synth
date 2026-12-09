@@ -68,11 +68,9 @@ constexpr std::array<uint32_t,7> scoreParameters {ParamId::seed,ParamId::density
 
 struct Plugin
 {
-    // --- Group 1: Audio-thread hot state (contiguous from offset 0, < 1 page) ---
+    // --- Group 1: Audio-thread hot state (contiguous from offset 0) ---
     clap_plugin clap {};
     const clap_host* host = nullptr;
-    Engine engine;
-    float applied[paramCount] {};
     uint64_t engineOutgoing = 0;
     uint32_t engineOutgoingRecall = 0;
     uint32_t appliedRecall = 2; // generation whose knob glides have settled on the audio thread
@@ -85,6 +83,7 @@ struct Plugin
     bool previewRunning = false; // audio thread only
 #endif
     PatternView shownPattern {};
+    Engine engine;
 
     // --- Group 2: Audio-written, UI-read atomics (isolated 32 B Cortex-A9 cache line) ---
     alignas(32) std::atomic<uint32_t> publishedRecall {0};
@@ -112,6 +111,7 @@ struct Plugin
 
     // --- Group 4: Cold / shared parameter tables, step edits, queues, and UI state ---
     alignas(32) sp16::StepEditProject stepEdits;
+    float applied[paramCount] {};
     // Every parameter's value. The audio thread writes it from events; the main thread reads it, and writes it when
     // a state is loaded. The engine notices those at the next block.
     ParameterValue values[paramCount];
@@ -356,16 +356,9 @@ inline void yieldToHost (Plugin& p, const clap_input_events* in)
 #endif
 }
 
-// The values and gestures the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
-// `in`: the host's events still to come in this block, whose values win over the page's (see hostRows).
-void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
-{
 #ifdef TBMPC_SP16
-    // Sent only up to the queue's end as read here, before this block's host values are counted: a panel value queued
-    // after it is judged by the next call, once handle() has counted them too.
-    uint32_t tail;
-    if (! panelWaits (p, tail))
-        return;
+[[gnu::noinline]] void tellHostSlow (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time, uint32_t tail)
+{
     if (in != nullptr)
         (void) hostRows (p, in);
     if (out == nullptr)
@@ -407,6 +400,20 @@ void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events
     p.screenQueueHead.store (head, std::memory_order_release);
     if (head != tail || (head != before && p.hasDeferredScreen.load(std::memory_order_acquire)))
         requestScreenService(p);
+}
+#endif
+
+// The values and gestures the screen's page set, told to the host (so its own copy, its automation and its knobs follow).
+// `in`: the host's events still to come in this block, whose values win over the page's (see hostRows).
+inline void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
+{
+#ifdef TBMPC_SP16
+    // Sent only up to the queue's end as read here, before this block's host values are counted: a panel value queued
+    // after it is judged by the next call, once handle() has counted them too.
+    uint32_t tail;
+    if (! panelWaits (p, tail))
+        return;
+    tellHostSlow (p, out, in, time, tail);
 #else
     if (p.outgoing.load (std::memory_order_relaxed) == 0)
         return;
@@ -450,9 +457,7 @@ void queueEngineReport(Plugin& p, int index, uint32_t serial)
     p.engineOutgoing |= 1ull << index;
 }
 
-// The sequencer updates Seed and Seed Mode itself. A momentary button also reports its
-// release to the host. Both may need to wait for output space in a later callback.
-void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, uint32_t serial)
+[[gnu::noinline]] void tellEngineChangesSlow(Plugin& p, const clap_output_events* out, uint32_t time, uint32_t serial)
 {
     if (p.engineOutgoing && p.engineOutgoingRecall != serial) p.engineOutgoing = 0;
     uint32_t id = 0;
@@ -491,6 +496,12 @@ void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, 
     }
 }
 
+inline void tellEngineChanges(Plugin& p, const clap_output_events* out, uint32_t time, uint32_t serial)
+{
+    if (!p.engineOutgoing && !p.engine.hasChanges()) return;
+    tellEngineChangesSlow(p, out, time, serial);
+}
+
 // Parameters --------------------------------------------------------------------------------------------------
 
 int stepLane (int index) { return index % sp16::stepParamSlots; }
@@ -508,7 +519,7 @@ const PatternView& editTargetPattern(Plugin& p);
 #ifndef TBMPC_SP16
 PatternView mpcScreenPattern(Plugin& p, const Screen& screen);
 #endif
-bool refreshPattern(Plugin& p);
+inline bool refreshPattern(Plugin& p);
 
 int stepParamValue (Plugin& p, int index)
 {
@@ -774,16 +785,8 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
     }
 }
 
-// Called by process or by a serialized flush. Apply recalls before later events in that call.
-void applyPendingValues(Plugin& p)
+[[gnu::noinline]] void applyPendingValuesSlow(Plugin& p, const sp16::SeedEdits& bank, uint32_t serial)
 {
-    p.stepEdits.receive();
-    const auto& bank=p.stepEdits.audio();
-    p.engine.useStepEdits(bank);
-    const bool moved = p.mainChanged.load(std::memory_order_relaxed)
-                    && p.mainChanged.exchange(false,std::memory_order_acquire);
-    const uint32_t serial=bank.projectRevision;
-    if (!moved && p.appliedRecall==serial) return;
     std::array<float,paramCount> snapshot;
     const bool current=p.recallSerial.load(std::memory_order_acquire)==serial;
     if (current)
@@ -808,6 +811,19 @@ void applyPendingValues(Plugin& p)
         p.engine.settle();
         p.appliedRecall = serial;
     }
+}
+
+// Called by process or by a serialized flush. Apply recalls before later events in that call.
+inline void applyPendingValues(Plugin& p)
+{
+    p.stepEdits.receive();
+    const auto& bank=p.stepEdits.audio();
+    p.engine.useStepEdits(bank);
+    const bool moved = p.mainChanged.load(std::memory_order_relaxed)
+                    && p.mainChanged.exchange(false,std::memory_order_acquire);
+    const uint32_t serial=bank.projectRevision;
+    if (!moved && p.appliedRecall==serial) return;
+    applyPendingValuesSlow(p, bank, serial);
 }
 
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
@@ -938,23 +954,9 @@ PatternView scoreOf(const Tb3po& seq)
     return score;
 }
 
-// Publish the score when its content or transport position changes. SP-16 hosts can read the
-// step parameters even when the plug-in panel has never opened.
-bool refreshPattern(Plugin& p)
+[[gnu::noinline]] bool refreshPatternWrite(Plugin& p, bool rebuild, int pendingDensity, bool running)
 {
     const Tb3po& seq = p.engine.sequencer();
-    bool running = p.engine.running();
-    running &= p.processing;
-    bool rebuild = seq.revision()!=p.shownRevision || seq.stepCount()!=p.shownPattern.steps;
-    p.shownRevision = seq.revision();
-    const int pendingDensity = !running && seq.patternWaiting()
-        ? int(p.applied[paramIndex(ParamId::density)]) + 7 : -1;
-    rebuild |= pendingDensity != p.shownPendingDensity
-            || (pendingDensity >= 0 && seq.currentSeed() != p.shownPattern.seed);
-    p.shownPendingDensity = pendingDensity;
-    if (!rebuild && seq.currentStep()==p.shownPattern.current && running==bool(p.shownPattern.running))
-        return false;
-
     if (rebuild)
     {
         PatternView next;
@@ -985,6 +987,25 @@ bool refreshPattern(Plugin& p)
         && !p.stepValuesStale.exchange(true,std::memory_order_acq_rel))
         p.host->request_callback(p.host);
     return true;
+}
+
+// Publish the score when its content or transport position changes. SP-16 hosts can read the
+// step parameters even when the plug-in panel has never opened.
+inline bool refreshPattern(Plugin& p)
+{
+    const Tb3po& seq = p.engine.sequencer();
+    bool running = p.engine.running();
+    running &= p.processing;
+    bool rebuild = seq.revision()!=p.shownRevision || seq.stepCount()!=p.shownPattern.steps;
+    p.shownRevision = seq.revision();
+    const int pendingDensity = !running && seq.patternWaiting()
+        ? int(p.applied[paramIndex(ParamId::density)]) + 7 : -1;
+    rebuild |= pendingDensity != p.shownPendingDensity
+            || (pendingDensity >= 0 && seq.currentSeed() != p.shownPattern.seed);
+    p.shownPendingDensity = pendingDensity;
+    if (!rebuild && seq.currentStep()==p.shownPattern.current && running==bool(p.shownPattern.running))
+        return false;
+    return refreshPatternWrite(p, rebuild, pendingDensity, running);
 }
 
 // Every value at once, from the main thread (a state or a preset loaded).
@@ -1280,6 +1301,7 @@ struct FlushDenormals
     ~FlushDenormals() { asm volatile ("msr fpcr, %0" ::"r"(saved)); }
 #elif defined(__arm__) && defined(TBMPC_SP16)
     unsigned saved;
+    bool neonSafe() const { return (saved & (3u << 22)) == 0; }
     FlushDenormals()
     {
         asm volatile ("vmrs %0, fpscr" : "=r"(saved));
@@ -1334,7 +1356,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
 
     const int audition = p.touchedStep.load(std::memory_order_relaxed) >= 0
                        ? p.touchedStep.exchange(-1, std::memory_order_acquire) : -1;
-    if (audition >= 0 && audition < p.engine.sequencer().stepCount() && p.applied[paramIndex(ParamId::mode)] < 0.5f
+    if (audition >= 0 && audition < p.engine.sequencer().stepCount() && !p.engine.isNotesMode()
         && steadyMs() - p.touchedAt.load(std::memory_order_acquire) <= pressFreshMs)
     {
 #ifdef TBMPC_SP16
@@ -1346,34 +1368,33 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     // Use the host's beat position when supplied. Otherwise the engine counts from Play.
     const auto* transport = process->transport;
     bool playing = transport && (transport->flags & CLAP_TRANSPORT_IS_PLAYING);
-    const bool placed = transport && (transport->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE);
     double beats = 0.0;
-    if (placed)
+    if (playing)
     {
+        const bool placed = (transport->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0;
+        if (placed)
+        {
 #if defined(TBMPC_SP16) && defined(__arm__)
-        const int64_t raw = transport->song_pos_beats;
-        const int64_t whole = raw >> 31;
-        if (whole >= -(1 << 21) && whole < (1 << 21))
-            beats = double(int32_t(whole)) + double(uint32_t(raw) & 0x7fffffffu) * (1.0 / double(CLAP_BEATTIME_FACTOR));
-        else
-            beats = double(raw) / CLAP_BEATTIME_FACTOR;
+            const int64_t raw = transport->song_pos_beats;
+            const int64_t whole = raw >> 31;
+            if (whole >= -(1 << 21) && whole < (1 << 21))
+                beats = double(int32_t(whole)) + double(uint32_t(raw) & 0x7fffffffu) * (1.0 / double(CLAP_BEATTIME_FACTOR));
+            else
+                beats = double(raw) / CLAP_BEATTIME_FACTOR;
 #else
-        beats = double(transport->song_pos_beats) / CLAP_BEATTIME_FACTOR;
+            beats = double(transport->song_pos_beats) / CLAP_BEATTIME_FACTOR;
 #endif
+        }
+        else
+            beats = p.engine.ownPosition();
     }
-    else if (transport)
-        beats = p.engine.ownPosition();
     const double bpm = transport && (transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && transport->tempo>0
                        ? transport->tempo : 120.0;
     double bar = 4.0;
-    if (transport && (transport->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE)
-        && transport->tsig_num>0 && transport->tsig_denom>0)
-        bar = 4.0 * transport->tsig_num / transport->tsig_denom;
-
 #ifdef TBMPC_SP16
     // Local Play uses the same sample clock as the host. A host start ends the
     // preview and relocates immediately, including when both start at beat zero.
-    if (playing || p.applied[paramIndex(ParamId::mode)] >= .5f)
+    if (playing || p.engine.isNotesMode())
         if (p.previewRequested.load(std::memory_order_relaxed))
             p.previewRequested.store(false, std::memory_order_relaxed);
     const bool preview = !playing && p.previewRequested.load(std::memory_order_relaxed);
@@ -1386,6 +1407,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
     p.previewRunning=preview;
 #endif
+    if (playing && transport && (transport->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE)
+        && transport->tsig_num>0 && transport->tsig_denom>0 && transport->tsig_num != transport->tsig_denom)
+        bar = 4.0 * transport->tsig_num / transport->tsig_denom;
     p.engine.transport(playing, beats, bpm, bar, frames);
 
     uint32_t done = 0;
@@ -1403,7 +1427,14 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         uint32_t until = frames;
         if (next < count)
             until = std::min<uint32_t> (frames, std::max<uint32_t> (in->get (in, next)->time, done + 1));
+#if defined(__arm__) && defined(TBMPC_SP16)
+        if (__builtin_expect (flush.neonSafe(), 1))
+            p.engine.render (left + done, right ? right + done : nullptr, until - done);
+        else
+            p.engine.renderScalar (left + done, right ? right + done : nullptr, until - done);
+#else
         p.engine.render (left + done, right ? right + done : nullptr, until - done);
+#endif
         done = until;
     }
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end

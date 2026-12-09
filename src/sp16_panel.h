@@ -135,21 +135,43 @@ struct Raster : hdui::Raster
 
     void label(int x, int y, int end, const char* s, Ink fg, const rave::Font& font) const
     {
+        const Ink solid = fg | 0xff000000u;
+        const int dy0 = y < 0 ? -y : 0;
+        const int dy1 = std::min(font.height, h - y);
+        if (dy0 >= dy1) return;
+        const int fStride = font.stride;
+        const int glyphBytes = font.height * fStride;
         for (; *s; ++s)
         {
-            unsigned index = glyph(*s);
-            int advance = font.widths[index];
-            if (x+advance > end) break;
-            const auto* ink = font.ink + index*font.height*font.stride;
-            for (int dy=0; dy<font.height; ++dy)
+            const unsigned index = glyph(*s);
+            const int advance = font.widths[index];
+            if (x + advance > end) break;
+            const int maxDx = std::min(advance + 1, end - x);
+            if (maxDx > 0)
             {
-                if (y+dy < 0 || y+dy >= h) continue;
-                for (int dx=0; dx<std::min(advance+1, end-x); ++dx)
+                const int fullPairs = maxDx >> 1;
+                const bool oddTail = (maxDx & 1) != 0;
+                const auto* rowInk = font.ink + index * glyphBytes + dy0 * fStride;
+                Ink* dstRow = px + (y + dy0) * w + x;
+                for (int dy = dy0; dy < dy1; ++dy, rowInk += fStride, dstRow += w)
                 {
-                    const int packed = ink[dy*font.stride+dx/2];
-                    const unsigned a = dx%2 ? packed&15 : packed>>4;
-                    if (!a) continue;
-                    blend(x+dx, y+dy, fg, a);
+                    for (int p = 0; p < fullPairs; ++p)
+                    {
+                        const unsigned packed = rowInk[p];
+                        if (!packed) continue;
+                        const unsigned a0 = packed >> 4;
+                        if (a0)
+                            dstRow[p * 2] = (a0 == 15u) ? solid : composite(dstRow[p * 2], fg, a0);
+                        const unsigned a1 = packed & 15u;
+                        if (a1)
+                            dstRow[p * 2 + 1] = (a1 == 15u) ? solid : composite(dstRow[p * 2 + 1], fg, a1);
+                    }
+                    if (oddTail)
+                    {
+                        const unsigned a0 = rowInk[fullPairs] >> 4;
+                        if (a0)
+                            dstRow[fullPairs * 2] = (a0 == 15u) ? solid : composite(dstRow[fullPairs * 2], fg, a0);
+                    }
                 }
             }
             x += advance;
@@ -278,6 +300,390 @@ struct Raster : hdui::Raster
         }
         edge(*ptr, last);
     }
+
+    // Single zero-spill out-of-line band rasterizer for Perform pad 0 (constant fg=0xff62759d, hw=6, opacity=9).
+    [[gnu::noinline]] static void tracePerformBand(const Raster& r, int boundsX, int numWords, int firstTrace,
+                                                   const int16_t* __restrict traceBuf,
+                                                   const uint32_t* __restrict bandBits,
+                                                   int clipMin, int clipMax)
+    {
+        constexpr Ink fg = 0xff62759du;
+        constexpr uint32_t fgRB = fg & 0x00ff00ffu;
+        constexpr uint32_t fgG  = (fg >> 8) & 255u;
+        constexpr unsigned opacity = 9u;
+        constexpr uint32_t preRB = fgRB * opacity + 0x00080008u;
+        constexpr uint32_t preG  = fgG  * opacity + 8u;
+        constexpr unsigned bMid = 15u - opacity;
+        const int stride = r.w;
+        Ink* const basePx = r.px + boundsX;
+        auto blendEdge = [](Ink& dst, unsigned a) {
+            if (!a) return;
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = fgRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = fgG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
+        };
+        for (int wIdx = 0; wIdx < numWords; ++wIdx)
+        {
+            uint32_t mask = bandBits[wIdx];
+            if (!mask) continue;
+            const int baseCol = wIdx << 5;
+            do
+            {
+                const int col = baseCol + __builtin_ctz(mask);
+                mask &= mask - 1u;
+                const int pT = col == 0 ? firstTrace : traceBuf[col - 1];
+                const int cT = traceBuf[col];
+                const int upper = (pT < cT ? pT : cT) - 6;
+                const int lower = (pT > cT ? pT : cT) + 6;
+                const int first = upper >> 4, last = lower >> 4;
+                if (first >= clipMin && last <= clipMax)
+                {
+                    Ink* ptr = basePx + first * stride + col;
+                    if (first == last)
+                    {
+                        blendEdge(*ptr, (unsigned(lower - upper) * opacity + 8u) >> 4);
+                        continue;
+                    }
+                    blendEdge(*ptr, (unsigned(16 - (upper & 15)) * opacity + 8u) >> 4);
+                    ptr += stride;
+                    for (int y = first + 1; y < last; ++y, ptr += stride)
+                    {
+#if defined(TBMPC_SP16) && defined(__arm__)
+                        asm ("" : "+r"(ptr));
+#endif
+                        const Ink d = *ptr;
+                        const uint32_t rb = preRB + (d & 0x00ff00ffu) * bMid;
+                        const uint32_t g  = preG  + ((d >> 8) & 255u) * bMid;
+                        *ptr = 0xff000000u
+                             | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                             | ((g * 17u + (g >> 4)) & 0xff00u);
+                    }
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendEdge(*ptr, (botCov * opacity + 8u) >> 4);
+                    continue;
+                }
+                if (last < clipMin || first > clipMax) continue;
+                const int yStart = first > clipMin ? first : clipMin;
+                const int yStop = last < clipMax ? last : clipMax;
+                Ink* ptr = basePx + yStart * stride + col;
+                int y = yStart;
+                if (y == first)
+                {
+                    const int cov = std::min(lower, (first + 1) * 16) - std::max(upper, first * 16);
+                    blendEdge(*ptr, (unsigned(cov) * opacity + 8u) >> 4);
+                    if (y == yStop) continue;
+                    ++y; ptr += stride;
+                }
+                const int midEnd = yStop < last ? (yStop + 1) : last;
+                for (; y < midEnd; ++y, ptr += stride)
+                {
+#if defined(TBMPC_SP16) && defined(__arm__)
+                    asm ("" : "+r"(ptr));
+#endif
+                    const Ink d = *ptr;
+                    const uint32_t rb = preRB + (d & 0x00ff00ffu) * bMid;
+                    const uint32_t g  = preG  + ((d >> 8) & 255u) * bMid;
+                    *ptr = 0xff000000u
+                         | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                         | ((g * 17u + (g >> 4)) & 0xff00u);
+                }
+                if (y == last && y <= yStop)
+                {
+                    const int cov = std::min(lower, (last + 1) * 16) - std::max(upper, last * 16);
+                    blendEdge(*ptr, (unsigned(cov) * opacity + 8u) >> 4);
+                }
+            } while (mask);
+        }
+    }
+
+    // Zero-spill single-trace opaque band rasterizer (hw >= 8 guarantees first < last).
+    // Uses an exact per-band column bitset so zero non-intersecting columns are ever touched.
+    [[gnu::noinline]] static void traceOpaqueBand(const Raster& r, int leftX, int numWords, int firstTrace,
+                                                  const int16_t* __restrict traceBuf,
+                                                  const uint32_t* __restrict bandBits,
+                                                  int yOffset, int hw, Ink fg, int clipMin, int clipMax)
+    {
+        const int stride = r.w;
+        Ink* const basePx = r.px + leftX;
+        const Ink solid = fg | 0xff000000u;
+        const uint32_t fgRB = fg & 0x00ff00ffu;
+        const uint32_t fgG  = (fg >> 8) & 255u;
+        const int loBias = yOffset - hw;
+        const int hiBias = yOffset + hw;
+        auto blendCov = [&](Ink& dst, unsigned cov) {
+            if (cov == 16u) { dst = solid; return; }
+            const unsigned a = (cov * 15u + 8u) >> 4;
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = fgRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = fgG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
+        };
+        for (int wIdx = 0; wIdx < numWords; ++wIdx)
+        {
+            uint32_t mask = bandBits[wIdx];
+            if (!mask) continue;
+            const int baseCol = wIdx << 5;
+            do
+            {
+                const int j = baseCol + __builtin_ctz(mask);
+                mask &= mask - 1u;
+                const int pT = j == 0 ? firstTrace : traceBuf[j - 1];
+                const int cT = traceBuf[j];
+                const int upper = (pT < cT ? pT : cT) + loBias;
+                const int lower = (pT > cT ? pT : cT) + hiBias;
+                const int first = upper >> 4, last = lower >> 4;
+                if (first >= clipMin && last <= clipMax)
+                {
+                    Ink* ptr = basePx + first * stride + j;
+                    blendCov(*ptr, unsigned(16 - (upper & 15)));
+                    ptr += stride;
+                    for (int y = first + 1; y < last; ++y, ptr += stride) *ptr = solid;
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendCov(*ptr, botCov);
+                    continue;
+                }
+                if (last < clipMin || first > clipMax) continue;
+                const int yStart = first > clipMin ? first : clipMin;
+                const int yStop = last < clipMax ? last : clipMax;
+                Ink* ptr = basePx + yStart * stride + j;
+                int y = yStart;
+                if (y == first)
+                {
+                    blendCov(*ptr, unsigned(16 - (upper & 15)));
+                    ++y; ptr += stride;
+                }
+                const int midEnd = yStop < last ? (yStop + 1) : last;
+                for (; y < midEnd; ++y, ptr += stride) *ptr = solid;
+                if (y == last && y <= yStop)
+                {
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendCov(*ptr, botCov);
+                }
+            } while (mask);
+        }
+    }
+
+    // Zero-spill Voice band rasterizer Pass 1: floor (hw=8) and glow (hw=26), exact per-band bitset.
+    [[gnu::noinline]] static void traceVoiceGlowBand(const Raster& r, int plotLeftX, int numWords,
+                                                     int firstTrace, bool firstAtFloor,
+                                                     const int16_t* __restrict yTraceBuf,
+                                                     const uint8_t* __restrict atFloorBuf,
+                                                     const uint32_t* __restrict bandBits,
+                                                     int clipMin, int clipMax)
+    {
+        const int stride = r.w;
+        Ink* const basePx = r.px + plotLeftX;
+        constexpr Ink glowSolid = 0xff5156a0u;
+        constexpr uint32_t glowRB = glowSolid & 0x00ff00ffu;
+        constexpr uint32_t glowG  = (glowSolid >> 8) & 255u;
+        constexpr Ink floorSolid = 0xff555578u;
+        constexpr uint32_t floorRB = floorSolid & 0x00ff00ffu;
+        constexpr uint32_t floorG  = (floorSolid >> 8) & 255u;
+        auto blendGlow = [](Ink& dst, unsigned cov) {
+            if (cov == 16u) { dst = glowSolid; return; }
+            const unsigned a = (cov * 15u + 8u) >> 4;
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = glowRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = glowG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
+        };
+        auto blendFloor = [](Ink& dst, unsigned cov) {
+            if (cov == 16u) { dst = floorSolid; return; }
+            const unsigned a = (cov * 15u + 8u) >> 4;
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = floorRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = floorG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
+        };
+        for (int wIdx = 0; wIdx < numWords; ++wIdx)
+        {
+            uint32_t mask = bandBits[wIdx];
+            if (!mask) continue;
+            const int baseCol = wIdx << 5;
+            do
+            {
+                const int col = baseCol + __builtin_ctz(mask);
+                mask &= mask - 1u;
+                const int cT = yTraceBuf[col];
+                const bool curAtFloor = atFloorBuf[col] != 0;
+                const bool prevAtFloor = col == 0 ? firstAtFloor : (atFloorBuf[col - 1] != 0);
+                if (curAtFloor && prevAtFloor)
+                {
+                    const int upper = cT - 8, lower = cT + 8;
+                    const int first = upper >> 4, last = lower >> 4;
+                    if (last < clipMin || first > clipMax) continue;
+                    Ink* ptr = basePx + first * stride + col;
+                    if (first >= clipMin) blendFloor(*ptr, unsigned(16 - (upper & 15)));
+                    if (last <= clipMax)
+                    {
+                        const unsigned botCov = unsigned(lower & 15);
+                        if (botCov) blendFloor(ptr[(last - first) * stride], botCov);
+                    }
+                    continue;
+                }
+                const int pT = col == 0 ? firstTrace : yTraceBuf[col - 1];
+                const int upper = (pT < cT ? pT : cT) - 26;
+                const int lower = (pT > cT ? pT : cT) + 26;
+                const int first = upper >> 4, last = lower >> 4;
+                if (first >= clipMin && last <= clipMax)
+                {
+                    Ink* ptr = basePx + first * stride + col;
+                    blendGlow(*ptr, unsigned(16 - (upper & 15)));
+                    ptr += stride;
+                    for (int y = first + 1; y < last; ++y, ptr += stride) *ptr = glowSolid;
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendGlow(*ptr, botCov);
+                    continue;
+                }
+                if (last < clipMin || first > clipMax) continue;
+                const int yStart = first > clipMin ? first : clipMin;
+                const int yStop = last < clipMax ? last : clipMax;
+                Ink* ptr = basePx + yStart * stride + col;
+                int y = yStart;
+                if (y == first)
+                {
+                    blendGlow(*ptr, unsigned(16 - (upper & 15)));
+                    ++y; ptr += stride;
+                }
+                const int midEnd = yStop < last ? (yStop + 1) : last;
+                for (; y < midEnd; ++y, ptr += stride) *ptr = glowSolid;
+                if (y == last && y <= yStop)
+                {
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendGlow(*ptr, botCov);
+                }
+            } while (mask);
+        }
+    }
+
+    // Zero-spill Voice band rasterizer Pass 2: core (hw=11, 0xffdce8ff), exact per-band bitset.
+    [[gnu::noinline]] static void traceVoiceCoreBand(const Raster& r, int plotLeftX, int numWords,
+                                                     int firstTrace, bool firstAtFloor,
+                                                     const int16_t* __restrict yTraceBuf,
+                                                     const uint8_t* __restrict atFloorBuf,
+                                                     const uint32_t* __restrict bandBits,
+                                                     int clipMin, int clipMax)
+    {
+        const int stride = r.w;
+        Ink* const basePx = r.px + plotLeftX;
+        constexpr Ink coreSolid = 0xffdce8ffu;
+        constexpr uint32_t coreRB = coreSolid & 0x00ff00ffu;
+        constexpr uint32_t coreG  = (coreSolid >> 8) & 255u;
+        auto blendCore = [](Ink& dst, unsigned cov) {
+            if (cov == 16u) { dst = coreSolid; return; }
+            const unsigned a = (cov * 15u + 8u) >> 4;
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = coreRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = coreG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
+        };
+        for (int wIdx = 0; wIdx < numWords; ++wIdx)
+        {
+            uint32_t mask = bandBits[wIdx];
+            if (!mask) continue;
+            const int baseCol = wIdx << 5;
+            do
+            {
+                const int col = baseCol + __builtin_ctz(mask);
+                mask &= mask - 1u;
+                if (atFloorBuf[col] && (col == 0 ? firstAtFloor : (atFloorBuf[col - 1] != 0)))
+                    continue;
+                const int pT = col == 0 ? firstTrace : yTraceBuf[col - 1];
+                const int cT = yTraceBuf[col];
+                const int upper = (pT < cT ? pT : cT) - 11;
+                const int lower = (pT > cT ? pT : cT) + 11;
+                const int first = upper >> 4, last = lower >> 4;
+                if (first >= clipMin && last <= clipMax)
+                {
+                    Ink* ptr = basePx + first * stride + col;
+                    blendCore(*ptr, unsigned(16 - (upper & 15)));
+                    ptr += stride;
+                    for (int y = first + 1; y < last; ++y, ptr += stride) *ptr = coreSolid;
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendCore(*ptr, botCov);
+                    continue;
+                }
+                if (last < clipMin || first > clipMax) continue;
+                const int yStart = first > clipMin ? first : clipMin;
+                const int yStop = last < clipMax ? last : clipMax;
+                Ink* ptr = basePx + yStart * stride + col;
+                int y = yStart;
+                if (y == first)
+                {
+                    blendCore(*ptr, unsigned(16 - (upper & 15)));
+                    ++y; ptr += stride;
+                }
+                const int midEnd = yStop < last ? (yStop + 1) : last;
+                for (; y < midEnd; ++y, ptr += stride) *ptr = coreSolid;
+                if (y == last && y <= yStop)
+                {
+                    const unsigned botCov = unsigned(lower & 15);
+                    if (botCov) blendCore(*ptr, botCov);
+                }
+            } while (mask);
+        }
+    }
+
+    // Band-clipped traceSixteenths (opacity == 15): used for small markers (reticle/cutoff diamond).
+    [[gnu::noinline]] void traceSixteenthsClipOpaque(int x, int from, int to, Ink fg, int halfWidth,
+                                                     int yMin, int yMax) const
+    {
+        const int upper = std::min(from, to) - halfWidth;
+        const int lower = std::max(from, to) + halfWidth;
+        const int first = upper >> 4;
+        const int last = lower >> 4;
+        if (last < yMin || first > yMax) return;
+        const int yStart = first > yMin ? first : yMin;
+        const int yStop = last < yMax ? last : yMax;
+        Ink* ptr = px + yStart * w + x;
+        const uint32_t fgRB = fg & 0x00ff00ffu;
+        const uint32_t fgG  = (fg >> 8) & 255u;
+        const auto blendInline = [&](Ink& dst, unsigned a) {
+            const unsigned b = 15u - a;
+            const Ink d = dst;
+            const uint32_t rb = fgRB * a + (d & 0x00ff00ffu) * b + 0x00080008u;
+            const uint32_t g  = fgG  * a + ((d >> 8) & 255u) * b + 8u;
+            dst = 0xff000000u
+                | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                | ((g * 17u + (g >> 4)) & 0xff00u);
+        };
+        int y = yStart;
+        if (y == first)
+        {
+            const int coverage = std::min(lower, (first + 1) * 16) - std::max(upper, first * 16);
+            blendInline(*ptr, (unsigned(coverage) * 15u + 8u) >> 4);
+            if (y == yStop) return;
+            ++y;
+            ptr += w;
+        }
+        const int midEnd = yStop < last ? (yStop + 1) : last;
+        if (y < midEnd)
+        {
+            const Ink solid = fg | 0xff000000u;
+            for (; y < midEnd; ++y, ptr += w) *ptr = solid;
+        }
+        if (y == last && y <= yStop)
+        {
+            const int coverage = std::min(lower, (last + 1) * 16) - std::max(upper, last * 16);
+            blendInline(*ptr, (unsigned(coverage) * 15u + 8u) >> 4);
+        }
+    }
     static int readingWidth(const char* s, bool large=false) { return measure(s, large ? rave::large : rave::normal); }
     void reading(int x,int y,int end,const char* s,Ink fg,bool large=false) const
         { label(x,y,end,s,fg,large ? rave::large : rave::normal); }
@@ -285,7 +691,44 @@ struct Raster : hdui::Raster
     void right(int end,int y,const char* s,Ink fg) const { label(end-measure(s,rave::small),y,end,s,fg,rave::small); }
     enum class Join { none, left, right };
 
-    void plate(int x,int y,int width,int height,Ink upper,Ink lower,Ink edge,Join join=Join::none) const
+    [[gnu::always_inline]] static inline void fillSpan(Ink* __restrict dst, int count, Ink c)
+    {
+        if (count <= 0) return;
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+        if (count >= 4)
+        {
+            const uint32x4_t vc = vdupq_n_u32(c);
+            const int n8 = count & ~7;
+            int i = 0;
+            for (; i < n8; i += 8)
+            {
+                vst1q_u32(dst + i, vc);
+                vst1q_u32(dst + i + 4, vc);
+            }
+            if (count & 4)
+            {
+                vst1q_u32(dst + i, vc);
+                i += 4;
+            }
+            const int rem = count & 3;
+            if (rem)
+            {
+                dst[i] = c;
+                if (rem > 1) dst[i + 1] = c;
+                if (rem > 2) dst[i + 2] = c;
+            }
+            return;
+        }
+        dst[0] = c;
+        if (count > 1) dst[1] = c;
+        if (count > 2) dst[2] = c;
+#else
+        std::fill(dst, dst + count, c);
+#endif
+    }
+
+    void plate(int x,int y,int width,int height,Ink upper,Ink lower,Ink edge,Join join=Join::none,
+               bool fillCorners=false,int holeX=0,int holeY=0,int holeW=0,int holeH=0) const
     {
         const int denom = height - 1;
         const uint32_t invD = denom > 1 ? (0xffffffffu / uint32_t(denom)) + 1u : 0u;
@@ -298,17 +741,62 @@ struct Raster : hdui::Raster
                                        : -int((uint64_t(uint32_t(-num)) * invD) >> 32);
             return unsigned(base + delta);
         };
-        for (int row=0; row<height; ++row)
+        const bool inBounds = x >= 0 && y >= 0 && x + width <= w && y + height <= h;
+        Ink* dstRow = px + y * w + x;
+        for (int row=0; row<height; ++row, dstRow += w)
         {
+            const int py = y + row;
             const int left = join==Join::left ? 0 : std::max(0,4-(height-1-row));
             const int right = join==Join::right ? 0 : std::max(0,4-row);
             const int span = width-left-right;
-            box(x+left,y+row,span,1,edge);
-            if (row==0 || row==height-1) continue;
+            if (span <= 0) continue;
+            if (!inBounds)
+            {
+                if (fillCorners)
+                {
+                    if (left > 0) box(x, py, left, 1, bg);
+                    if (right > 0) box(x + width - right, py, right, 1, bg);
+                }
+                if (row==0 || row==height-1) { box(x+left,py,span,1,edge); continue; }
+                box(x+left,py,1,1,edge);
+                if (join!=Join::right) box(x+left+span-1,py,1,1,edge);
+                const Ink face = 0xff000000u | (stepChannel(ur,dr,row)<<16) | (stepChannel(ug,dg,row)<<8) | stepChannel(ub,db,row);
+                const int innerWidth = span-(join==Join::right ? 1 : 2);
+                box(x+left+1,py,innerWidth,1,face);
+                continue;
+            }
+            if (fillCorners)
+            {
+                if (left > 0) fillSpan(dstRow, left, bg);
+                if (right > 0) fillSpan(dstRow + width - right, right, bg);
+            }
+            if (row==0 || row==height-1)
+            {
+                fillSpan(dstRow + left, span, edge);
+                continue;
+            }
+            dstRow[left] = edge;
+            if (join != Join::right) dstRow[left + span - 1] = edge;
+            const int innerStart = left + 1;
+            const int innerWidth = span - (join==Join::right ? 1 : 2);
+            if (innerWidth <= 0) continue;
             const Ink face = 0xff000000u | (stepChannel(ur,dr,row)<<16) | (stepChannel(ug,dg,row)<<8) | stepChannel(ub,db,row);
-            // The right-hand panel owns the shared one-pixel rule.
-            const int innerWidth = span-(join==Join::right ? 1 : 2);
-            box(x+left+1,y+row,innerWidth,1,face);
+            if (holeW > 0 && py >= holeY && py < holeY + holeH)
+            {
+                const int innerEnd = innerStart + innerWidth;
+                const int relHole0 = holeX - x;
+                const int relHole1 = relHole0 + holeW;
+                const int leftEnd = std::min(innerEnd, relHole0);
+                if (leftEnd > innerStart)
+                    fillSpan(dstRow + innerStart, leftEnd - innerStart, face);
+                const int rightStart = std::max(innerStart, relHole1);
+                if (innerEnd > rightStart)
+                    fillSpan(dstRow + rightStart, innerEnd - rightStart, face);
+            }
+            else
+            {
+                fillSpan(dstRow + innerStart, innerWidth, face);
+            }
         }
     }
 
@@ -326,25 +814,131 @@ struct Raster : hdui::Raster
                                        : -int((uint64_t(uint32_t(-num)) * invD) >> 32);
             return unsigned(base + delta);
         };
-        for (int row = rowBegin; row < rowEnd; ++row)
+        const bool inBounds = xStart >= 0 && xStart + width <= w && plateY + rowBegin >= 0 && plateY + rowEnd <= h;
+        Ink* dstRow = px + (plateY + rowBegin) * w + xStart;
+        for (int row = rowBegin; row < rowEnd; ++row, dstRow += w)
         {
             const Ink face = 0xff000000u | (stepChannel(ur,dr,row)<<16) | (stepChannel(ug,dg,row)<<8) | stepChannel(ub,db,row);
-            box(xStart, plateY + row, width, 1, face);
+            if (inBounds) fillSpan(dstRow, width, face);
+            else box(xStart, plateY + row, width, 1, face);
         }
     }
 
-    void key(int x,int y,int width,int height,slink::keys::Face face,Ink well=bg,int trim=slink::keys::windowInset,bool contact=true) const
+    // Repaint a rectangular enamel slice strictly inside a control/dormant key (rows [rowBegin, rowEnd)).
+    void keySlice(int xStart, int keyY, int width, int keyHeight, int rowBegin, int rowEnd, slink::keys::Face face) const
     {
-        if (face != slink::keys::Face::window) box(x,y,width,height,well);
-        slink::keys::key(x,y,width,height,1,face,[&](int xx,int yy,int w,int h,Ink ink) {
-            box(xx,yy,w,h,ink);
-        }, trim, 0, 14, contact);
+        if (width <= 0 || rowEnd <= rowBegin) return;
+        using slink::keys::Face;
+        using slink::keys::shade;
+        const bool lit = face == Face::lit || face == Face::litBit || face == Face::noteFocus;
+        const bool muted = face == Face::dormant;
+        const Ink top = lit ? 0xff4859a9 : muted ? 0xff202027 : face == Face::step ? 0xff221e31 : 0xff2c293d;
+        const Ink foot = lit ? 0xff202751 : muted ? 0xff13131b : 0xff10101c;
+        const uint32_t invH = keyHeight > 2 ? (0xffffffffu / uint32_t(keyHeight - 1)) + 1u : 0u;
+        const bool inBounds = xStart >= 0 && xStart + width <= w && keyY + rowBegin >= 0 && keyY + rowEnd <= h;
+        Ink* dstRow = px + (keyY + rowBegin) * w + xStart;
+        for (int j = rowBegin; j < rowEnd; ++j, dstRow += w)
+        {
+            const int t = keyHeight > 2 ? int((uint64_t(uint32_t(256 * j)) * invH) >> 32) : (256 * j);
+            const Ink enamel = shade(top, foot, std::min(256, t * 3 / 2));
+            if (inBounds) fillSpan(dstRow, width, enamel);
+            else box(xStart, keyY + j, width, 1, enamel);
+        }
+    }
+
+    [[gnu::noinline, gnu::noclone]] void key(int x,int y,int width,int height,slink::keys::Face face,Ink well=bg,int trim=slink::keys::windowInset,bool contact=true) const
+    {
+        if (width < 4 || height < 4)
+        {
+            if (face != slink::keys::Face::window) box(x,y,width,height,well);
+            return;
+        }
+        if (x < 0 || y < 0 || x + width > w || y + height > h)
+        {
+            if (face != slink::keys::Face::window) box(x,y,width,height,well);
+            slink::keys::key(x,y,width,height,1,face,[&](int xx,int yy,int ww,int hh,Ink ink) {
+                box(xx,yy,ww,hh,ink);
+            }, trim, 0, 14, contact);
+            return;
+        }
+        using slink::keys::Face;
+        using slink::keys::shade;
+        const bool note = face == Face::note || face == Face::noteFocus;
+        const bool bit = face == Face::bit || face == Face::litBit;
+        const bool lit = face == Face::lit || face == Face::litBit || face == Face::noteFocus;
+        const bool muted = face == Face::dormant;
+        const int shoulder = note ? 3 : bit ? 3 : std::max(1, std::min({14, width / 5, height / 2}));
+        const int heel = std::max(1, shoulder / 3);
+        const Ink top = lit ? 0xff4859a9 : muted ? 0xff202027 : face == Face::step ? 0xff221e31 : 0xff2c293d;
+        const Ink foot = lit ? 0xff202751 : muted ? 0xff13131b : 0xff10101c;
+        const Ink crown = lit ? 0xffb5c7fe : note ? 0xff39364b : muted ? 0xff41404a : face == Face::step ? 0xff494359 : 0xff696579;
+        const Ink lip = lit ? 0xff6d81c6 : muted ? 0xff303039 : 0xff393447;
+        const auto recip = [](int d) -> uint32_t {
+            return d > 1 ? (0xffffffffu / uint32_t(d)) + 1u : 0u;
+        };
+        const auto divFast = [](int n, int d, uint32_t inv) -> int {
+            return d > 1 ? int((uint64_t(uint32_t(n)) * inv) >> 32) : n;
+        };
+        const uint32_t invShoulder = recip(shoulder);
+        const uint32_t invHeel = recip(heel);
+        const uint32_t invH = recip(height - 1);
+        const auto sweep = [&](int radius, uint32_t invR, int depth) {
+            const int d = std::max(0, radius - depth);
+            return divFast(d * d + radius / 2, radius, invR);
+        };
+        const Ink cornerWell = (face == Face::window) ? 0xff080812u : well;
+        Ink* dstRow = px + y * w + x;
+        for (int j = 0; j < height; ++j, dstRow += w)
+        {
+            const int fromFoot = height - 1 - j;
+            const int left = std::max(sweep(heel, invHeel, j), sweep(shoulder, invShoulder, fromFoot));
+            const int right = width - std::max(sweep(shoulder, invShoulder, j), sweep(heel, invHeel, fromFoot));
+            if (left > 0) fillSpan(dstRow, left, cornerWell);
+            if (right < width) fillSpan(dstRow + right, width - right, cornerWell);
+            const int t = divFast(256 * j, height - 1, invH);
+            const Ink rim = bit && !lit ? shade(0xff393249, 0xff181522, t) : shade(crown, lip, t);
+            if (j == 0 || fromFoot == 0)
+            {
+                fillSpan(dstRow + left, right - left, rim);
+            }
+            else
+            {
+                dstRow[left] = rim;
+                const Ink enamel = note ? 0xff000000u : shade(top, foot, std::min(256, t * 3 / 2));
+                if (face != Face::window || j < trim || fromFoot < trim)
+                {
+                    fillSpan(dstRow + left + 1, right - left - 2, enamel);
+                }
+                else
+                {
+                    const int innerLeft = trim + std::max(left, -(fromFoot - trim));
+                    const int innerRight = width - trim - std::max(width - right, -(j - trim));
+                    fillSpan(dstRow + left + 1, innerLeft - left - 1, enamel);
+                    fillSpan(dstRow + innerRight, right - 1 - innerRight, enamel);
+                }
+                dstRow[right - 1] = shade(rim, foot, 90);
+            }
+        }
+        if (muted || bit) return;
+        const int gleam = std::min(width / 4, 16);
+        fillSpan(px + y * w + x + heel + 1, gleam,
+                 lit ? 0xffe1ebff : note ? 0xff524c60 : 0xff908b9f);
+        if (contact && !note && height >= 11)
+        {
+            const int mark = std::min(width / 5, 12);
+            fillSpan(px + (y + height - 2) * w + x + width - heel - mark - 2, mark,
+                     lit ? 0xff93aaff : 0xff514b67);
+        }
     }
 
     // Same swept-shoulder geometry as slink::keys::key, with a custom enamel and rim palette.
-    void tintedKey(int x,int y,int width,int height,Ink top,Ink foot,Ink crown,Ink lip) const
+    [[gnu::noinline, gnu::noclone]] void tintedKey(int x,int y,int width,int height,Ink top,Ink foot,Ink crown,Ink lip) const
     {
-        box(x,y,width,height,bg);
+        if (x < 0 || y < 0 || x + width > w || y + height > h)
+        {
+            box(x,y,width,height,bg);
+            return;
+        }
         const int shoulder = std::max(1, std::min({14, width / 5, height / 2}));
         const int heel = std::max(1, shoulder / 3);
         const auto recip = [](int d) -> uint32_t {
@@ -360,27 +954,30 @@ struct Raster : hdui::Raster
             const int d = std::max(0, radius - depth);
             return divFast(d * d + radius / 2, radius, invR);
         };
-        for (int j = 0; j < height; ++j)
+        Ink* dstRow = px + y * w + x;
+        for (int j = 0; j < height; ++j, dstRow += w)
         {
             const int fromFoot = height - 1 - j;
             const int left = std::max(sweep(heel, invHeel, j), sweep(shoulder, invShoulder, fromFoot));
             const int right = width - std::max(sweep(shoulder, invShoulder, j), sweep(heel, invHeel, fromFoot));
+            if (left > 0) fillSpan(dstRow, left, bg);
+            if (right < width) fillSpan(dstRow + right, width - right, bg);
             const int t = divFast(256 * j, height - 1, invH);
             const Ink rim = slink::keys::shade(crown, lip, t);
             if (j == 0 || fromFoot == 0)
-                box(x + left, y + j, right - left, 1, rim);
+                fillSpan(dstRow + left, right - left, rim);
             else
             {
-                box(x + left, y + j, 1, 1, rim);
+                dstRow[left] = rim;
                 const Ink enamel = slink::keys::shade(top, foot, std::min(256, t * 3 / 2));
-                box(x + left + 1, y + j, right - left - 2, 1, enamel);
-                box(x + right - 1, y + j, 1, 1, slink::keys::shade(rim, foot, 90));
+                fillSpan(dstRow + left + 1, right - left - 2, enamel);
+                dstRow[right - 1] = slink::keys::shade(rim, foot, 90);
             }
         }
         const int gleam = std::min(width / 4, 16);
-        box(x + heel + 1, y, gleam, 1, slink::keys::shade(crown, 0xffffffffu, 64));
+        fillSpan(px + y * w + x + heel + 1, gleam, slink::keys::shade(crown, 0xffffffffu, 64));
         const int contact = std::min(width / 5, 12);
-        box(x + width - heel - contact - 2, y + height - 2, contact, 1, slink::keys::shade(lip, crown, 80));
+        fillSpan(px + (y + height - 2) * w + x + width - heel - contact - 2, contact, slink::keys::shade(lip, crown, 80));
     }
 
 };
@@ -427,6 +1024,8 @@ public:
         release();
         compact = thorn.compact = on;
         voiceGridKind = -1;
+        voiceCardPainted = {false,false,false,false};
+        performPadPainted = {false,false};
         pendingFull = dirty = true;
     }
     enum class Header { none, face, crest, edit, counter, transport, regen, seedBack, seed };
@@ -503,6 +1102,7 @@ public:
     {
         release();
         voiceGridKind=-1;
+        voiceCardPainted={false,false,false,false};
         shownPatternFocus=-1;
         performPadHeld={false,false};
         performPadPainted={false,false};
@@ -569,6 +1169,7 @@ public:
     {
         release();
         voiceInitialized=false;
+        voiceCardPainted={false,false,false,false};
         envelopeInitialized=false;
         performPitchEdit = false;
         bank = page;
@@ -707,7 +1308,42 @@ public:
         uint32_t patternDirtySteps = 0;
         bool patternFullDraw = false;
         std::array<bool,2> lfoChanged{};
-        if (layoutChanged && bank!=patternPage) r.box(0,top(),780,tabTop-top(),bg);
+        if (layoutChanged)
+        {
+            if (bank == voicePage)
+            {
+                const int ry = ribbonY(), vgTop = voiceGridTop(), vgBot = vgTop + voiceGridHeight();
+                r.box(0, top(), 780, ry - top(), bg);
+                r.box(0, ry, gridLeft, ribbonHeight, bg);
+                for (int i = 0; i < int(std::size(voiceControls)) - 1; ++i)
+                {
+                    const auto a = ribbonCard(i), b = ribbonCard(i + 1);
+                    r.box(a.x + a.w, ry, b.x - (a.x + a.w), ribbonHeight, bg);
+                }
+                const auto lastCard = ribbonCard(int(std::size(voiceControls)) - 1);
+                r.box(lastCard.x + lastCard.w, ry, 780 - (lastCard.x + lastCard.w), ribbonHeight, bg);
+                r.box(0, ry + ribbonHeight, 780, vgTop - (ry + ribbonHeight), bg);
+                r.box(0, vgTop, gridLeft, vgBot - vgTop, bg);
+                r.box(gridLeft + gridWidth, vgTop, 780 - (gridLeft + gridWidth), vgBot - vgTop, bg);
+                r.box(0, vgBot, 780, tabTop - vgBot, bg);
+            }
+            else if (bank == performPage)
+            {
+                r.box(0, top(), 780, 3, bg);
+                r.box(0, top() + 3, gridLeft, tabTop - (top() + 3), bg);
+                r.box(gridLeft + gridWidth, top() + 3, 780 - (gridLeft + gridWidth), tabTop - (top() + 3), bg);
+                r.box(gridLeft, performScoreTop - 1, gridWidth, 1, bg);
+            }
+            else if (bank == lfoPage)
+            {
+                const int plateY = top() + 3, plateH = 141 + lift(), plateBot = plateY + plateH;
+                r.box(0, top(), 780, 3, bg);
+                r.box(0, plateY, gridLeft, plateH, bg);
+                r.box(gridLeft + gridWidth, plateY, 780 - (gridLeft + gridWidth), plateH, bg);
+                r.box(0, plateBot, 780, tabTop - plateBot, bg);
+            }
+            // slidePage / clockPage clear their own margins in drawPattern; patternPage uses restoreScore.
+        }
         if (bank==voicePage)
         {
             const uint32_t dt=nowMs-voiceMs;
@@ -965,6 +1601,11 @@ private:
     int shownPatternFocus = -1;
     std::array<bool,2> performPadHeld{false,false};
     std::array<bool,2> performPadPainted{false,false};
+    std::array<std::array<int16_t,2>,2> performReadoutX{};
+    std::array<int16_t,2> lfoSpeedEnd{}, lfoDepthEnd{};
+    std::array<bool,4> voiceCardPainted{false,false,false,false};
+    std::array<bool,4> voiceCardEnabled{false,false,false,false};
+    std::array<int16_t,4> voiceCardReadoutX{};
     unsigned shownEnvelope = 0;
     uint32_t envelopeMs = 0;
     float displayEnvelope = 0;
@@ -1005,11 +1646,16 @@ private:
 
     void drawFooter(const Raster& r) const
     {
-        r.box(0,tabTop,stormX,285-tabTop,bg);
         const int right = stormX + thorn::storm.w;
-        r.box(right,tabTop,780-right,285-tabTop,bg);
-        r.box(stormX,tabTop,thorn::storm.w,footerTop-tabTop,bg);
-        r.box(stormX,footerBottom,thorn::storm.w,285-footerBottom,bg);
+        const int tabsEnd = tabLeft + 5 * tabWidth + controls::tab.w;
+        r.box(0, tabTop, 780, footerTop - tabTop, bg);
+        r.box(0, footerBottom, 780, 285 - footerBottom, bg);
+        r.box(0, footerTop, gridLeft, footerHeight, bg);
+        r.box(gridLeft + controls::scaleKey.w, footerTop, stormX - (gridLeft + controls::scaleKey.w), footerHeight, bg);
+        r.box(right, footerTop, tabLeft - right, footerHeight, bg);
+        for (int i = 0; i < int(std::size(banks)) - 1; ++i)
+            r.box(tabLeft + i * tabWidth + controls::tab.w, footerTop, tabWidth - controls::tab.w, footerHeight, bg);
+        r.box(tabsEnd, footerTop, 780 - tabsEnd, footerHeight, bg);
         static_assert(controls::scaleName.count == scaleCount);
         static_assert(controls::root.count == std::size(rootChoices));
         r.tile(controls::scaleKey,0,gridLeft,footerTop);
@@ -1239,10 +1885,33 @@ private:
 
     void drawPattern(const Raster& r) const
     {
-        r.box(0,top(),780,tabTop-top(),bg);
+        const int ry = ribbonY(), gTop = gridTopY();
+        r.box(0, top(), 780, ry - top(), bg);
+        const int rc = ribbonControls();
+        r.box(0, ry, gridLeft, ribbonHeight, bg);
+        for (int i = 0; i < rc - 1; ++i)
+        {
+            const auto a = ribbonCard(i), b = ribbonCard(i + 1);
+            r.box(a.x + a.w, ry, b.x - (a.x + a.w), ribbonHeight, bg);
+        }
+        if (rc > 0)
+        {
+            const auto lastCard = ribbonCard(rc - 1);
+            r.box(lastCard.x + lastCard.w, ry, 780 - (lastCard.x + lastCard.w), ribbonHeight, bg);
+        }
+        r.box(0, ry + ribbonHeight, 780, gTop - (ry + ribbonHeight), bg);
         drawRibbonControls(r);
-        if (shown.steps <= 0) return;
+        if (shown.steps <= 0)
+        {
+            r.box(0, gTop, 780, tabTop - gTop, bg);
+            return;
+        }
+        r.box(0, gTop, gridLeft, tabTop - gTop, bg);
+        r.box(gridLeft + gridWidth, gTop, 780 - (gridLeft + gridWidth), tabTop - gTop, bg);
         const int rows = shown.steps > 16 ? 2 : 1;
+        const int lastBottom = ribbonBottom(rows - 1);
+        if (lastBottom + 1 < tabTop)
+            r.box(gridLeft, lastBottom + 1, gridWidth, tabTop - (lastBottom + 1), bg);
         const auto bounds = std::minmax_element(shown.pitch, shown.pitch + shown.steps);
         const int low = *bounds.first, range = std::max(128, int(*bounds.second)-low);
         const bool showSlide = bank == slidePage, mode303 = value(glide) >= .5f;
@@ -1254,16 +1923,44 @@ private:
             const int top = numberTop+14;
             const int bottom = ribbonBottom(row);
             const int plotEnd = ribbonPitchTop(row);
+            const int rowCount = std::min(16, int(shown.steps) - row * 16);
             const int focus = finger >= 0 ? finger : thorn.focusStep(shown);
-            if (bank == clockPage) drawClockRuler(r,row,top,plotEnd,focus);
+            // Clear only the 2px gutters between step keys and any unused trailing columns in this row.
+            for (int col = 1; col < rowCount; ++col)
+            {
+                const int gx = stepX(col) - 1;
+                r.box(gx, numberTop, 2, 14, bg);
+                r.box(gx, plotEnd, 2, bottom - plotEnd + 1, bg);
+                if (bank == clockPage)
+                    r.box(gx, top + 1, 2, plotEnd - top - 2, bg);
+            }
+            if (rowCount < 16)
+            {
+                const int tailX = stepX(rowCount) - 1;
+                const int tailW = gridLeft + gridWidth - tailX;
+                r.box(tailX, numberTop, tailW, 14, bg);
+                r.box(tailX, plotEnd, tailW, bottom - plotEnd + 1, bg);
+                if (bank == clockPage)
+                    r.box(tailX, top + 1, tailW, plotEnd - top - 2, bg);
+            }
+            if (bank == clockPage)
+            {
+                r.box(gridLeft, top, gridWidth, 1, bg);
+                r.box(gridLeft, plotEnd - 1, gridWidth, 1, bg);
+                drawClockRuler(r,row,top,plotEnd,focus);
+            }
             else
             {
-                r.box(gridLeft,top,gridWidth,plotEnd-top,cell);
                 if (focus >= row*16 && focus < (row+1)*16)
                 {
-                    const int col = focus%16;
-                    r.box(stepX(col),top,stepX(col+1)-stepX(col),plotEnd-top,0xff302c62);
+                    const int fcol = focus % 16;
+                    const int fx0 = stepX(fcol), fx1 = stepX(fcol + 1);
+                    if (fx0 > gridLeft) r.box(gridLeft, top, fx0 - gridLeft, plotEnd - top, cell);
+                    r.box(fx0, top, fx1 - fx0, plotEnd - top, 0xff302c62);
+                    if (fx1 < gridLeft + gridWidth) r.box(fx1, top, gridLeft + gridWidth - fx1, plotEnd - top, cell);
                 }
+                else
+                    r.box(gridLeft,top,gridWidth,plotEnd-top,cell);
                 for (int line=0; line<4; ++line)
                     r.box(gridLeft, top+3+line*(plotEnd-top-6)/3, gridWidth, 1, grid);
                 for (int col=0; col<16; ++col)
@@ -1337,7 +2034,7 @@ private:
         const double nominal;
         const float feedback;
         const double spreadRatio;
-        double minHz, span, reference, floorGain, ceilingGain;
+        double minHz, span, reference, invReference, floorGain, ceilingGain;
 
         static double fastLog2(double x)
         {
@@ -1379,8 +2076,7 @@ private:
             }
             const double s = (m - 1.0) / (m + 1.0);
             const double z = s * s;
-            const double poly = 1.0 + z * (1.0 / 3.0 + z * (1.0 / 5.0 + z * (1.0 / 7.0
-                              + z * (1.0 / 9.0 + z * (1.0 / 11.0 + z * (1.0 / 13.0 + z * (1.0 / 15.0)))))));
+            const double poly = 1.0 + z * (1.0 / 3.0 + z * (1.0 / 5.0 + z * (1.0 / 7.0 + z * (1.0 / 9.0))));
             return double(exp) * 0.30102999566398119521 + (2.0 * s * poly) * 0.43429448190325182765;
 #else
             return std::log10(x);
@@ -1399,6 +2095,7 @@ private:
             minHz = std::ldexp(nominalHz(kind,0),-lowerOctaves[kind]);
             span = cutoffOctaves + lowerOctaves[kind] + upperOctaves[kind];
             reference = filterGain2AtRatio(kind,feedback,spreadRatio,kind == filterTwinPeak ? std::sqrt(spreadRatio) : 1e-3);
+            invReference = 1.0 / reference;
             floorGain = reference * floorFactor;
             ceilingGain = reference * ceilingFactor;
         }
@@ -1407,7 +2104,7 @@ private:
             const double gain = filterGain2AtRatio(kind,feedback,spreadRatio,relativeHz);
             if (gain<=floorGain) return bottom;
             if (gain>=ceilingGain) return top;
-            const double db = std::clamp(10*fastLog10(gain/reference),-36.,36.);
+            const double db = std::clamp(10*fastLog10(gain*invReference),-36.,36.);
             return top + (36-db)*(bottom-top)/72.;
         }
     };
@@ -1507,38 +2204,85 @@ private:
         const bool held = gesture == Gesture::performXY && performLane == pad;
         const Ink hue = pad ? 0xffcea6ef : ice;
         const int plateY = top() + 3, plateH = performScoreTop - top() - 4;
-        if (layoutChanged || !performPadPainted[pad] || performPadHeld[pad] != held)
+        const bool fullPlate = layoutChanged || !performPadPainted[pad] || performPadHeld[pad] != held;
+        if (fullPlate)
         {
             r.plate(padLeft(pad),plateY,padWidth(pad),plateH,0xff21192f,0xff100d1a,
-                    held ? hue : 0xff706580,pad ? Raster::Join::left : Raster::Join::right);
+                    held ? hue : 0xff706580,pad ? Raster::Join::left : Raster::Join::right,
+                    true, bounds.x, bounds.y, bounds.w, bounds.h);
             performPadHeld[pad] = held;
             performPadPainted[pad] = true;
-        }
-        else
-        {
-            // Restore only the readout header slice above the pad interior.
-            r.plateSlice(bounds.x + 2, plateY, bounds.w - 7, plateH, 2, bounds.y - plateY, 0xff21192f, 0xff100d1a);
         }
         for (int axis=0; axis<2; ++axis)
         {
             const uint32_t id = performAxes[pad][axis];
             const auto& param = paramTable[paramIndex(id)];
             const int left = bounds.x + axis*bounds.w/2;
+            const int rEnd = left + bounds.w/2 - 5;
             char readout[32];
             formatParam(param,value(id),readout,sizeof(readout),context);
-            r.text(left+2,top()+5,param.name,muted);
-            r.right(left+bounds.w/2-5,top()+5,readout,paper);
+            const int rx = rEnd - Raster::measure(readout,rave::small);
+            if (fullPlate)
+            {
+                r.text(left+2,top()+5,param.name,muted);
+                r.label(rx,top()+5,rEnd,readout,paper,rave::small);
+            }
+            else
+            {
+                const int clearX = std::min(int(performReadoutX[pad][axis]), rx);
+                r.plateSlice(clearX, plateY, rEnd - clearX, plateH, 2, bounds.y - plateY, 0xff21192f, 0xff100d1a);
+                r.label(rx,top()+5,rEnd,readout,paper,rave::small);
+            }
+            performReadoutX[pad][axis] = int16_t(rx);
         }
         const int right = bounds.x+bounds.w-1, bottom = bounds.y+bounds.h-1;
         const auto [cx,cy] = padPosition(pad,bounds);
         if (pad)
         {
-            r.box(bounds.x,bounds.y,bounds.w,bounds.h,performPadBackground);
-            drawEnvelopeGlow(r,glowArea(bounds,cx,cy,envelopeHalo(envelopeLevel)),cx,cy,envelopeLevel);
+            const auto glow = glowArea(bounds,cx,cy,envelopeHalo(envelopeLevel));
+            if (glow.y > bounds.y)
+                r.box(bounds.x, bounds.y, bounds.w, glow.y - bounds.y, performPadBackground);
+            if (glow.x > bounds.x)
+                r.box(bounds.x, glow.y, glow.x - bounds.x, glow.h, performPadBackground);
+            const int glowRight = glow.x + glow.w;
+            if (glowRight < bounds.x + bounds.w)
+                r.box(glowRight, glow.y, bounds.x + bounds.w - glowRight, glow.h, performPadBackground);
+            const int glowBottom = glow.y + glow.h;
+            if (glowBottom < bounds.y + bounds.h)
+                r.box(bounds.x, glowBottom, bounds.w, bounds.y + bounds.h - glowBottom, performPadBackground);
+            drawEnvelopeGlow(r,glow,cx,cy,envelopeLevel);
             return;
         }
 
-        // Row-major pass for pad 0 background + beat/quarter grid + crosshair (no column-major 1px r.box misses).
+        // Precompute the response trace + exact per-band column bitsets (288 B), then fuse in 16-row L1D bands.
+        const FilterResponse response(value(cutoff),context);
+        const double ratio = std::exp2(response.span/(bounds.w-1));
+        double hz = response.minHz/response.nominal;
+        constexpr int maxPadW = 384;
+        constexpr int maxPadWords = (maxPadW + 31) / 32;
+        constexpr int maxPadBands = 12;
+        int16_t traceBuf[maxPadW];
+        uint32_t bandBits[maxPadBands][maxPadWords];
+        const int padW = bounds.w;
+        const int numWords = (padW + 31) >> 5;
+        const int numBands = (bounds.h + 15) >> 4;
+        std::memset(bandBits, 0, sizeof(bandBits[0]) * size_t(numBands));
+        const int firstTrace = Raster::traceCoordinate(response.y(hz, bounds.y + 4, bottom - 4));
+        int prevT = firstTrace;
+        for (int col = 0; col < padW; ++col, hz *= ratio)
+        {
+            const int curT = Raster::traceCoordinate(response.y(hz, bounds.y + 4, bottom - 4));
+            traceBuf[col] = int16_t(curT);
+            const int cFirst = (std::min(prevT, curT) - 6) >> 4;
+            const int cLast = (std::max(prevT, curT) + 6) >> 4;
+            const int b0 = std::clamp((cFirst - bounds.y) >> 4, 0, numBands - 1);
+            const int b1 = std::clamp((cLast - bounds.y) >> 4, 0, numBands - 1);
+            const uint32_t bit = 1u << (col & 31);
+            const int wIdx = col >> 5;
+            for (int b = b0; b <= b1; ++b) bandBits[b][wIdx] |= bit;
+            prevT = curT;
+        }
+
         const int columns = performColumns();
         int16_t vCols[16];
         Ink vColInk[16];
@@ -1555,47 +2299,47 @@ private:
         const int hRow2 = bounds.y + 2*bounds.h/4;
         const int hRow3 = bounds.y + 3*bounds.h/4;
         const int cxRel = cx - bounds.x;
-        for (int y=bounds.y; y<=bottom; ++y)
+        const int tipX = std::clamp(cx,bounds.x+5,right-5), tipY = std::clamp(cy,bounds.y+5,bottom-5);
+        for (int b = 0; b < numBands; ++b)
         {
-            Ink* __restrict dst = r.px + y * r.w + bounds.x;
-            Ink rowInk = performPadBackground;
-            if (y == cy) rowInk = 0xff31273e;
-            else if (y == hRow2) rowInk = 0xff211a30;
-            else if (y == hRow1 || y == hRow3) rowInk = 0xff191525;
-            int col = 0;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
-            const uint32x4_t vRow = vdupq_n_u32(rowInk);
-            for (; col + 4 <= bounds.w; col += 4)
-                vst1q_u32(dst + col, vRow);
-#endif
-            for (; col < bounds.w; ++col)
-                dst[col] = rowInk;
-            if (y != cy)
+            const int bandTop = bounds.y + (b << 4);
+            const int bandBot = std::min(bottom, bandTop + 15);
+            const int clipMin = b == 0 ? -1000 : bandTop;
+            const int clipMax = b == numBands - 1 ? 1000 : bandBot;
+            for (int y = bandTop; y <= bandBot; ++y)
             {
-                if (y != hRow1 && y != hRow2 && y != hRow3)
-                    for (int m=0; m<vColCount; ++m)
-                        dst[vCols[m]] = vColInk[m];
-                dst[cxRel] = 0xff31273e;
+                Ink* __restrict dst = r.px + y * r.w + bounds.x;
+                Ink rowInk = performPadBackground;
+                if (y == cy) rowInk = 0xff31273e;
+                else if (y == hRow2) rowInk = 0xff211a30;
+                else if (y == hRow1 || y == hRow3) rowInk = 0xff191525;
+                Raster::fillSpan(dst, padW, rowInk);
+                if (y != cy)
+                {
+                    if (y != hRow1 && y != hRow2 && y != hRow3)
+                        for (int m=0; m<vColCount; ++m)
+                            dst[vCols[m]] = vColInk[m];
+                    dst[cxRel] = 0xff31273e;
+                }
+            }
+            Raster::tracePerformBand(r, bounds.x, numWords, firstTrace, traceBuf, bandBits[b],
+                                     clipMin, clipMax);
+            if (tipY + 4 >= bandTop && tipY - 4 <= bandBot)
+            {
+                const int r0 = std::max(-4, bandTop - tipY);
+                const int r1 = std::min(4, bandBot - tipY);
+                for (int row = r0; row <= r1; ++row)
+                {
+                    const int half = 4 - std::abs(row);
+                    Ink* dst = r.px + (tipY + row) * r.w + tipX;
+                    dst[-half] = hue;
+                    dst[half] = hue;
+                    if (half > 0) Raster::fillSpan(dst - half + 1, 2 * half - 1, held ? hue : cell);
+                }
+                if (tipY >= bandTop && tipY <= bandBot)
+                    r.px[tipY * r.w + tipX] = paper;
             }
         }
-        const FilterResponse response(value(cutoff),context);
-        const double ratio = std::exp2(response.span/(bounds.w-1));
-        double hz = response.minHz/response.nominal;
-        int prevTrace = Raster::traceCoordinate(response.y(hz,bounds.y+4,bottom-4));
-        for (int x=bounds.x; x<=right; ++x,hz*=ratio)
-        {
-            const int curTrace = Raster::traceCoordinate(response.y(hz,bounds.y+4,bottom-4));
-            r.traceSixteenths(x,prevTrace,curTrace,0xff62759d,6,9);
-            prevTrace = curTrace;
-        }
-        const int tipX = std::clamp(cx,bounds.x+5,right-5), tipY = std::clamp(cy,bounds.y+5,bottom-5);
-        for (int row=-4; row<=4; ++row)
-        {
-            const int half = 4 - std::abs(row);
-            r.box(tipX-half,tipY+row,2*half+1,1,hue);
-            if (half>0) r.box(tipX-half+1,tipY+row,2*half-1,1,held ? hue : cell);
-        }
-        r.box(tipX,tipY,1,1,paper);
     }
 
     ActionButton performCell(int step) const
@@ -1613,9 +2357,14 @@ private:
         const bool compact = shown.steps > 16;
         const bool focus = step == selected;
         const uint32_t bit = 1u << step;
-        r.box(x,top,w,h,0xff110e1e);
-        if (focus && !performPitchEdit) r.box(x+1,top,w-2,h,0xff302c62);
         r.box(x,top,1,h,step%4 ? grid : 0xff655975);
+        if (focus && !performPitchEdit)
+        {
+            r.box(x+1,top,w-2,h,0xff302c62);
+            r.box(x+w-1,top,1,h,0xff110e1e);
+        }
+        else
+            r.box(x+1,top,w-1,h,0xff110e1e);
 
         // The step labels end at y+10. Leave one blank pixel before the marks.
         constexpr int marksTop = 12;
@@ -1650,14 +2399,35 @@ private:
 
     void drawPerformScore(const Raster& r) const
     {
-        r.box(gridLeft,performScoreTop,gridWidth,tabTop-performScoreTop,bg);
+        if (shown.steps <= 0)
+        {
+            r.box(gridLeft,performScoreTop,gridWidth,tabTop-performScoreTop,bg);
+            return;
+        }
+        if (shown.steps <= 16)
+        {
+            const int cellBottom = performRowBoundary(1) - 2;
+            r.box(gridLeft, cellBottom, gridWidth, tabTop - cellBottom, bg);
+        }
+        else
+        {
+            const int row1Top = performRowBoundary(1);
+            const int row1End = performRowBoundary(2) - 1;
+            r.box(gridLeft, row1Top - 1, gridWidth, 1, bg);
+            r.box(gridLeft, row1End, gridWidth, tabTop - row1End, bg);
+            if (shown.steps < 32)
+            {
+                const int usedX = stepX(shown.steps - 16);
+                r.box(usedX, row1Top, gridLeft + gridWidth - usedX, row1End - row1Top, bg);
+            }
+        }
         const int selected = thorn.selectedStep(shown);
         for (int step=0; step<shown.steps; ++step)
             drawPerformCell(r,step,selected);
     }
 
     // One beat across each plot. Use the same detents and depth scales as the audio engine.
-    void drawLfo(const Raster& r, int lane, bool fullLane) const
+    void drawLfo(const Raster& r, int lane, bool fullLane)
     {
         const int x=padLeft(lane);
         const auto amount = value(lfoDepthParam(lane));
@@ -1667,55 +2437,86 @@ private:
         const double cycles = detent ? detent->cyclesPerBeat : rate;
         const Ink color = lane ? 0xffd1afff : steel;
         const int plateY = top() + 3, plateH = 141 + lift();
-        if (fullLane)
-        {
-            r.plate(x,plateY,padWidth(lane),plateH,0xff20192d,0xff0d0c15,0xff706580,
-                    lane ? Raster::Join::left : Raster::Join::right);
-            ThornPage::plotTitle(r,3+lane,x+12,top()+7);
-        }
-        else
-        {
-            // Restore only the plate gradient strip behind the rate & depth readouts.
-            r.plateSlice(x+154, plateY, 214, plateH, 8, 28, 0xff20192d, 0xff0d0c15);
-        }
+        const int left=plotStartX(lane), w=plotEndX(lane)-left;
+        const int upper=lfoTop(), mid=(upper+lfoBottom)/2, amplitude=(lfoBottom-upper)/2-4;
+        const int plotW = w + 1;
         char depth[40];
         std::snprintf(depth, sizeof(depth), lane ? "%.2f oct" : "%.2f st",
                       amount * (lane ? cutoffLfoOctaves : 12 * pitchLfoOctaves));
         char speed[40];
         formatParam(paramTable[paramIndex(lfoRateParam(lane))],rate,speed,sizeof(speed),{});
+        const int speedEnd = std::min(SIXTEEN_SCREEN_DEFAULT_WIDTH, x + 154 + Raster::measure(speed, rave::small) + 1);
+        const int depthEnd = std::min(x + 367, x + 275 + Raster::readingWidth(depth) + 1);
+        if (fullLane)
+        {
+            r.plate(x,plateY,padWidth(lane),plateH,0xff20192d,0xff0d0c15,0xff706580,
+                    lane ? Raster::Join::left : Raster::Join::right,
+                    true, left, upper, plotW, lfoBottom - upper + 1);
+            ThornPage::plotTitle(r,3+lane,x+12,top()+7);
+        }
+        else
+        {
+            // Restore only the plate gradient boxes directly behind the rate and depth readouts.
+            const int sEnd = std::max(int(lfoSpeedEnd[lane]), speedEnd);
+            const int dEnd = std::max(int(lfoDepthEnd[lane]), depthEnd);
+            r.plateSlice(x + 154, plateY, sEnd - (x + 154), plateH, 11, 11 + rave::small.height, 0xff20192d, 0xff0d0c15);
+            r.plateSlice(x + 275, plateY, dEnd - (x + 275), plateH, 8, 8 + rave::normal.height, 0xff20192d, 0xff0d0c15);
+        }
+        lfoSpeedEnd[lane] = int16_t(speedEnd);
+        lfoDepthEnd[lane] = int16_t(depthEnd);
         r.text(x+154,top()+14,speed,muted);
         r.reading(x+275, top()+11, x+367, depth, paper);
-        const int left=plotStartX(lane), w=plotEndX(lane)-left;
-        const int upper=lfoTop(), mid=(upper+lfoBottom)/2, amplitude=(lfoBottom-upper)/2-4;
-        const int plotW = w + 1;
-        const int vGrid[5] = { 0, w/4, 2*w/4, 3*w/4, w };
-        for (int y=upper; y<=lfoBottom; ++y)
-        {
-            Ink* __restrict dst = r.px + y * r.w + left;
-            const Ink rowInk = (y == mid) ? grid : 0xff110e1e;
-            int col = 0;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
-            const uint32x4_t vRow = vdupq_n_u32(rowInk);
-            for (; col + 4 <= plotW; col += 4)
-                vst1q_u32(dst + col, vRow);
-#endif
-            for (; col < plotW; ++col)
-                dst[col] = rowInk;
-            if (y != mid)
-                for (int k=0; k<5; ++k) dst[vGrid[k]] = grid;
-            else
-                dst[w] = grid;
-        }
+
+        // Precompute waveform trace + exact per-band column bitsets (288 B), then fuse in 16-row L1D bands.
+        constexpr int maxLfoW = 384;
+        constexpr int maxLfoWords = (maxLfoW + 31) / 32;
+        constexpr int maxLfoBands = 12;
+        int16_t traceBuf[maxLfoW];
+        uint32_t bandBits[maxLfoBands][maxLfoWords];
+        const int numWords = (plotW + 31) >> 5;
+        const int numBands = ((lfoBottom - upper + 1) + 15) >> 4;
+        std::memset(bandBits, 0, sizeof(bandBits[0]) * size_t(numBands));
         const float ampAmt = amplitude * amount;
-        int prevTrace = Raster::traceCoordinate(mid - ampAmt * ToneLfo::waveValue(0.0, shape));
-        for (int j=0; j<=w; ++j)
+        const int firstTrace = Raster::traceCoordinate(mid - ampAmt * ToneLfo::waveValue(0.0, shape));
+        int prevT = firstTrace;
+        const double invW = 1.0 / double(w);
+        for (int j = 0; j <= w; ++j)
         {
-            const int curTrace = Raster::traceCoordinate(mid - ampAmt * ToneLfo::waveValue(cycles*j/w, shape));
-            r.traceSixteenths(left+j, prevTrace+32, curTrace+32, 0xff51448a, 12);
-            r.traceSixteenths(left+j, prevTrace, curTrace, color, 12);
-            prevTrace = curTrace;
+            const int curT = Raster::traceCoordinate(mid - ampAmt * ToneLfo::waveValue(cycles * j * invW, shape));
+            traceBuf[j] = int16_t(curT);
+            const int cFirst = (std::min(prevT, curT) - 12) >> 4;
+            const int cLast = (std::max(prevT, curT) + 44) >> 4;
+            const int b0 = std::clamp((cFirst - upper) >> 4, 0, numBands - 1);
+            const int b1 = std::clamp((cLast - upper) >> 4, 0, numBands - 1);
+            const uint32_t bit = 1u << (j & 31);
+            const int wIdx = j >> 5;
+            for (int b = b0; b <= b1; ++b) bandBits[b][wIdx] |= bit;
+            prevT = curT;
         }
-        r.right(left+w-3,upper+1,"1 beat",muted);
+        const int vGrid[5] = { 0, w/4, 2*w/4, 3*w/4, w };
+        for (int b = 0; b < numBands; ++b)
+        {
+            const int bandTop = upper + (b << 4);
+            const int bandBot = std::min(lfoBottom, bandTop + 15);
+            const int clipMin = b == 0 ? -1000 : bandTop;
+            const int clipMax = b == numBands - 1 ? 1000 : bandBot;
+            for (int y = bandTop; y <= bandBot; ++y)
+            {
+                Ink* __restrict dst = r.px + y * r.w + left;
+                const Ink rowInk = (y == mid) ? grid : 0xff110e1e;
+                Raster::fillSpan(dst, plotW, rowInk);
+                if (y != mid)
+                    for (int k = 0; k < 5; ++k) dst[vGrid[k]] = grid;
+                else
+                    dst[w] = grid;
+            }
+            Raster::traceOpaqueBand(r, left, numWords, firstTrace, traceBuf, bandBits[b],
+                                    32, 12, 0xff51448au, clipMin, clipMax);
+            Raster::traceOpaqueBand(r, left, numWords, firstTrace, traceBuf, bandBits[b],
+                                    0, 12, color, clipMin, clipMax);
+            if (b == 0)
+                r.right(left + w - 3, upper + 1, "1 beat", muted);
+        }
         if (!fullLane) return;
         for (int i=0; i<int(LfoShape::count); ++i)
         {
@@ -1785,8 +2586,9 @@ private:
         const int plotTop=this->plotTop(), voiceGridTop=this->voiceGridTop();
         const int w=plotRight-plotLeft, h=plotBottom-plotTop;
         char readout[48];
-        r.plate(gridLeft,voiceGridTop,gridWidth,voiceGridHeight(),0xff241a32,0xff100c1a,0xff76678f);
-        r.box(plotLeft-1,plotTop-1,w+3,h+3,0xff514461);
+        r.plate(gridLeft,voiceGridTop,gridWidth,voiceGridHeight(),0xff241a32,0xff100c1a,0xff76678f,
+                Raster::Join::none, true, plotLeft - 1, plotTop - 1, w + 3, h + 3);
+        r.frame(plotLeft-1,plotTop-1,w+3,h+3,0xff514461);
         constexpr int dbTicks[5] = {36, 18, 0, -18, -36};
         for (int idx=0; idx<5; ++idx)
         {
@@ -1845,12 +2647,28 @@ private:
             const auto& param = paramTable[paramIndex(id)];
             const float displayed = id==cutoff ? voiceCutoff : id==resonance ? voiceRes : value(id);
             formatParam(param,displayed,readout,sizeof(readout),ctx);
-            r.key(x,ribbonY(),width,ribbonHeight,enabled ? slink::keys::Face::control : slink::keys::Face::dormant);
             const char* label = id==cutoff ? "X  Cutoff" : id==resonance ? "Y  Resonance" : param.name;
             const Ink ink = id==cutoff ? ice : id==resonance ? 0xffcfa7ff : muted;
             const int end = x+width-10;
-            r.text(x+10,ribbonY()+6,label,enabled ? ink : inactive);
-            r.reading(end-Raster::readingWidth(readout),ribbonY()+3,end,readout,enabled ? paper : inactive);
+            const int rx = end - Raster::readingWidth(readout);
+            const int labelEnd = x + 10 + Raster::measure(label, rave::small) + 2;
+            const auto face = enabled ? slink::keys::Face::control : slink::keys::Face::dormant;
+            if (!layoutChanged && voiceCardPainted[i] && voiceCardEnabled[i] == enabled
+                && rx >= labelEnd && int(voiceCardReadoutX[i]) >= labelEnd)
+            {
+                const int clearX = std::min(int(voiceCardReadoutX[i]), rx);
+                r.keySlice(clearX, ribbonY(), end - clearX, ribbonHeight, 3, 3 + rave::normal.height, face);
+                r.reading(rx, ribbonY() + 3, end, readout, enabled ? paper : inactive);
+            }
+            else
+            {
+                r.key(x,ribbonY(),width,ribbonHeight,face);
+                r.text(x+10,ribbonY()+6,label,enabled ? ink : inactive);
+                r.reading(rx,ribbonY()+3,end,readout,enabled ? paper : inactive);
+                voiceCardPainted[i] = true;
+                voiceCardEnabled[i] = enabled;
+            }
+            voiceCardReadoutX[i] = int16_t(rx);
         }
 
         if (layoutChanged || voiceGridKind != kind)
@@ -1868,17 +2686,25 @@ private:
         const double reticleY=std::clamp(touchY,double(plotTop+5),double(plotBottom-5));
 
         constexpr int plotCols = plotRight - plotLeft + 1;
+        constexpr int numWords = (plotCols + 31) / 32;
+        constexpr int maxVoiceBands = 24;
         int16_t yTraceBuf[plotCols];
         int16_t fillTopBuf[plotCols];
         int16_t fillEndBuf[plotCols];
         uint8_t atFloorBuf[plotCols];
+        uint32_t bandBits[maxVoiceBands][numWords];
+        const int numBands = ((plotBottom - plotTop + 1) + 7) >> 3;
+        std::memset(bandBits, 0, sizeof(bandBits[0]) * size_t(numBands));
         int minFillTop = plotBottom;
+        int fillColLo = plotCols, fillColHi = 0;
 
         double frequency=response.minHz/response.nominal;
         const double ratio=std::exp2(response.span/w);
         const double firstY = responseY(frequency);
         const int firstTrace = Raster::traceCoordinate(firstY);
         const bool firstAtFloor = (firstY == traceBottom);
+        int prevT = firstTrace;
+        bool prevFloor = firstAtFloor;
         for (int col=0; col<plotCols; ++col,frequency*=ratio)
         {
             const double y=responseY(frequency);
@@ -1890,151 +2716,180 @@ private:
                 fillTopBuf[col] = int16_t(ft);
                 fillEndBuf[col] = int16_t((col & 3) == 0 ? plotBottom : ft + depth / 2);
                 if (ft < minFillTop) minFillTop = ft;
+                if (col < fillColLo) fillColLo = col;
+                fillColHi = col + 1;
             }
             else
             {
                 fillTopBuf[col] = int16_t(plotBottom + 1);
                 fillEndBuf[col] = 0;
             }
-            yTraceBuf[col] = int16_t(Raster::traceCoordinate(y));
-            atFloorBuf[col] = (y == traceBottom) ? 1 : 0;
+            const int curT = Raster::traceCoordinate(y);
+            const bool curFloor = (y == traceBottom);
+            yTraceBuf[col] = int16_t(curT);
+            atFloorBuf[col] = curFloor ? 1 : 0;
+            const int hw = (curFloor && prevFloor) ? 8 : 26;
+            const int cFirst = (std::min(prevT, curT) - hw) >> 4;
+            const int cLast = (std::max(prevT, curT) + hw) >> 4;
+            const int b0 = std::clamp((cFirst - plotTop) >> 3, 0, numBands - 1);
+            const int b1 = std::clamp((cLast - plotTop) >> 3, 0, numBands - 1);
+            const uint32_t bit = 1u << (col & 31);
+            const int wIdx = col >> 5;
+            for (int b = b0; b <= b1; ++b) bandBits[b][wIdx] |= bit;
+            prevT = curT;
+            prevFloor = curFloor;
         }
+        const int fillAlignedLo = fillColLo < fillColHi ? (fillColLo & ~7) : 0;
+        const int fillAlignedHi = fillColLo < fillColHi ? std::min(plotCols & ~7, (fillColHi + 7) & ~7) : 0;
 
-        // Single row-major pass across the plot interior: alternating scanline, dB rules,
-        // dotted Hz ticks, horizontal touch rail, and under-curve vertical shading.
+        // 8-row L1D-resident horizontal bands (~22 KiB/band): fuse background, grid, touch rail,
+        // under-curve fill, curve trace, dashed cutoff line, reticle, and cutoff marker per band.
         const int railCoord = Raster::traceCoordinate(railY);
         const int railUpper = railCoord - 5, railLower = railCoord + 5;
         const int railFirst = railUpper / 16, railLast = railLower / 16;
         const int railStartCol = (int(touchX) + 4) - plotLeft;
         const int lastHzTickRow = plotTop + 2 + ((plotBottom - 1 - (plotTop + 2)) & ~3) + 1;
+        const int column = int(edgeX);
+        const unsigned fraction = unsigned(std::lround((edgeX - column) * 15));
+        const int dashStartY = int(edgeY) + 4;
+        const int reticleMinY = (Raster::traceCoordinate(reticleY - 4.0) - 8) >> 4;
+        const int reticleMaxY = (Raster::traceCoordinate(reticleY + 4.0) + 8) >> 4;
+        const int markerMinY = (Raster::traceCoordinate(edgeY - 2.5) - 13) >> 4;
+        const int markerMaxY = (Raster::traceCoordinate(edgeY + 2.5) + 13) >> 4;
 #if defined(TBMPC_SP16) && defined(__ARM_NEON)
         static constexpr Ink fillPattern[4] = { 0xff38315c, 0xff232043, 0xff232043, 0xff232043 };
         const uint32x4_t vFill = vld1q_u32(fillPattern);
 #endif
-        for (int y=plotTop; y<=plotBottom; ++y)
+        for (int b = 0; b < numBands; ++b)
         {
-            Ink rowBg = (y & 1) ? 0xff111020 : 0xff131123;
-            if (y == voiceDbRow[2]) rowBg = 0xff584e77;
-            else if (y == voiceDbRow[0] || y == voiceDbRow[1] || y == voiceDbRow[3] || y == voiceDbRow[4])
-                rowBg = 0xff2a243c;
+            const int bandTop = plotTop + (b << 3);
+            const int bandBot = std::min(plotBottom, bandTop + 7);
+            const int clipMin = b == 0 ? -1000 : bandTop;
+            const int clipMax = b == numBands - 1 ? 1000 : bandBot;
 
-            Ink* __restrict dst = r.px + y * r.w + plotLeft;
-            const bool isTickRow = y >= plotTop + 2 && y <= lastHzTickRow && ((y - (plotTop + 2)) & 3) < 2;
-            const bool isRailRow = y >= railFirst && y <= railLast;
-            const bool hasFill = y >= minFillTop && y < plotBottom;
+            for (int y = bandTop; y <= bandBot; ++y)
+            {
+                Ink rowBg = (y & 1) ? 0xff111020 : 0xff131123;
+                if (y == voiceDbRow[2]) rowBg = 0xff584e77;
+                else if (y == voiceDbRow[0] || y == voiceDbRow[1] || y == voiceDbRow[3] || y == voiceDbRow[4])
+                    rowBg = 0xff2a243c;
+
+                Ink* __restrict dst = r.px + y * r.w + plotLeft;
+                const bool isTickRow = y >= plotTop + 2 && y <= lastHzTickRow && ((y - (plotTop + 2)) & 3) < 2;
+                const bool isRailRow = y >= railFirst && y <= railLast;
+                const bool hasFill = y >= minFillTop && y < plotBottom && fillColLo < fillColHi;
 
 #if defined(TBMPC_SP16) && defined(__ARM_NEON)
-            const uint32x4_t vRowBg = vdupq_n_u32(rowBg);
-            if (hasFill && !isRailRow)
-            {
-                const int16x4_t vY = vdup_n_s16(int16_t(y));
-                int col = 0;
-                for (; col + 4 <= plotCols; col += 4)
+                if (hasFill && !isRailRow)
                 {
-                    const int16x4_t vTop = vld1_s16(fillTopBuf + col);
-                    const int16x4_t vEnd = vld1_s16(fillEndBuf + col);
-                    const uint16x4_t m16 = vand_u16(vcge_s16(vY, vTop), vclt_s16(vY, vEnd));
-                    const uint32x4_t m32 = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(m16)));
-                    vst1q_u32(dst + col, vbslq_u32(m32, vFill, vRowBg));
+                    if (fillAlignedLo > 0) Raster::fillSpan(dst, fillAlignedLo, rowBg);
+                    const uint32x4_t vRowBg = vdupq_n_u32(rowBg);
+                    const int16x8_t vY8 = vdupq_n_s16(int16_t(y));
+                    int col = fillAlignedLo;
+                    for (; col < fillAlignedHi; col += 8)
+                    {
+                        const int16x8_t vTop = vld1q_s16(fillTopBuf + col);
+                        const int16x8_t vEnd = vld1q_s16(fillEndBuf + col);
+                        const uint16x8_t m16 = vandq_u16(vcgeq_s16(vY8, vTop), vcltq_s16(vY8, vEnd));
+                        const uint32x4_t mLo = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_low_u16(m16))));
+                        const uint32x4_t mHi = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_high_u16(m16))));
+                        vst1q_u32(dst + col, vbslq_u32(mLo, vFill, vRowBg));
+                        vst1q_u32(dst + col + 4, vbslq_u32(mHi, vFill, vRowBg));
+                    }
+                    if (col < fillColHi)
+                    {
+                        for (; col < fillColHi; ++col)
+                            dst[col] = (y >= fillTopBuf[col] && y < fillEndBuf[col])
+                                     ? ((col & 3) == 0 ? 0xff38315c : 0xff232043) : rowBg;
+                    }
+                    if (col < plotCols) Raster::fillSpan(dst + col, plotCols - col, rowBg);
+                    if (isTickRow)
+                        for (int m=0; m<voiceHzCount; ++m)
+                        {
+                            const int hx = voiceHzCol[m];
+                            if (!(y >= fillTopBuf[hx] && y < fillEndBuf[hx]))
+                                dst[hx] = 0xff383052;
+                        }
+                    continue;
                 }
-                for (; col < plotCols; ++col)
-                    dst[col] = (y >= fillTopBuf[col] && y < fillEndBuf[col])
-                             ? ((col & 3) == 0 ? 0xff38315c : 0xff232043) : rowBg;
+                Raster::fillSpan(dst, plotCols, rowBg);
+#else
+                Raster::fillSpan(dst, plotCols, rowBg);
+#endif
                 if (isTickRow)
                     for (int m=0; m<voiceHzCount; ++m)
-                    {
-                        const int hx = voiceHzCol[m];
-                        if (!(y >= fillTopBuf[hx] && y < fillEndBuf[hx]))
-                            dst[hx] = 0xff383052;
-                    }
-                continue;
-            }
-            int col = 0;
-            for (; col + 4 <= plotCols; col += 4)
-                vst1q_u32(dst + col, vRowBg);
-            for (; col < plotCols; ++col)
-                dst[col] = rowBg;
-#else
-            for (int col = 0; col < plotCols; ++col)
-                dst[col] = rowBg;
-#endif
-            if (isTickRow)
-                for (int m=0; m<voiceHzCount; ++m)
-                    dst[voiceHzCol[m]] = 0xff383052;
+                        dst[voiceHzCol[m]] = 0xff383052;
 
-            if (isRailRow)
-            {
-                const int coverage = std::min(railLower, (y + 1) * 16) - std::max(railUpper, y * 16);
-                const unsigned alpha = (unsigned(coverage) * 15u + 8u) / 16u;
-                for (int c = railStartCol; c < plotCols; c += 4)
-                    dst[c] = Raster::composite(dst[c], 0xff826ba9, alpha);
-            }
-
-            if (hasFill)
-            {
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
-                const int16x4_t vY = vdup_n_s16(int16_t(y));
-                int c = 0;
-                for (; c + 4 <= plotCols; c += 4)
+                if (isRailRow)
                 {
-                    const int16x4_t vTop = vld1_s16(fillTopBuf + c);
-                    const int16x4_t vEnd = vld1_s16(fillEndBuf + c);
-                    const uint16x4_t m16 = vand_u16(vcge_s16(vY, vTop), vclt_s16(vY, vEnd));
-                    const uint32x4_t m32 = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(m16)));
-                    vst1q_u32(dst + c, vbslq_u32(m32, vFill, vld1q_u32(dst + c)));
+                    const int coverage = std::min(railLower, (y + 1) * 16) - std::max(railUpper, y * 16);
+                    const unsigned alpha = (unsigned(coverage) * 15u + 8u) / 16u;
+                    for (int c = railStartCol; c < plotCols; c += 4)
+                        dst[c] = Raster::composite(dst[c], 0xff826ba9, alpha);
                 }
-                for (; c < plotCols; ++c)
-                    if (y >= fillTopBuf[c] && y < fillEndBuf[c])
-                        dst[c] = (c & 3) == 0 ? 0xff38315c : 0xff232043;
+
+                if (hasFill)
+                {
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+                    const int16x8_t vY8 = vdupq_n_s16(int16_t(y));
+                    int c = fillAlignedLo;
+                    for (; c < fillAlignedHi; c += 8)
+                    {
+                        const int16x8_t vTop = vld1q_s16(fillTopBuf + c);
+                        const int16x8_t vEnd = vld1q_s16(fillEndBuf + c);
+                        const uint16x8_t m16 = vandq_u16(vcgeq_s16(vY8, vTop), vcltq_s16(vY8, vEnd));
+                        const uint32x4_t mLo = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_low_u16(m16))));
+                        const uint32x4_t mHi = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_high_u16(m16))));
+                        vst1q_u32(dst + c, vbslq_u32(mLo, vFill, vld1q_u32(dst + c)));
+                        vst1q_u32(dst + c + 4, vbslq_u32(mHi, vFill, vld1q_u32(dst + c + 4)));
+                    }
+                    for (; c < fillColHi; ++c)
+                        if (y >= fillTopBuf[c] && y < fillEndBuf[c])
+                            dst[c] = (c & 3) == 0 ? 0xff38315c : 0xff232043;
 #else
-                for (int c=0; c<plotCols; ++c)
-                    if (y >= fillTopBuf[c] && y < fillEndBuf[c])
-                        dst[c] = (c & 3) == 0 ? 0xff38315c : 0xff232043;
+                    for (int c = fillColLo; c < fillColHi; ++c)
+                        if (y >= fillTopBuf[c] && y < fillEndBuf[c])
+                            dst[c] = (c & 3) == 0 ? 0xff38315c : 0xff232043;
 #endif
+                }
             }
-        }
 
-        int previousTrace = firstTrace;
-        bool previousAtFloor = firstAtFloor;
-        for (int col=0; col<plotCols; ++col)
-        {
-            const int x = plotLeft + col;
-            const int yTrace = yTraceBuf[col];
-            const bool curAtFloor = atFloorBuf[col] != 0;
-            if (curAtFloor && previousAtFloor)
-                r.traceSixteenths(x,yTrace,yTrace,0xff555578,8);
-            else
+            Raster::traceVoiceGlowBand(r, plotLeft, numWords, firstTrace, firstAtFloor, yTraceBuf, atFloorBuf,
+                                       bandBits[b], clipMin, clipMax);
+            Raster::traceVoiceCoreBand(r, plotLeft, numWords, firstTrace, firstAtFloor, yTraceBuf, atFloorBuf,
+                                       bandBits[b], clipMin, clipMax);
+
+            if (bandBot >= dashStartY)
             {
-                r.traceSixteenths(x,previousTrace,yTrace,0xff5156a0,26);
-                r.traceSixteenths(x,previousTrace,yTrace,0xffdce8ff,11);
-            }
-            previousTrace = yTrace;
-            previousAtFloor = curAtFloor;
-        }
-
-        const int column=int(edgeX);
-        const unsigned fraction=unsigned(std::lround((edgeX-column)*15));
-        for (int y=int(edgeY)+4; y<plotBottom; y+=4)
-            for (int dy=0; dy<2; ++dy)
-            {
-                r.blend(column,y+dy,0xff566fa5,15-fraction);
-                r.blend(column+1,y+dy,0xff566fa5,fraction);
+                const int k0 = bandTop > dashStartY + 1 ? ((bandTop - 1 - dashStartY) >> 2) : 0;
+                for (int y = dashStartY + (k0 << 2); y < plotBottom && y <= bandBot; y += 4)
+                    for (int dy = 0; dy < 2; ++dy)
+                        if (y + dy >= bandTop && y + dy <= bandBot)
+                        {
+                            r.blend(column, y + dy, 0xff566fa5, 15 - fraction);
+                            r.blend(column + 1, y + dy, 0xff566fa5, fraction);
+                        }
             }
 
-        // The hollow reticle follows the pad. The brighter marker marks the cutoff on the response.
-        for (int x=int(touchX)-3; x<=int(touchX)+4; ++x)
-        {
-            const double d=4-std::abs(x-touchX);
-            if (d<=0) continue;
-            r.trace(x,reticleY-d,reticleY-d,0xffbb9ce5,8);
-            r.trace(x,reticleY+d,reticleY+d,0xffbb9ce5,8);
-        }
-        for (int x=column-2; x<=column+3; ++x)
-        {
-            const double half=2.5-std::abs(x-edgeX);
-            if (half<=0) continue;
-            r.trace(x,edgeY-half,edgeY+half,0xff7598f2,13);
-            r.trace(x,edgeY-half*.6,edgeY+half*.6,paper,6);
+            if (reticleMaxY >= clipMin && reticleMinY <= clipMax)
+                for (int x = int(touchX) - 3; x <= int(touchX) + 4; ++x)
+                {
+                    const double d = 4 - std::abs(x - touchX);
+                    if (d <= 0) continue;
+                    const int yTop = Raster::traceCoordinate(reticleY - d);
+                    const int yBot = Raster::traceCoordinate(reticleY + d);
+                    r.traceSixteenthsClipOpaque(x, yTop, yTop, 0xffbb9ce5, 8, clipMin, clipMax);
+                    r.traceSixteenthsClipOpaque(x, yBot, yBot, 0xffbb9ce5, 8, clipMin, clipMax);
+                }
+
+            if (markerMaxY >= clipMin && markerMinY <= clipMax)
+                for (int x = column - 2; x <= column + 3; ++x)
+                {
+                    const double half = 2.5 - std::abs(x - edgeX);
+                    if (half <= 0) continue;
+                    r.traceSixteenthsClipOpaque(x, Raster::traceCoordinate(edgeY - half), Raster::traceCoordinate(edgeY + half), 0xff7598f2, 13, clipMin, clipMax);
+                    r.traceSixteenthsClipOpaque(x, Raster::traceCoordinate(edgeY - half * .6), Raster::traceCoordinate(edgeY + half * .6), paper, 6, clipMin, clipMax);
+                }
         }
     }
 

@@ -116,14 +116,16 @@ public:
         return true;
     }
     uint32_t revision() const { return version.load(std::memory_order_acquire); }
-    std::array<float,paramCount> recallValues{};
     uint32_t projectRevision=0;
-    std::atomic<int> notification{-1};
 private:
     static_assert(__atomic_always_lock_free(sizeof(uint16_t),nullptr),"step writes must be lock-free");
+    std::atomic<uint32_t> version{0};
     std::unique_ptr<uint16_t,decltype(&std::free)> words{nullptr,&std::free};
     std::unique_ptr<std::atomic<uint32_t>[]> used;
-    std::atomic<uint32_t> version{0};
+public:
+    std::atomic<int> notification{-1};
+    std::array<float,paramCount> recallValues{};
+private:
     void markSeed(uint16_t seed)
     {
         const uint32_t mask=1u<<(seed%32);
@@ -159,8 +161,8 @@ public:
     }
 private:
     static constexpr unsigned pending=4;
-    std::array<SeedEdits,3> banks;
-    unsigned editorIndex=0, audioIndex=0, spare=1;
     std::atomic<unsigned> middle{2};
+    unsigned audioIndex=0, editorIndex=0, spare=1;
+    std::array<SeedEdits,3> banks;
 };
 }

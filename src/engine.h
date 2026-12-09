@@ -140,7 +140,7 @@ public:
             case ParamId::octave: seq.setOctave ((int) v); break;
             case ParamId::steps: seq.setSteps ((int) v); break;
             case ParamId::transpose: transposeKnob = (int) v; updateTranspose(); break;
-            case ParamId::clockDiv: regridWanted = true; break;
+            case ParamId::clockDiv: cachedStepBeats = clockDivBeats[(int) v]; regridWanted = true; break;
             case ParamId::mode:
                 if ((v >= 0.5f) != notesMode)
                 {
@@ -154,9 +154,9 @@ public:
                     voice.gate (false, false);
                 }
                 break;
+            case ParamId::swing: cachedSwing = v; cachedSwung = v != 0.5f; break;
             case ParamId::regen:
             case ParamId::seedBack:
-            case ParamId::swing:
             case ParamId::gate:
             case ParamId::mutate: break;
             default: voice.set (id, v, frameCount); break;
@@ -177,6 +177,7 @@ public:
     const Tb3po& sequencer() const { return seq; }
     float filterEnvelope() const { return voice.filterEnvelope(); }
     bool running() const { return playing && ! notesMode; }
+    bool isNotesMode() const { return notesMode; }
 
     // A page audition addresses the sequence directly, including the second half on the MPC.
     void auditionStep(int step)
@@ -328,6 +329,7 @@ public:
 
     // A value the engine set itself (a new seed from a reset, the seed and Seed Mode from Seed Back), once each: the
     // host must hear them as the parameters' values.
+    bool hasChanges() const { return changed != 0; }
     bool takeChange (uint32_t& id, float& value)
     {
         if (changed & (1u << 0))
@@ -359,19 +361,10 @@ public:
             convertedBpm = bpm;
             perFrame = beatRate();
         }
-        bar = barBeats > 0.0 ? barBeats : 4.0;
-        const double window = (double) std::max (frames, lastBlock);
-        lastBlock = frames;
-        const bool started = ! playing;
-        const double moved = std::fabs (beats - position);
-        // A place moved by up to a 64th note is not a jump either (jumpBeats): drift, followed as it is; unless it goes on
-        // past two clocks (Swing 75 at 1/64: a locate on, a MIDI clock catching up), which a jump lines up.
-        const bool relocateClock = started
-                                   || (moved > 0.5 * perFrame && moved >= window * perFrame
-                                       && (moved > jumpBeats + jumpSlack || (beats > position && clockAtOrBefore (beats) > lastClock + 1)));
-        voice.syncLfos (frameCount, perFrame, isPlaying && relocateClock, beats, isPlaying);
         if (! isPlaying)
         {
+            lastBlock = frames;
+            voice.syncLfos (frameCount, perFrame, false, beats, false);
             if (playing)
             {
                 // Stopped: the sequencer's gate shuts (the note releases); notes played by hand go on, and so does a
@@ -384,6 +377,17 @@ public:
             playing = false;
             return;
         }
+        bar = barBeats > 0.0 ? barBeats : 4.0;
+        const double window = (double) std::max (frames, lastBlock);
+        lastBlock = frames;
+        const bool started = ! playing;
+        const double moved = std::fabs (beats - position);
+        // A place moved by up to a 64th note is not a jump either (jumpBeats): drift, followed as it is; unless it goes on
+        // past two clocks (Swing 75 at 1/64: a locate on, a MIDI clock catching up), which a jump lines up.
+        const bool relocateClock = started
+                                   || (moved > 0.5 * perFrame && moved >= window * perFrame
+                                       && (moved > jumpBeats + jumpSlack || (beats > position && clockAtOrBefore (beats) > lastClock + 1)));
+        voice.syncLfos (frameCount, perFrame, relocateClock, beats, true);
         // A Play, or a place other than where the last block ended by more than a block and a 64th note (a jump, a
         // loop going round): line up again. Less than that is drift (a tempo change inside the last block, the host's
         // place off its line), followed as it is: the clocks already played are not played again (a step back holds
@@ -397,6 +401,20 @@ public:
     }
 
     void render (float* left, float* right, uint32_t frames)
+    {
+        renderImpl<false> (left, right, frames);
+    }
+
+#ifdef TBMPC_SP16
+    [[gnu::noinline, gnu::cold]] void renderScalar (float* left, float* right, uint32_t frames)
+    {
+        renderImpl<true> (left, right, frames);
+    }
+#endif
+
+private:
+    template <bool Scalar>
+    void renderImpl (float* left, float* right, uint32_t frames)
     {
         if (frames && !playing && !regenPressed && seq.currentSeed() != seq.playingSeed())
             seq.regenerate();
@@ -463,7 +481,14 @@ public:
                 }
                 run = std::min (run, shortOffIn);
             }
+#ifdef TBMPC_SP16
+            if constexpr (Scalar)
+                voice.renderScalarFallback (left, right, run, frameCount);
+            else
+                voice.render (left, right, run, frameCount);
+#else
             voice.render (left, right, run, frameCount);
+#endif
             frameCount += run;
             if (gateOffPending)
                 gateOffIn -= run;
@@ -480,9 +505,8 @@ public:
         }
     }
 
-private:
-    double stepBeats() const { return clockDivBeats[(int) knob[ParamId::clockDiv]]; }
-    bool swung() const { return knob[ParamId::swing] != 0.5f; }
+    double stepBeats() const { return cachedStepBeats; }
+    bool swung() const { return cachedSwung; }
 
     static double intToDouble (int64_t v)
     {
@@ -500,7 +524,7 @@ private:
         const double grid = stepBeats();
         if (! swung() || (k & 1) == 0)
             return intToDouble (k) * grid;
-        return intToDouble (k - 1) * grid + 2.0 * grid * (double) knob[ParamId::swing];
+        return intToDouble (k - 1) * grid + 2.0 * grid * (double) cachedSwing;
     }
     // The last clock at or before `beats`.
     int64_t clockAtOrBefore (double beats) const
@@ -530,7 +554,7 @@ private:
         return resetEvery() > 0 && lineOf (clockBeat (k)) != lineOf (clockBeat (k - 1));
     }
 
-    void relocate (double beats, double, bool started)
+    [[gnu::noinline]] void relocate (double beats, double, bool started)
     {
         const int64_t b = clockAtOrBefore (beats);
         const double late = (beats - clockBeat (b)) / perFrame; // frames since the host's clock b
@@ -569,7 +593,7 @@ private:
     // Clock Div changed: count clocks on the new grid from here, without a burst of them. A clock of the new grid due
     // on this frame (in the last frame's time) still comes. Here is where the clocks got to: while the place is held
     // behind them, not the place.
-    void regrid()
+    [[gnu::noinline]] void regrid()
     {
         lastClock = clockAtOrBefore (std::max (position, reached) - perFrame * (1.0 - clockSlack));
         regridWanted = false;
@@ -583,7 +607,7 @@ private:
             changed |= 1u << 0;
     }
 
-    void clock (int64_t k)
+    [[gnu::noinline]] void clock (int64_t k)
     {
         clockedAt = (int64_t) frameCount;
         clockedReset = resetClock (k);
@@ -620,7 +644,7 @@ private:
     // set since it was, say while stopped or by a project loaded), from a copy made again as the next clock will make
     // it. Nothing of the sequencer's changes: its pattern, play head, seed, Seed Back's memory, transposition and gate
     // timer.
-    void playPad()
+    [[gnu::noinline]] void playPad()
     {
         const Tb3po* from = &seq;
         Tb3po next;
@@ -704,20 +728,23 @@ private:
         return x;
     }
 
-    // Hot voice & per-block transport/timing state packed first.
-    Voice voice;
-    double rate = 48000.0, perFrame = 0.0, position = 0.0, bar = 4.0;
-    double convertedBpm = std::numeric_limits<double>::quiet_NaN();
-    double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
+    // Hot per-block transport/timing state packed first, immediately followed by Voice's hot lines.
+    double perFrame = 0.0, position = 0.0, convertedBpm = std::numeric_limits<double>::quiet_NaN(), cachedStepBeats = clockDivBeats[0];
     uint64_t frameCount = 0; // frames rendered since prepare()
     int64_t lastClock = -1;
-    int64_t clockedAt = 0;   // the frame the last clock came on
-    uint32_t gateOffIn = 0, padOffIn = 0, shortOffIn = 0, lastBlock = 0, draws = 0;
+    double bar = 4.0, rate = 48000.0;
+    uint32_t gateOffIn = 0, padOffIn = 0, shortOffIn = 0, lastBlock = 0;
     uint32_t changed = 0; // values to tell the host: bit 0 the seed, bit 1 Seed Mode
+    float cachedSwing = 0.0f;
     bool playing = false, regridWanted = false, gateOffPending = false, regenPressed = false, notesMode = false;
     bool padWanted = false, padHasVoice = false, padOffPending = false, shortOffPending = false, clockedReset = false;
-    Tb3po seq;
-    // Cold parameter / MIDI-stack / Seed Back state.
+    bool cachedSwung = true;
+    Voice voice;
+    alignas(32) Tb3po seq;
+    // Cold transport / parameter / MIDI-stack / Seed Back state.
+    double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
+    int64_t clockedAt = 0;   // the frame the last clock came on
+    uint32_t draws = 0;
     float knob[ParamId::count] {};
     int transposeKnob = 0, midiTranspose = 0;
     // Mode: Notes: the keys held, oldest first.

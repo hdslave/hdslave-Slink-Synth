@@ -335,11 +335,25 @@ public:
     // Differs: the transport stopping closes the gate (the module holds a sliding step's gate until a clock comes).
     void stop() { gateCv = 0; }
 
-    // --- Outputs ---
+    // --- Hot per-callback state packed onto the first 32-byte cache line ---
+private:
+    const sp16::SeedEdits* editBank = nullptr;
+    uint32_t editVersion = 0;
+    uint32_t rev = 0;
+    uint16_t seed = 0, patternSeed = 0;
+    uint8_t density = 12, patternDensity = 255;
+    uint8_t scaleSize = 0, patternScaleSize = 0;
+    uint8_t numSteps = 16;
+    uint8_t step = 0;
+    bool locked = false;
+public:
+    bool opened = false;                    // this step set the gate (its half-step timer starts)
+    int32_t gateCv = 0;                     // 0, gateNormal or gateAccent
+private:
+    sp16::StepEdits manual;                 // manual.seed sits at offset 28..29 (same first 32 B cache line)
+public:
     int32_t pitch = 0;                      // the pitch CV at the step (the slide's start when it slides)
     int32_t slideStart = 0, slideEnd = 0;   // the slide from the step before (equal: none)
-    int32_t gateCv = 0;                     // 0, gateNormal or gateAccent
-    bool opened = false;                    // this step set the gate (its half-step timer starts)
 
     // The applet's slide after `ticks` ticks of the module's 16.67 kHz update (the step's own tick is the first). It
     // was meant as an exponential glide; its integer arithmetic (the difference >> 18, times 3, each tick) moves down
@@ -550,23 +564,13 @@ private:
         patternDensity = density;
     }
 
-    TeensyRandom random;
-    Quantizer quantizer;
-    bool locked = false;
-    uint16_t seed = 0, patternSeed = 0;
+    uint32_t gates = 0, slides = 0, accents = 0, octUps = 0, octDowns = 0;
+    uint8_t notes[maxSteps] {};
+    int32_t transposeCv = 0, transposeInput = 0;
     int scale = 0;
     int rootSetting = 0;
     int8_t octaveOffset = 0;
-    uint8_t density = 12, patternDensity = 255;
-    uint8_t numSteps = 16;
-    uint8_t step = 0;
-    int32_t transposeCv = 0, transposeInput = 0;
-    const sp16::SeedEdits* editBank=nullptr;
-    uint32_t editVersion=0;
-    sp16::StepEdits manual;
-    uint32_t rev = 0;
-    uint32_t gates = 0, slides = 0, accents = 0, octUps = 0, octDowns = 0;
-    uint8_t notes[maxSteps] {};
-    uint8_t scaleSize = 0, patternScaleSize = 0;
+    TeensyRandom random;
+    Quantizer quantizer;
 };
 } // namespace tbmpc

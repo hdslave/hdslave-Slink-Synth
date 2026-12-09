@@ -94,17 +94,13 @@ public:
         if (updateHeader && compact) drawCompactHeader(r,seed);
         else if (updateHeader)
         {
-            if (full) restore(r,0,0,780,bodyTop);
-            else
-            {
-                // Leave the crest and smiley on the persistent surface.
-                restore(r,0,0,186,bodyTop);
-                restore(r,186,0,332,6);
-                restore(r,186,96,332,bodyTop-96);
-                restore(r,518,0,199,bodyTop);
-                restore(r,faceX,faceBottom,780-faceX,bodyTop-faceBottom);
-                restore(r,faceX+thorn::face.w,0,780-faceX-thorn::face.w,faceBottom);
-            }
+            // Leave the opaque crest and smiley rectangles untouched (either persistent or redrawn below).
+            restore(r,0,0,186,bodyTop);
+            restore(r,186,0,332,6);
+            restore(r,186,96,332,bodyTop-96);
+            restore(r,518,0,199,bodyTop);
+            restore(r,faceX,faceBottom,780-faceX,bodyTop-faceBottom);
+            restore(r,faceX+thorn::face.w,0,780-faceX-thorn::face.w,faceBottom);
             r.tile(controls::regen,0,regenButton.x,regenButton.y);
             r.tile(controls::seedTitle,0,14,55);
             for (int i=0; i<4; ++i)
@@ -152,7 +148,7 @@ public:
             {
                 const int top=bodyTop-lift();
                 r.box(0,top,scoreShift,tabTop-top,bg);
-                restoreScore(r,scoreShift,780-scoreShift);
+                restoreScoreFull(r);
                 drawLane(r);
                 drawScore(r,v,offset,count,selection-offset,0,16);
             }
@@ -161,7 +157,7 @@ public:
                 for (int col=0; col<16; ++col)
                     if (columns & (1u<<col))
                     {
-                        restoreScore(r,columnX(col),42);
+                        restoreScoreCol(r,columnX(col),42);
                         drawScore(r,v,offset,count,selection-offset,col,col+1);
                     }
             }
@@ -190,10 +186,14 @@ public:
         else if (faceChanged) image(r,thorn::face,face,faceX,faceY);
         if (stormChanged)
         {
-            r.box(stormX,footerTop,thorn::storm.w,1,bg);
-            r.box(stormX,footerBottom-1,thorn::storm.w,1,bg);
-            image(r,thorn::storm,storm,stormX,footerTop+1);
-            drawStormRim(r);
+            const bool paintBorder = full || r.px != lastStormPx;
+            if (paintBorder)
+            {
+                r.box(stormX,footerTop,thorn::storm.w,1,bg);
+                r.box(stormX,footerBottom-1,thorn::storm.w,1,bg);
+            }
+            drawStormAndRim(r,storm,paintBorder);
+            lastStormPx = r.px;
         }
         lastCamera=camera; lastFace=face; lastStorm=storm;
         flags = { updateHeader, updateStepHeader, scoreVisible && fullScore, crestChanged, faceChanged, stormChanged, columns, markers };
@@ -210,6 +210,7 @@ private:
     uint64_t cameraMs = 0;
     bool initialized = false;
     int lastCamera=-1, lastFace=-1, lastStorm=-1;
+    const Ink* lastStormPx = nullptr;
     std::array<std::array<Ink,markerWidth>,markerHeight> markerUnderlay{};
     int lastScoreOffset=-1, lastSelection=-1, lastPlayhead=-1;
 
@@ -302,24 +303,32 @@ private:
         drawTransport(r,compactHeader.transport,button,focus,v.steps,freshPlate);
     }
 
-    // Precomputed sparse representation of the static stormRim overlay (168x33):
-    // skips all alpha==0 pixels, separates opaque pixels, and premultiplies fg*a + 8 once.
+    // Compact palette-indexed sparse representation of stormRim rows 1..31 (the 31 rows overlapping thorn::storm).
+    // Rows 0 (footerTop) and 32 (footerBottom-1) sit on constant bg and are painted only on full/surface-change frames.
     struct StormRimCache
     {
-        struct OpaquePx { uint8_t row, col; Ink color; };
-        struct BlendPx { uint32_t preRB; uint16_t preG; uint8_t col, b; };
-        uint16_t opaqueCount = 0;
+        struct BlendEntry { uint32_t preRB; uint16_t preG; uint8_t b, pad; };
+        struct PxRef { uint8_t col, pal; };
+        static constexpr int innerRows = controls::stormRim.h - 2;
+        static_assert(innerRows == thorn::storm.h);
+
         bool overflow = false;
-        uint16_t blendRowEnd[controls::stormRim.h] {};
-        OpaquePx opaque[256] {};
-        BlendPx blend[1280] {};
+        uint8_t opqPalCount = 0;
+        uint8_t bldPalCount = 0;
+        uint16_t opqRowEnd[innerRows] {};
+        uint16_t bldRowEnd[innerRows] {};
+        Ink opqPal[80] {};
+        BlendEntry bldPal[128] {};
+        PxRef opqPx[128] {};
+        PxRef bldPx[512] {};
 
         StormRimCache()
         {
-            const auto* src = slink_sp16_controls + controls::stormRim.offset;
-            uint16_t bCount = 0;
-            for (int row = 0; row < controls::stormRim.h; ++row)
+            const auto* src = slink_sp16_controls + controls::stormRim.offset + controls::stormRim.w;
+            uint16_t oCount = 0, bCount = 0;
+            for (int r = 0; r < innerRows; ++r)
             {
+                const int row = r + 1;
                 const int c0 = controls::stormRimClear[row][0];
                 const int c1 = controls::stormRimClear[row][1];
                 auto addRange = [&](int first, int end) {
@@ -330,76 +339,228 @@ private:
                         if (alpha == 0) continue;
                         if (alpha == 255)
                         {
-                            if (opaqueCount < std::size(opaque))
-                                opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color};
-                            else
-                                overflow = true;
+                            addOpaque(uint8_t(col), color, oCount);
                             continue;
                         }
                         const unsigned a = ((alpha + 8u) * 241u) >> 12;
                         if (a == 0) continue;
                         if (a == 15)
                         {
-                            if (opaqueCount < std::size(opaque))
-                                opaque[opaqueCount++] = {uint8_t(row), uint8_t(col), color | 0xff000000u};
-                            else
-                                overflow = true;
+                            addOpaque(uint8_t(col), color | 0xff000000u, oCount);
                             continue;
                         }
                         const uint32_t preRB = (color & 0x00ff00ffu) * a + 0x00080008u;
                         const uint16_t preG = uint16_t(((color >> 8) & 255u) * a + 8u);
-                        if (bCount < std::size(blend))
-                            blend[bCount++] = {preRB, preG, uint8_t(col), uint8_t(15u - a)};
+                        const uint8_t b = uint8_t(15u - a);
+                        int idx = -1;
+                        for (int i = 0; i < bldPalCount; ++i)
+                            if (bldPal[i].preRB == preRB && bldPal[i].preG == preG && bldPal[i].b == b)
+                            { idx = i; break; }
+                        if (idx < 0)
+                        {
+                            if (bldPalCount < std::size(bldPal))
+                            {
+                                idx = bldPalCount++;
+                                bldPal[idx] = {preRB, preG, b, 0};
+                            }
+                            else { overflow = true; continue; }
+                        }
+                        if (bCount < std::size(bldPx))
+                            bldPx[bCount++] = {uint8_t(col), uint8_t(idx)};
                         else
                             overflow = true;
                     }
                 };
                 addRange(0, c0);
                 addRange(c1, controls::stormRim.w);
-                blendRowEnd[row] = bCount;
+                opqRowEnd[r] = oCount;
+                bldRowEnd[r] = bCount;
                 src += controls::stormRim.w;
             }
         }
+
+    private:
+        void addOpaque(uint8_t col, Ink color, uint16_t& oCount)
+        {
+            int idx = -1;
+            for (int i = 0; i < opqPalCount; ++i)
+                if (opqPal[i] == color) { idx = i; break; }
+            if (idx < 0)
+            {
+                if (opqPalCount < std::size(opqPal))
+                {
+                    idx = opqPalCount++;
+                    opqPal[idx] = color;
+                }
+                else { overflow = true; return; }
+            }
+            if (oCount < std::size(opqPx))
+                opqPx[oCount++] = {col, uint8_t(idx)};
+            else
+                overflow = true;
+        }
     };
 
-    [[gnu::noinline]] static void drawStormRim(const Raster& r)
+    static void drawStormBorderRow(Ink* __restrict dst, int rimRow)
+    {
+        const auto* src = slink_sp16_controls + controls::stormRim.offset + rimRow * controls::stormRim.w;
+        const int c0 = controls::stormRimClear[rimRow][0];
+        const int c1 = controls::stormRimClear[rimRow][1];
+        auto paint = [&](int first, int end) {
+            for (int col = first; col < end; ++col)
+            {
+                const Ink color = src[col];
+                const unsigned alpha = color >> 24;
+                if (alpha == 0) continue;
+                if (alpha == 255) { dst[col] = color; continue; }
+                const unsigned a = ((alpha + 8u) * 241u) >> 12;
+                if (a == 0) continue;
+                if (a == 15) { dst[col] = color | 0xff000000u; continue; }
+                const uint32_t b = 15u - a;
+                const Ink d = dst[col];
+                const uint32_t rb = (color & 0x00ff00ffu) * a + 0x00080008u + (d & 0x00ff00ffu) * b;
+                const uint32_t g  = ((color >> 8) & 255u) * a + 8u + ((d >> 8) & 255u) * b;
+                dst[col] = 0xff000000u
+                         | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                         | ((g * 17u + (g >> 4)) & 0xff00u);
+            }
+        };
+        paint(0, c0);
+        paint(c1, controls::stormRim.w);
+    }
+
+    // Fast RLE repeat-run fill: 8px/4px NEON + explicit 0..3 scalar tail so GCC never auto-vectorizes the tail.
+    [[gnu::always_inline]] static inline Ink* fillRepeat(Ink* __restrict dst, uint32_t len, Ink color)
+    {
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+        if (len >= 4u)
+        {
+            const uint32x4_t v = vdupq_n_u32(color);
+            Ink* const end8 = dst + (len & ~7u);
+            while (dst < end8)
+            {
+                vst1q_u32(dst, v);
+                vst1q_u32(dst + 4, v);
+                dst += 8;
+            }
+            if (len & 4u)
+            {
+                vst1q_u32(dst, v);
+                dst += 4;
+            }
+            len &= 3u;
+        }
+        if (len)
+        {
+            dst[0] = color;
+            if (len > 1u) dst[1] = color;
+            if (len > 2u) dst[2] = color;
+            dst += len;
+        }
+        return dst;
+#else
+        for (uint32_t i = 0; i < len; ++i) dst[i] = color;
+        return dst + len;
+#endif
+    }
+
+    // Fast RLE literal-run decode: 4px unroll without ARMv7 SLP stack-spilling + explicit 0..3 tail.
+    [[gnu::always_inline]] static inline Ink* decodeLiteral(Ink* __restrict dst, const unsigned char* __restrict src,
+                                                            const uint32_t* __restrict palette, uint32_t len)
+    {
+        Ink* const end4 = dst + (len & ~3u);
+        while (dst < end4)
+        {
+            const Ink p0 = palette[src[0]];
+            const Ink p1 = palette[src[1]];
+            const Ink p2 = palette[src[2]];
+            const Ink p3 = palette[src[3]];
+            src += 4;
+            dst[0] = p0; dst[1] = p1;
+#if defined(TBMPC_SP16) && defined(__arm__)
+            asm("" : "+r"(dst));
+#endif
+            dst[2] = p2; dst[3] = p3;
+            dst += 4;
+        }
+        const uint32_t rem = len & 3u;
+        if (rem)
+        {
+            dst[0] = palette[src[0]];
+            if (rem > 1u) dst[1] = palette[src[1]];
+            if (rem > 2u) dst[2] = palette[src[2]];
+            dst += rem;
+        }
+        return dst;
+    }
+
+    // Decode thorn::storm and fuse stormRim rows 1..31 onto each framebuffer row while hot in L1D.
+    [[gnu::noinline]] static void drawStormAndRim(const Raster& r, int frame, bool paintBorder)
     {
         static const StormRimCache cache;
         if (cache.overflow)
         {
+            image(r, thorn::storm, frame, stormX, footerTop + 1);
             r.tile(controls::stormRim, 0, stormX, footerTop, controls::stormRimClear);
             return;
         }
-        Ink* const base = r.px + footerTop * r.w + stormX;
-        const int stride = r.w;
-        for (uint16_t i = 0; i < cache.opaqueCount; ++i)
+        if (paintBorder)
         {
-            const auto& p = cache.opaque[i];
-            base[p.row * stride + p.col] = p.color;
+            drawStormBorderRow(r.px + footerTop * r.w + stormX, 0);
+            drawStormBorderRow(r.px + (footerBottom - 1) * r.w + stormX, controls::stormRim.h - 1);
         }
-        uint16_t idx = 0;
-        Ink* rowPtr = base;
-        for (int row = 0; row < controls::stormRim.h; ++row, rowPtr += stride)
+        const auto* data = slink_sp16_thorn_bank + thorn::storm.offsets[frame];
+        const auto* palette = reinterpret_cast<const uint32_t*>(
+            thorn::storm.paletteOffset ? slink_sp16_thorn_bank + thorn::storm.paletteOffset : data);
+        if (!thorn::storm.paletteOffset) data += 1024;
+        const int w = thorn::storm.w;
+        const int stride = r.w;
+        Ink* rowDest = r.px + (footerTop + 1) * stride + stormX;
+        uint16_t oIdx = 0, bIdx = 0;
+        for (int row = 0; row < thorn::storm.h; ++row, rowDest += stride)
         {
-            const uint16_t end = cache.blendRowEnd[row];
-            for (; idx < end; ++idx)
+            Ink* __restrict dst = rowDest;
+            Ink* const rowEndPtr = dst + w;
+            while (dst < rowEndPtr)
             {
-                const auto& p = cache.blend[idx];
-                const Ink d = rowPtr[p.col];
-                const uint32_t b = p.b;
-                const uint32_t rb = p.preRB + (d & 0x00ff00ffu) * b;
-                const uint32_t g  = uint32_t(p.preG) + ((d >> 8) & 255u) * b;
-                rowPtr[p.col] = 0xff000000u
-                              | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
-                              | ((g * 17u + (g >> 4)) & 0xff00u);
+                const uint32_t code = *data++;
+                const uint32_t len = (code & 127u) + 1u;
+                if (code & 128u)
+                {
+                    dst = fillRepeat(dst, len, palette[*data++]);
+                }
+                else
+                {
+                    dst = decodeLiteral(dst, data, palette, len);
+                    data += len;
+                }
+            }
+            const uint16_t oEnd = cache.opqRowEnd[row];
+            for (; oIdx < oEnd; ++oIdx)
+            {
+                const auto p = cache.opqPx[oIdx];
+                rowDest[p.col] = cache.opqPal[p.pal];
+            }
+            const uint16_t bEnd = cache.bldRowEnd[row];
+            for (; bIdx < bEnd; ++bIdx)
+            {
+                const auto ref = cache.bldPx[bIdx];
+                const auto& e = cache.bldPal[ref.pal];
+                const Ink d = rowDest[ref.col];
+                const uint32_t b = e.b;
+                const uint32_t rb = e.preRB + (d & 0x00ff00ffu) * b;
+                const uint32_t g  = uint32_t(e.preG) + ((d >> 8) & 255u) * b;
+                rowDest[ref.col] = 0xff000000u
+                                 | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                                 | ((g * 17u + (g >> 4)) & 0xff00u);
             }
         }
     }
 
     // Decode one opaque RLE row of width `imgW`, writing only columns [cropX, cropX + cropW) into `out[0..cropW-1]`.
-    static const unsigned char* decodeOpaqueRowSlice(const unsigned char* __restrict data,
-                                                     const uint32_t* __restrict palette,
-                                                     int imgW, int cropX, int cropW, Ink* __restrict out)
+    [[gnu::noinline]] static const unsigned char* decodeOpaqueRowSlice(const unsigned char* __restrict data,
+                                                                       const uint32_t* __restrict palette,
+                                                                       int imgW, int cropX, int cropW, Ink* __restrict out)
     {
         const int cropEnd = cropX + cropW;
         for (int col = 0; col < imgW;)
@@ -408,38 +569,16 @@ private:
             const int len = int(code & 127u) + 1;
             const bool repeat = (code & 128u) != 0;
             const int end = col + len;
-            if (end > cropX && col < cropEnd)
+            if (end > cropX)
             {
                 const int lo = col > cropX ? col : cropX;
                 const int hi = end < cropEnd ? end : cropEnd;
+                const uint32_t n = uint32_t(hi - lo);
                 Ink* __restrict dst = out + (lo - cropX);
-                Ink* const dstEnd = out + (hi - cropX);
                 if (repeat)
-                {
-                    const Ink color = palette[*data];
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
-                    if (dstEnd - dst >= 4)
-                    {
-                        const uint32x4_t v = vdupq_n_u32(color);
-                        for (; dst + 4 <= dstEnd; dst += 4)
-                            vst1q_u32(dst, v);
-                    }
-#endif
-                    while (dst < dstEnd) *dst++ = color;
-                }
+                    fillRepeat(dst, n, palette[*data]);
                 else
-                {
-                    const unsigned char* __restrict src = data + (lo - col);
-                    while (dst + 2 <= dstEnd)
-                    {
-                        const Ink p0 = palette[src[0]];
-                        const Ink p1 = palette[src[1]];
-                        src += 2;
-                        dst[0] = p0; dst[1] = p1;
-                        dst += 2;
-                    }
-                    if (dst < dstEnd) *dst++ = palette[*src];
-                }
+                    decodeLiteral(dst, data + (lo - col), palette, n);
             }
             data += repeat ? 1 : len;
             col = end;
@@ -617,11 +756,58 @@ private:
         if (y>=row::note) return y;
         return row::pitch+(y-pitchTop())*(row::note-row::pitch)/(row::note-pitchTop());
     }
-    void restoreScore(const Raster& r,int x,int w) const
+    // Restore only score backdrop regions NOT overwritten by drawLane, drawPitchRail, noteKey, or drawSwitches.
+    void restoreScoreFull(const Raster& r) const
     {
-        const auto* plate = slink_sp16_thorn_bank+thorn::backdropOffsets[0];
-        for (int y=bodyTop-lift(); y<tabTop; ++y)
-            std::memcpy(r.px+y*r.w+x,plate+4*(scoreSource(y)*thorn::backdrop.w+x-scoreShift),4*w);
+        namespace row = thorn::scoreRow;
+        const auto* plate = slink_sp16_thorn_bank + thorn::backdropOffsets[0];
+        const int laneTop = 102 - lift();
+        const int laneEndX = gridLeft + controls::lane.w;
+        const int pTop = pitchTop();
+        const int railEndX = columnX(15) + 42;
+        auto copySpan = [&](int y, int srcY, int x, int w) {
+            std::memcpy(r.px + y * r.w + x, plate + 4 * (srcY * thorn::backdrop.w + x - scoreShift), 4 * w);
+        };
+        for (int y = bodyTop - lift(); y < tabTop; ++y)
+        {
+            const int srcY = scoreSource(y);
+            if (y < laneTop || y >= 102 + controls::lane.h)
+            {
+                copySpan(y, srcY, scoreShift, 780 - scoreShift);
+                continue;
+            }
+            copySpan(y, srcY, scoreShift, gridLeft - scoreShift);
+            if (y < pTop || y == row::gate - 1 || y >= row::end)
+            {
+                copySpan(y, srcY, laneEndX, 780 - laneEndX);
+            }
+            else if (y < row::note)
+            {
+                copySpan(y, srcY, railEndX, 780 - railEndX);
+            }
+            else
+            {
+                for (int i = 0; i < 15; ++i)
+                {
+                    const int gx = columnX(i) + 42;
+                    const int gw = columnX(i + 1) - gx;
+                    if (gw > 0) copySpan(y, srcY, gx, gw);
+                }
+                copySpan(y, srcY, railEndX, 780 - railEndX);
+            }
+        }
+    }
+
+    void restoreScoreCol(const Raster& r, int x, int w) const
+    {
+        namespace row = thorn::scoreRow;
+        const auto* plate = slink_sp16_thorn_bank + thorn::backdropOffsets[0];
+        auto copyRow = [&](int y) {
+            std::memcpy(r.px + y * r.w + x, plate + 4 * (scoreSource(y) * thorn::backdrop.w + x - scoreShift), 4 * w);
+        };
+        for (int y = bodyTop - lift(); y < pitchTop(); ++y) copyRow(y);
+        copyRow(row::gate - 1);
+        for (int y = row::end; y < tabTop; ++y) copyRow(y);
     }
 
     // The lane captions. Without the artwork the STEP caption moves up and the PITCH cell grows,
@@ -789,9 +975,9 @@ private:
         namespace row=thorn::scoreRow;
         if (col>=first && col<last && col<count)
         {
-            // The selected cap moves up with the score; the rail paints over the column's rail rows.
+            // The selected cap moves up with the score; only the cap rows and the 1px gap above switches survive.
             image(r,thorn::selected,0,columnX(col),stepTop(),0,row::pitch-row::step);
-            image(r,thorn::selected,0,columnX(col),row::step,row::pitch-row::step);
+            image(r,thorn::selected,0,columnX(col),row::step,row::gate-1-row::step,row::gate-row::step);
         }
         drawPitchRail(r,v,offset,count,col,first,last);
         for (int i=first; i<last; ++i)
@@ -834,31 +1020,14 @@ private:
             {
                 const uint32_t code = *data++;
                 const uint32_t len = (code & 127u) + 1u;
-                Ink* const runEnd = dst + len;
                 if (code & 128u)
                 {
-                    const Ink color = palette[*data++];
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
-                    if (len >= 4)
-                    {
-                        const uint32x4_t v = vdupq_n_u32(color);
-                        for (; dst + 4 <= runEnd; dst += 4)
-                            vst1q_u32(dst, v);
-                    }
-#endif
-                    while (dst < runEnd) *dst++ = color;
+                    dst = fillRepeat(dst, len, palette[*data++]);
                 }
                 else
                 {
-                    while (dst + 2 <= runEnd)
-                    {
-                        const Ink p0 = palette[data[0]];
-                        const Ink p1 = palette[data[1]];
-                        data += 2;
-                        dst[0] = p0; dst[1] = p1;
-                        dst += 2;
-                    }
-                    if (dst < runEnd) *dst++ = palette[*data++];
+                    dst = decodeLiteral(dst, data, palette, len);
+                    data += len;
                 }
             }
         }

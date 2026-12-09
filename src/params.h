@@ -89,31 +89,36 @@ constexpr float spreadLowest = 0.5f, spreadHighest = 4.0f;
 // lower edge. Worked out from the filters' analog responses (frequencies over the nominal one).
 inline float filterGain2AtRatio (int filter, float k, double spreadRatio, double w)
 {
-    struct C { double re, im; };
-    auto mul = [] (C a, C b) { return C { a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re }; };
-    auto inv2 = [] (C a) { return 1.0 / (a.re * a.re + a.im * a.im); };
-    const C s { 0.0, w };
     if (filter == filter303)
     {
-        // s^4 + 7 s^3 + 15 s^2 + 10 s + 1 + k
-        const C s2 = mul (s, s), s3 = mul (s2, s), s4 = mul (s3, s);
-        return inv2 (C { s4.re + 7.0 * s3.re + 15.0 * s2.re + 1.0 + k, s4.im + 7.0 * s3.im + 15.0 * s2.im + 10.0 * s.im });
+        // s = j*w -> s^4 + 7 s^3 + 15 s^2 + 10 s + 1 + k
+        const double w2 = w * w;
+        const double re = w2 * w2 - 15.0 * w2 + 1.0 + k;
+        const double im = w * (10.0 - 7.0 * w2);
+        return (float) (1.0 / (re * re + im * im));
     }
     if (filter == filter18dB)
     {
-        const C a { 1.0, w }, a3 = mul (mul (a, a), a);
-        return inv2 (C { a3.re + k, a3.im });
+        // (1 + j*w)^3 + k = (1 - 3 w^2 + k) + j*w*(3 - w^2)
+        const double w2 = w * w;
+        const double re = 1.0 - 3.0 * w2 + k;
+        const double im = w * (3.0 - w2);
+        return (float) (1.0 / (re * re + im * im));
     }
     // Twin Peak: 1 / ((1 + s / r)^4 + k) - 1 / ((1 + s)^4 + k)
-    auto lowPass = [&] (double scale) {
-        const C a { 1.0, w / scale }, a2 = mul (a, a), d = mul (a2, a2);
-        const C den { d.re + k, d.im };
-        const double m = den.re * den.re + den.im * den.im;
-        return C { den.re / m, -den.im / m };
+    auto lowPass = [&] (double u) {
+        const double u2 = u * u;
+        const double om = 1.0 - u2;
+        const double re = om * om - 4.0 * u2 + k;
+        const double im = 4.0 * u * om;
+        const double m = re * re + im * im;
+        return std::pair<double, double> { re / m, -im / m };
     };
-    const C hi = lowPass (spreadRatio), lo = lowPass (1.0);
-    const C d { hi.re - lo.re, hi.im - lo.im };
-    return d.re * d.re + d.im * d.im;
+    const auto hi = lowPass (w / spreadRatio);
+    const auto lo = lowPass (w);
+    const double dr = hi.first - lo.first;
+    const double di = hi.second - lo.second;
+    return (float) (dr * dr + di * di);
 }
 
 inline float filterGain2 (int filter, float k, float spreadOctaves, double w)
@@ -139,25 +144,68 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     auto at = [] (int i) { return frequency[i]; };
     const double spreadRatio = filter == filterTwinPeak ? std::exp2 ((double) spreadOctaves) : 1.0;
     auto gainAt = [=] (double w) { return filterGain2AtRatio (filter, k, spreadRatio, w); };
-    // The highest point: for Twin Peak, the lower peak's (below the band's middle), whichever peak is taller.
-    const double below = filter == filterTwinPeak ? std::sqrt (spreadRatio) : 1.0e9;
-    int top = 0;
-    double best = -1.0;
-    for (int i = 0; i < points && at (i) < below; ++i)
-    {
-        const double g = gainAt (at (i));
-        if (g > best)
-            best = g, top = i;
-    }
     auto remember = [&] (float ratio) {
         last.filter = filter, last.resonance = resonance, last.spread = spreadOctaves, last.ratio = ratio;
         return ratio;
     };
-    const double half = best * 0.5;
+    int top = 0;
+    double best = -1.0;
+    int i = 0;
     const int step = filter == filterTwinPeak ? -1 : 1; // the low passes' upper edge; the band's lower one
-    int i = top;
-    while (i + step >= 0 && i + step < points && gainAt (at (i + step)) >= half)
-        i += step;
+    if (filter == filter303 || filter == filter18dB)
+    {
+        // Denominator |D(jw)|^2 is strictly convex in w^2 for all k >= 0, so gain(w) is strictly unimodal.
+        auto denomAt = [=] (double w) {
+            const double w2 = w * w;
+            if (filter == filter303)
+            {
+                const double re = w2 * w2 - 15.0 * w2 + 1.0 + k;
+                const double im = w * (10.0 - 7.0 * w2);
+                return re * re + im * im;
+            }
+            const double re = 1.0 - 3.0 * w2 + k;
+            const double im = w * (3.0 - w2);
+            return re * re + im * im;
+        };
+        const bool hasPeak = (filter == filter303) ? (k > 70.0f / 30.0f) : (k > 0.5f);
+        if (hasPeak)
+        {
+            int lo = 0, hi = points - 1;
+            while (lo < hi)
+            {
+                const int mid = (lo + hi) >> 1;
+                if (denomAt (at (mid)) > denomAt (at (mid + 1))) lo = mid + 1;
+                else hi = mid;
+            }
+            top = lo;
+        }
+        best = gainAt (at (top));
+        const double half = best * 0.5;
+        int lo = top, hi = points - 1;
+        while (lo < hi)
+        {
+            const int mid = (lo + hi + 1) >> 1;
+            if (gainAt (at (mid)) >= half) lo = mid;
+            else hi = mid - 1;
+        }
+        i = lo;
+    }
+    else
+    {
+        // The highest point: for Twin Peak, the lower peak's (below the band's middle), whichever peak is taller.
+        const double below = std::sqrt (spreadRatio);
+        for (int idx = 0; idx < points && at (idx) < below; ++idx)
+        {
+            const double g = gainAt (at (idx));
+            if (g > best)
+                best = g, top = idx;
+        }
+        const double half = best * 0.5;
+        i = top;
+        while (i + step >= 0 && i + step < points && gainAt (at (i + step)) >= half)
+            i += step;
+    }
+    const double half = best * 0.5;
     if (i + step < 0 || i + step >= points)
         return remember ((float) at (i));
 #if defined(TBMPC_SP16) && defined(__arm__)

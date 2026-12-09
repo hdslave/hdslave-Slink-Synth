@@ -77,25 +77,54 @@ struct Raster
         const int left = std::max (0, x), right = std::min (w, x + wide);
         if (right <= left) return;
         const int y0 = std::max (0, y), y1 = std::min (h, y + high);
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+        if (y1 <= y0) return;
         const int span = right - left;
+        Ink* row = px + y0 * w + left;
+        if (span == 1)
+        {
+            for (int j = y0; j < y1; ++j, row += w)
+                *row = c;
+            return;
+        }
+#if defined(TBMPC_SP16) && defined(__ARM_NEON)
         if (span >= 4)
         {
             const uint32x4_t vc = vdupq_n_u32 (c);
-            for (int j = y0; j < y1; ++j)
+            const int n8 = span & ~7;
+            const int rem = span & 3;
+            for (int j = y0; j < y1; ++j, row += w)
             {
-                Ink* row = px + j * w + left;
                 int i = 0;
-                for (; i + 4 <= span; i += 4)
+                for (; i < n8; i += 8)
+                {
                     vst1q_u32 (row + i, vc);
-                for (; i < span; ++i)
+                    vst1q_u32 (row + i + 4, vc);
+                }
+                if (span & 4)
+                {
+                    vst1q_u32 (row + i, vc);
+                    i += 4;
+                }
+                if (rem)
+                {
                     row[i] = c;
+                    if (rem > 1) row[i + 1] = c;
+                    if (rem > 2) row[i + 2] = c;
+                }
             }
             return;
         }
+        for (int j = y0; j < y1; ++j, row += w)
+        {
+            row[0] = c;
+            if (span > 1) row[1] = c;
+            if (span > 2) row[2] = c;
+        }
+        return;
+#else
+        for (int j = y0; j < y1; ++j, row += w)
+            std::fill (row, row + span, c);
 #endif
-        for (int j = y0; j < y1; ++j)
-            std::fill (px + j * w + left, px + j * w + right, c);
     }
 
     Ink brushed (int x, int y, Ink metal) const
