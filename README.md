@@ -410,6 +410,35 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 
 ### SP-16 performance
 
+In **0.9.27** (current source build), a second SP-16 Cortex-A9 pass tightened audio hot-field cache-line packing, 4-sample NEON filter/drive/LFO rendering (with a pure-scalar VFP fallback when the host enters with non-RN FPSCR rounding), compact palette-indexed `StormRimCache` (`.bss` reduced from 12,412 B to 2,804 B, −77.4%; `.text` is 213,360 B vs 186,440 B), zero-overdraw plate/key/score rendering, value-only readout slicing, L1D-resident banded curve rasterization, and convex binary search for `cutoffEdgeRatio`. All 85 SP-16 audio fingerprints remain bit-identical (`0 changed, 0 new`) and all 1,286 tested panel frames remain pixel- and dirty-rect-identical (`0` violations) to released `sp16-v0.9.26` (baseline SHA-256 `42b2e166cacf4e977d5fba39645c0d861c791ae98df5f6c5215919868507e9b1`, 0.9.27 SHA-256 `d976c5b66dd1c61fc3b2226e92269090d0ebee46acbd0ff765232e9a1d573686`).
+
+Under Cortex-A9 QEMU with a simulated 32 KiB 4-way 32 B-line L1I/L1D model (`CACHE_LAYOUT=slink`, verified on a second stack alignment; 64-frame audio callbacks at 44.1 kHz with L1 flushed between callbacks; 780×285 `screen/2` panel renders over 40 frames):
+
+| Scenario | 0.9.26 insns | 0.9.27 insns | Delta | L1D misses | L1D delta | L1I misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Audio · Stopped | 703.0 | 582.0 | −17.2% | 71.0 → 51.0 | −28.2% | 97.0 → 87.0 |
+| Audio · Typical sequence | 6,608.1 | 5,787.6 | −12.4% | 77.4 → 63.1 | −18.5% | 112.8 → 109.2 |
+| Audio · Dense 303 sequence | 16,036.5 | 13,222.6 | −17.5% | 87.4 → 81.6 | −6.6% | 154.5 → 161.8 |
+| Audio · 18 dB + Drive | 14,878.1 | 12,177.7 | −18.2% | 87.9 → 78.7 | −10.5% | 163.3 → 169.2 |
+| Audio · Twin Peak + Drive | 15,815.4 | 13,944.4 | −11.8% | 88.9 → 80.6 | −9.3% | 166.7 → 201.4 |
+| Audio · Twin Peak + both LFOs | 21,899.2 | 19,870.5 | −9.3% | 107.5 → 96.7 | −10.0% | 199.2 → 255.2 |
+| Audio · Twin Peak + LFO shapes | 22,309.0 | 19,379.1 | −13.1% | 107.3 → 96.7 | −9.9% | 187.6 → 253.4 |
+| Audio · Notes MIDI | 20,498.7 | 17,629.4 | −14.0% | 97.0 → 87.4 | −9.9% | 206.4 → 233.5 |
+| Audio · Automation split | 76,488.6 | 72,493.9 | −5.2% | 166.7 → 158.9 | −4.7% | 458.7 → 423.7 |
+| Audio · Regen | 15,369.4 | 12,285.2 | −20.1% | 87.8 → 81.1 | −7.6% | 154.4 → 158.5 |
+| UI · Pattern full animation | 200,721.5 | 163,074.8 | −18.8% | 6,220.2 → 5,979.1 | −3.9% | 4.5 → 4.2 |
+| UI · Pattern compact animation | 267,480.9 | 213,082.1 | −20.3% | 2,541.1 → 2,274.3 | −10.5% | 16.2 → 7.2 |
+| UI · Perform envelope glow | 231,069.4 | 191,134.3 | −17.3% | 7,135.1 → 6,890.9 | −3.4% | 36.4 → 32.4 |
+| UI · Perform XY drag | 455,493.0 | 328,154.2 | −28.0% | 13,010.2 → 11,358.0 | −12.7% | 251.3 → 300.4 |
+| UI · Voice filter drag | 709,999.9 | 588,886.3 | −17.1% | 16,607.6 → 14,799.3 | −10.9% | 461.9 → 593.5 |
+| UI · Voice Twin Peak drag | 689,634.9 | 603,080.6 | −12.6% | 16,558.0 → 14,856.2 | −10.3% | 454.2 → 589.3 |
+| UI · LFO pad drag | 418,394.0 | 378,241.3 | −9.6% | 11,430.9 → 10,571.5 | −7.5% | 15.4 → 76.0 |
+| UI · Slide playhead step | 336,733.4 | 273,491.2 | −18.8% | 9,716.4 → 9,460.8 | −2.6% | 125.2 → 124.0 |
+| UI · Clock playhead step | 294,614.5 | 237,440.8 | −19.4% | 8,786.7 → 8,530.7 | −2.9% | 61.3 → 85.4 |
+| UI · Page switch | 2,124,096.5 | 1,529,490.7 | −28.0% | 78,872.6 → 44,417.1 | −43.7% | 685.9 → 852.9 |
+
+With warm L1 (`flush=0`), audio instruction counts match the table above, L1D misses stay at 0.0 across all 10 cases, and Automation split L1I misses drop from 43.9 to 1.2 (−97.3%). Peak single-frame L1D misses dropped from 71,243 to 43,084 (−39.5%) on Perform XY drag and from 88,635 to 58,854 (−33.6%) on Page switch. Physical SP-16 callback timing, frame pacing, and audio playback by ear remain unmeasured.
+
 In **0.9.26**, audio DSP, cache layout, and panel rendering were optimized for the SP-16’s i.MX6 Cortex-A9 (32 KiB 4-way 32 B-line L1I and L1D, ARMv7-A VFPv3/NEON) while holding all 85 SP-16 audio fingerprints bit-identical to 0.9.25 and all 1,174 tested panel frames pixel-identical. The stripped binary’s `.text` section dropped from 237,048 B to 186,440 B (−21.4%). Under Cortex-A9 QEMU with a simulated 32 KiB L1I/L1D model (64-frame audio callbacks at 44.1 kHz with L1 flushed between callbacks; 780×285 panel renders over 40 frames):
 
 | Scenario | 0.9.25 insns | 0.9.26 insns | Delta | L1I misses | L1D misses |
