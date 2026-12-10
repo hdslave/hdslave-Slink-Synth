@@ -32,11 +32,11 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 | Platform | Packaged build |
 | --- | --- |
 | MPC Sample with hdslaveOS or Melodee | [Slink 0.9.25 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-MPC-Sample.zip) |
-| SP-16 with DriftOS | [Slink 0.9.26 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.26/Slink-0.9.26-SP-16.zip) |
+| SP-16 with DriftOS | [Slink 0.9.27 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.27/Slink-0.9.27-SP-16.zip) |
 | macOS, Apple Silicon and Intel | [Slink 0.9.25 for macOS, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-macOS-universal.zip) |
 | Windows x64 | [Slink 0.9.25 for Windows, CLAP and VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/Slink-0.9.25-Windows-x64.zip) |
 
-Release notes: [SP-16 0.9.26](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.26) · [0.9.25 for MPC Sample, SP-16, macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.25) · SHA-256 checksums: [SP-16 0.9.26](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.26/SHA256SUMS.txt) · [0.9.25](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/SHA256SUMS.txt)
+Release notes: [SP-16 0.9.27](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.27) · [0.9.25 for MPC Sample, SP-16, macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.25) · SHA-256 checksums: [SP-16 0.9.27](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.27/SHA256SUMS.txt) · [0.9.25](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.25/SHA256SUMS.txt)
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
@@ -365,7 +365,7 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 ## DriftOS
 
-**Slink 0.9.26** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
+**Slink 0.9.27** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
 
 **Pattern** opens first. Turn SELECT or tap a numbered header to select a step. The first four bottom encoders edit its pitch, gate, accent and slide. Pitch reads as a note and octave. Press SELECT while stopped in Sequence mode to audition it. Drag a pitch mark or note key vertically to change pitch, or paint across a Gate, Accent or Slide row. The first manual edit locks a random pattern to its displayed seed. Pattern and Perform share each seed’s step edits. A fresh seed starts at its generated pitches. Returning to an edited seed restores its notes, including after a project reload. For a long pattern, tap the large step counter to switch halves.
 
@@ -410,34 +410,34 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 
 ### SP-16 performance
 
-In **0.9.27** (current source build), a second SP-16 Cortex-A9 pass tightened audio hot-field cache-line packing, 4-sample NEON filter/drive/LFO rendering (with a pure-scalar VFP fallback when the host enters with non-RN FPSCR rounding), compact palette-indexed `StormRimCache` (`.bss` reduced from 12,412 B to 2,804 B, −77.4%; `.text` is 213,360 B vs 186,440 B), zero-overdraw plate/key/score rendering, value-only readout slicing, L1D-resident banded curve rasterization, and convex binary search for `cutoffEdgeRatio`. All 85 SP-16 audio fingerprints remain bit-identical (`0 changed, 0 new`) and all 1,286 tested panel frames remain pixel- and dirty-rect-identical (`0` violations) to released `sp16-v0.9.26` (baseline SHA-256 `42b2e166cacf4e977d5fba39645c0d861c791ae98df5f6c5215919868507e9b1`, 0.9.27 SHA-256 `d976c5b66dd1c61fc3b2226e92269090d0ebee46acbd0ff765232e9a1d573686`).
+In **0.9.27**, a second SP-16 Cortex-A9 pass tightened 32 B cache-line packing and `.text.hot.*` placement across `Plugin`, `Engine`, `Voice`, and `StepEditProject`, added chunked silent envelope decay, in-place NEON LFO tile evaluation, 4-sample NEON filter/drive rendering (with a pure-scalar VFP fallback when the host enters with non-RN FPSCR rounding), compact palette-indexed `StormRimCache` (`.bss` reduced from 12,412 B to 2,804 B, −77.4%; `.text` is 217,856 B vs 186,440 B), a 12-instruction Thumb-2 `strd` RLE literal decoder, zero-`snprintf` exact parameter/readout formatting, incremental header/footer tab repainting on page switches, fused single-pass banded curve rasterizers (`traceVoiceBand` with precomputed `coreOnGlow` and `traceLfoBand`), zero-overdraw plate/key/score rendering, value-only readout slicing, and binary search across all three filter modes in `cutoffEdgeRatio`. All 85 SP-16 audio fingerprints remain bit-identical (`0 changed, 0 new`) and all 1,286 tested panel frames remain pixel- and dirty-rect-identical (`0` violations) to released `sp16-v0.9.26` (baseline SHA-256 `42b2e166cacf4e977d5fba39645c0d861c791ae98df5f6c5215919868507e9b1`, 0.9.27 SHA-256 `93681dd278adaff7d0af4aaa0eea9f56415b56ba6d47925cf51af37b0a327598`).
 
 Under Cortex-A9 QEMU with a simulated 32 KiB 4-way 32 B-line L1I/L1D model (`CACHE_LAYOUT=slink`, verified on a second stack alignment; 64-frame audio callbacks at 44.1 kHz with L1 flushed between callbacks; 780×285 `screen/2` panel renders over 40 frames):
 
 | Scenario | 0.9.26 insns | 0.9.27 insns | Delta | L1D misses | L1D delta | L1I misses |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Audio · Stopped | 703.0 | 582.0 | −17.2% | 71.0 → 51.0 | −28.2% | 97.0 → 87.0 |
-| Audio · Typical sequence | 6,608.1 | 5,787.6 | −12.4% | 77.4 → 63.1 | −18.5% | 112.8 → 109.2 |
-| Audio · Dense 303 sequence | 16,036.5 | 13,222.6 | −17.5% | 87.4 → 81.6 | −6.6% | 154.5 → 161.8 |
-| Audio · 18 dB + Drive | 14,878.1 | 12,177.7 | −18.2% | 87.9 → 78.7 | −10.5% | 163.3 → 169.2 |
-| Audio · Twin Peak + Drive | 15,815.4 | 13,944.4 | −11.8% | 88.9 → 80.6 | −9.3% | 166.7 → 201.4 |
-| Audio · Twin Peak + both LFOs | 21,899.2 | 19,870.5 | −9.3% | 107.5 → 96.7 | −10.0% | 199.2 → 255.2 |
-| Audio · Twin Peak + LFO shapes | 22,309.0 | 19,379.1 | −13.1% | 107.3 → 96.7 | −9.9% | 187.6 → 253.4 |
-| Audio · Notes MIDI | 20,498.7 | 17,629.4 | −14.0% | 97.0 → 87.4 | −9.9% | 206.4 → 233.5 |
-| Audio · Automation split | 76,488.6 | 72,493.9 | −5.2% | 166.7 → 158.9 | −4.7% | 458.7 → 423.7 |
-| Audio · Regen | 15,369.4 | 12,285.2 | −20.1% | 87.8 → 81.1 | −7.6% | 154.4 → 158.5 |
-| UI · Pattern full animation | 200,721.5 | 163,074.8 | −18.8% | 6,220.2 → 5,979.1 | −3.9% | 4.5 → 4.2 |
-| UI · Pattern compact animation | 267,480.9 | 213,082.1 | −20.3% | 2,541.1 → 2,274.3 | −10.5% | 16.2 → 7.2 |
-| UI · Perform envelope glow | 231,069.4 | 191,134.3 | −17.3% | 7,135.1 → 6,890.9 | −3.4% | 36.4 → 32.4 |
-| UI · Perform XY drag | 455,493.0 | 328,154.2 | −28.0% | 13,010.2 → 11,358.0 | −12.7% | 251.3 → 300.4 |
-| UI · Voice filter drag | 709,999.9 | 588,886.3 | −17.1% | 16,607.6 → 14,799.3 | −10.9% | 461.9 → 593.5 |
-| UI · Voice Twin Peak drag | 689,634.9 | 603,080.6 | −12.6% | 16,558.0 → 14,856.2 | −10.3% | 454.2 → 589.3 |
-| UI · LFO pad drag | 418,394.0 | 378,241.3 | −9.6% | 11,430.9 → 10,571.5 | −7.5% | 15.4 → 76.0 |
-| UI · Slide playhead step | 336,733.4 | 273,491.2 | −18.8% | 9,716.4 → 9,460.8 | −2.6% | 125.2 → 124.0 |
-| UI · Clock playhead step | 294,614.5 | 237,440.8 | −19.4% | 8,786.7 → 8,530.7 | −2.9% | 61.3 → 85.4 |
-| UI · Page switch | 2,124,096.5 | 1,529,490.7 | −28.0% | 78,872.6 → 44,417.1 | −43.7% | 685.9 → 852.9 |
+| Audio · Stopped | 703.0 | 568.0 | −19.2% | 71.0 → 49.0 | −31.0% | 97.0 → 74.0 |
+| Audio · Typical sequence | 6,608.1 | 4,355.9 | −34.1% | 77.4 → 60.6 | −21.7% | 112.8 → 106.4 |
+| Audio · Dense 303 sequence | 16,036.5 | 12,826.0 | −20.0% | 87.4 → 77.8 | −11.0% | 154.5 → 154.9 |
+| Audio · 18 dB + Drive | 14,878.1 | 11,991.2 | −19.4% | 87.9 → 77.9 | −11.4% | 163.3 → 163.1 |
+| Audio · Twin Peak + Drive | 15,815.4 | 13,955.2 | −11.8% | 88.9 → 80.6 | −9.3% | 166.7 → 193.7 |
+| Audio · Twin Peak + both LFOs | 21,899.2 | 18,256.4 | −16.6% | 107.5 → 96.7 | −10.0% | 199.2 → 256.6 |
+| Audio · Twin Peak + LFO shapes | 22,309.0 | 17,856.1 | −20.0% | 107.3 → 96.7 | −9.9% | 187.6 → 255.8 |
+| Audio · Notes MIDI | 20,498.7 | 17,623.0 | −14.0% | 97.0 → 86.9 | −10.4% | 206.4 → 229.3 |
+| Audio · Automation split | 76,488.6 | 72,093.3 | −5.7% | 166.7 → 159.1 | −4.6% | 458.7 → 419.2 |
+| Audio · Regen | 15,369.4 | 11,982.9 | −22.0% | 87.8 → 77.5 | −11.7% | 154.4 → 151.5 |
+| UI · Pattern full animation | 200,721.5 | 142,971.9 | −28.8% | 6,220.2 → 5,981.3 | −3.8% | 4.5 → 4.3 |
+| UI · Pattern compact animation | 267,480.9 | 191,941.2 | −28.2% | 2,541.1 → 2,276.4 | −10.4% | 16.2 → 17.2 |
+| UI · Perform envelope glow | 231,069.4 | 170,777.8 | −26.1% | 7,135.1 → 6,890.2 | −3.4% | 36.4 → 17.7 |
+| UI · Perform XY drag | 455,493.0 | 301,917.4 | −33.7% | 13,010.2 → 10,781.7 | −17.1% | 251.3 → 120.6 |
+| UI · Voice filter drag | 709,999.9 | 533,943.3 | −24.8% | 16,607.6 → 14,670.2 | −11.7% | 461.9 → 105.6 |
+| UI · Voice Twin Peak drag | 689,634.9 | 525,887.7 | −23.7% | 16,558.0 → 14,664.8 | −11.4% | 454.2 → 122.5 |
+| UI · LFO pad drag | 418,394.0 | 359,043.3 | −14.2% | 11,430.9 → 10,521.8 | −8.0% | 15.4 → 14.9 |
+| UI · Slide playhead step | 336,733.4 | 254,937.4 | −24.3% | 9,716.4 → 9,429.8 | −2.9% | 125.2 → 84.1 |
+| UI · Clock playhead step | 294,614.5 | 218,396.0 | −25.9% | 8,786.7 → 8,510.2 | −3.1% | 61.3 → 55.6 |
+| UI · Page switch | 2,124,096.5 | 994,486.3 | −53.2% | 78,872.6 → 29,156.2 | −63.0% | 685.9 → 427.9 |
 
-With warm L1 (`flush=0`), audio instruction counts match the table above, L1D misses stay at 0.0 across all 10 cases, and Automation split L1I misses drop from 43.9 to 1.2 (−97.3%). Peak single-frame L1D misses dropped from 71,243 to 43,084 (−39.5%) on Perform XY drag and from 88,635 to 58,854 (−33.6%) on Page switch. Physical SP-16 callback timing, frame pacing, and audio playback by ear remain unmeasured.
+With warm L1 (`flush=0`), audio instruction counts match the table above, L1D misses stay at 0.0 across all 10 cases, and Automation split L1I misses drop from 43.9 to 4.7 (−89.3%). Peak single-frame L1D misses dropped from 71,243 to 21,694 (−69.5%) on Perform XY drag and from 88,635 to 42,672 (−51.9%) on Page switch. Physical SP-16 callback timing, frame pacing, and audio playback by ear remain unmeasured.
 
 In **0.9.26**, audio DSP, cache layout, and panel rendering were optimized for the SP-16’s i.MX6 Cortex-A9 (32 KiB 4-way 32 B-line L1I and L1D, ARMv7-A VFPv3/NEON) while holding all 85 SP-16 audio fingerprints bit-identical to 0.9.25 and all 1,174 tested panel frames pixel-identical. The stripped binary’s `.text` section dropped from 237,048 B to 186,440 B (−21.4%). Under Cortex-A9 QEMU with a simulated 32 KiB L1I/L1D model (64-frame audio callbacks at 44.1 kHz with L1 flushed between callbacks; 780×285 panel renders over 40 frames):
 
