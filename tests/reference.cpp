@@ -152,7 +152,7 @@ void testPatterns()
                     m.tick();
                 Tb3po port;
                 port.start (7);
-                port.setScale (scale);
+                port.setScale (tbmpc::scaleFromVersion2 (scale));
                 port.setDensity (density);
                 port.setSeed ((uint16_t) seed);
                 port.setLocked (true);
@@ -412,12 +412,29 @@ void testPlacement()
     const auto play = firstSteps (10.0, 0, 16); // Reset at Play: wherever Play starts, step 1 first
     CHECK (! play.empty() && play[0] == 1);
 }
+void testMinorScales()
+{
+    constexpr int semitones[][7] = {{0, 2, 3, 5, 7, 8, 11}, {0, 2, 3, 5, 7, 9, 11}};
+    for (int i = 0; i < 2; ++i)
+    {
+        tbmpc::Quantizer q;
+        q.init();
+        q.configure (tbmpc::scaleTable[0]); // Leave pitches behind from a longer scale.
+        q.configure (tbmpc::scaleTable[12 + i]);
+        for (int degree = 0; degree < 7; ++degree)
+            CHECK (q.lookup (64 + degree) == semitones[i][degree] * 128);
+        CHECK (q.lookup (71) == 1536);
+        CHECK (q.lookup (57) == -1536 && q.lookup (50) == -3072);
+        CHECK (q.lookup (56) == -1664);
+    }
+}
 } // namespace
 
 int main()
 {
     testRandom();
     testQuantizer();
+    testMinorScales();
     testPatterns();
     testRuns();
     testPlacement();

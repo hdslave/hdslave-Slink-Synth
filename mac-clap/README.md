@@ -1,6 +1,6 @@
 # hdslave Slink desktop CLAP and VST3 plug-in
 
-This checkout builds desktop Slink 0.9.25 for macOS and Windows. If the host restarts the plug-in during a long drag while it is too busy to keep up with the drag's edits, the VST3 still records the drag as automation, with each edit begun and ended once. Since 0.9.23, a double-click that picks a control for MIDI Learn no longer changes it, an arrow key pressed during a drag no longer reaches the host, a drag survives the host restarting the plug-in, and on Windows a double-click or a cancelled drag handles the mouse correctly. Since 0.9.22, two fingers on a touch screen can play two XY pads at once, and the Voice section no longer repeats the Perform filter pad. The existing plug-in identifiers and saved parameter ranges carry forward from 0.9.14. Loading a project during playback switches its synth settings and saved step edits together at the next audio block. Release the pointer and start a fresh drag to edit the recalled pattern.
+This checkout builds desktop Slink 0.9.28 for macOS and Windows. Harmonic Minor and Melodic Minor Asc are available after the pentatonics. If the host restarts the plug-in during a long drag while it is too busy to keep up with the drag's edits, the VST3 still records the drag as automation, with each edit begun and ended once. Since 0.9.23, a double-click that picks a control for MIDI Learn no longer changes it, an arrow key pressed during a drag no longer reaches the host, a drag survives the host restarting the plug-in, and on Windows a double-click or a cancelled drag handles the mouse correctly. Since 0.9.22, two fingers on a touch screen can play two XY pads at once, and the Voice section no longer repeats the Perform filter pad. The existing plug-in identifiers and saved parameter ranges carry forward from 0.9.14. Loading a project during playback switches its synth settings and saved step edits together at the next audio block. Release the pointer and start a fresh drag to edit the recalled pattern.
 
 Separate desktop build of **hdslave Slink**, as a CLAP and a VST3 instrument, for **FL Studio** (2024+) and any other CLAP or VST3 host on macOS (Apple Silicon / Intel) and Windows (x64). Both formats hold the same synth and editor and can be installed side by side.
 
@@ -33,9 +33,9 @@ The pitch ribbon and chrome note keys line up with the Gate, Accent and Slide ro
 
 During internal Play, browsing through Note Bass suspends the sequence and displays **PLAY MIDI**. A sequenced preset resumes the preview. Starting the DAW takes over playback.
 
-The CLAP ID, parameter IDs and choice order, factory preset keys, MIDI note behavior, and desktop state envelope stay compatible with previous builds. Older projects load without manual step edits. A raw state from the DriftOS build can also carry the shared step-edit records.
+The CLAP ID, parameter IDs, factory preset keys, MIDI note behavior, and desktop state envelope stay compatible with previous builds. Saved scale selections keep their tuning. Older projects load without manual step edits. A raw state from the DriftOS build can also carry the shared step-edit records.
 
-[Download Slink 0.9.25 for MPC Sample, SP-16, macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.25) (the desktop ZIPs each hold the CLAP and the VST3), or build this checkout. On upgrade, keep the installed filename if the host stores plug-ins by path. Install one copy per host.
+[Download Slink 0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.28). Each platform has its own downloads, and the desktop CLAP and VST3 are separate files. On upgrade, keep the installed filename if the host stores plug-ins by path. Install one copy per host.
 
 ## hdslave plug-in license
 
@@ -92,7 +92,7 @@ cmake -S . -B build/vst3-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DSLINK_BUILD_V
 cmake --build build/vst3-win
 ```
 
-From macOS, use `x86_64-w64-mingw32-gcc` / `-g++` as the compilers and add `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres`. Copy the whole `build\vst3-win\vst3\Slink.vst3` folder to `C:\Program Files\Common Files\VST3\`. The build also produces `Slink.clap` and `vst3_test.exe`. Run `vst3_test.exe Slink.clap Slink.vst3\Contents\x86_64-win\Slink.vst3` on Windows to check it.
+From macOS, use `x86_64-w64-mingw32-gcc` / `-g++` as the compilers and add `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres`. Copy the whole `build\vst3-win\vst3\Slink.vst3` folder to `C:\Program Files\Common Files\VST3\`. The build also produces `Slink.clap` and `vst3_test.exe`. Run `vst3_test.exe Slink.clap Slink.vst3\Contents\x86_64-win\Slink.vst3` on Windows to check it. A Windows release ZIP carries `licenses/*.txt` as `Slink/licenses/` and `licenses/windows/*.txt` as `Slink/licenses/windows/`: the static build contains the GCC and MinGW-w64 runtimes ([notes](../THIRD_PARTY.md#the-windows-build)).
 
 ## Build & Install CLAP (macOS)
 

@@ -107,6 +107,7 @@ public:
             mask >>= 1;
         }
         span = scale.span;
+        wrapNegativeOctaves = scale.wrapNegativeOctaves;
         enabled = count != 0 && span != 0;
     }
 
@@ -195,6 +196,9 @@ public:
         const int16_t octave = (int16_t) (index / count - (index < 0 ? 1 : 0));
 #endif
         const int16_t rel = (int16_t) (index - octave * count);
+        // Slink's minor scales use normal octave wrapping, even after a longer scale.
+        if (wrapNegativeOctaves && rel == count)
+            return notes[0] + (octave + 1) * span;
         const int32_t note = rel < 16 ? notes[rel] : (int32_t) count;
         return note + octave * span;
     }
@@ -206,7 +210,7 @@ public:
 
 private:
     static constexpr int32_t neighbourWeight = 10; // out of 16
-    bool enabled = false, requantize = false;
+    bool enabled = false, requantize = false, wrapNegativeOctaves = false;
     int32_t codeword = 0, transposeHeld = 0, previousBoundary = 0, nextBoundary = 0, span = 0;
     int16_t notes[16] {};
     uint8_t count = 0;

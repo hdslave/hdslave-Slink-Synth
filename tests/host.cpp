@@ -482,6 +482,17 @@ void testParameters()
     a.params->value_to_text (a.plugin, a.id ("Scale"), a.value ("Scale"), text, sizeof (text));
     CHECK (std::string (text) == "Gunakri");
     CHECK (a.valueOf ("Scale", "Aeolian") == 6 && a.valueOf ("Scale", "Semitone") == 0);
+    CHECK (a.valueOf ("Scale", "Harmonic Minor") == a.valueOf ("Scale", "Pentatonic min") + 1);
+    CHECK (a.valueOf ("Scale", "Melodic Minor Asc") == a.valueOf ("Scale", "Harmonic Minor") + 1);
+    CHECK (a.valueOf ("Scale", "6-ED2") == a.valueOf ("Scale", "Whole tone"));
+    CHECK (a.valueOf ("Scale", "Bohlen-Pierce =") == a.valueOf ("Scale", "13-ED (2 or 3)"));
+    double unknown = 0.0;
+    CHECK (!a.params->text_to_value (a.plugin, a.id ("Scale"), "6-unknown", &unknown));
+    for (int scale = 0; scale < 128; ++scale)
+    {
+        CHECK (a.params->value_to_text (a.plugin, a.id ("Scale"), scale, text, sizeof (text)));
+        CHECK (std::strcmp (text, "6-ED2") != 0 && std::strcmp (text, "Bohlen-Pierce =") != 0);
+    }
     CHECK (a.value ("Seed Mode") == a.valueOf ("Seed Mode", "Locked") && a.value ("Reset") == a.valueOf ("Reset", "Play"));
 }
 
@@ -541,6 +552,43 @@ void testState()
         CHECK(b.state->load(b.plugin, &oldStream));
         CHECK(b.value("Pitch LFO Shape") == 0 && b.value("Cutoff LFO Shape") == 0);
         CHECK(b.value("Seed") == a.value("Seed") && b.value("Pitch LFO Amount") == a.value("Pitch LFO Amount"));
+    }
+    constexpr struct { uint32_t version; float choice; const char* name; float olderChoice; } scaleCases[] = {
+        {2, 12, "Folk", 12}, {2, 13, "Japanese", 13}, {2, 87, "Whole tone", 18}, {2, 115, "13-ED (2 or 3)", 81},
+        {3, 12, "Harmonic Minor", 6}, {3, 13, "Melodic Minor Asc", 2},
+    };
+    for (const auto& [version, choice, name, olderChoice] : scaleCases)
+    {
+        const uint32_t scaleId = a.id ("Scale"), count = 1;
+        std::vector<uint8_t> bytes {'T', 'B', '3', 'P'};
+        const auto append = [&bytes](const auto& item) {
+            const auto* first = reinterpret_cast<const uint8_t*>(&item);
+            bytes.insert (bytes.end(), first, first + sizeof (item));
+        };
+        append (version);
+        append (count);
+        append (scaleId);
+        append (choice);
+        Reader scaleReader { &bytes, 0 };
+        clap_istream scaleStream { &scaleReader, is.read };
+        CHECK (b.state->load (b.plugin, &scaleStream));
+        CHECK (b.value ("Scale") == b.valueOf ("Scale", name));
+        const auto resaved = writeState(b);
+        uint32_t savedVersion = 0;
+        std::memcpy (&savedVersion, resaved.data() + 4, sizeof (savedVersion));
+        CHECK (savedVersion == 2);
+        float baseChoice = -1;
+        for (size_t at = 12; at + 8 <= resaved.size(); at += 8)
+        {
+            uint32_t id = 0;
+            std::memcpy (&id, resaved.data() + at, sizeof (id));
+            if (id == scaleId)
+                std::memcpy (&baseChoice, resaved.data() + at + 4, sizeof (baseChoice));
+        }
+        CHECK (baseChoice == olderChoice);
+        Reader resavedReader { &resaved, 0 };
+        clap_istream resavedStream { &resavedReader, is.read };
+        CHECK (a.state->load (a.plugin, &resavedStream) && a.value ("Scale") == a.valueOf ("Scale", name));
     }
     std::vector<uint8_t> junk { 'J', 'U', 'N', 'K' };
     Reader bad { &junk, 0 };

@@ -44,7 +44,7 @@ inline const tbmpc::ScaleDef& getScale (int index)
         return tbmpc::scaleTable[0];
     if (index == 4)
         return off;
-    return tbmpc::scaleTable[index - 5];
+    return tbmpc::scaleTable[tbmpc::scaleFromVersion2 (index - 5)];
 }
 constexpr int NUM_SCALES = 5 + tbmpc::scaleCount;
 

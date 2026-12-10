@@ -573,47 +573,88 @@ public:
 #else
     void render (float* __restrict left, float* __restrict right, uint32_t frames, uint64_t firstFrame)
     {
-        for (uint32_t i = 0; i < frames; ++i)
+        uint32_t i = 0;
+        while (i < frames)
         {
-            if ((tick++ & 7) == 0)
+            if ((tick & 7u) == 0)
                 control();
-            float y = 0.0f;
             if (! silent())
             {
                 filterClean = false;
-                y = sample (firstFrame + i);
-            }
-            else if (meg != 0.0f || sweep != 0.0f
-                     || (sliding && (moving || dirty || noteGlide || glide303() || slideEndCv < slideStartCv)))
-                idle(); // the VCA is shut: only the envelopes and the slide go on
-            else
-            {
-                // An upward applet slide holds its starting pitch. Apply it once in case Glide changed.
-                if (sliding)
-                    slide();
-                // Nothing moves until the next gate: the rest of this run is silence. The knobs are taken as they are
-                // (eased or not, they end the same, whatever the host's block size). The filter starts clean at the
-                // next gate, as after idle(): a note held until its MEG died comes here straight from sample().
-                s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
-                if (dirty)
-                    retarget();
-                if (moving)
-                {
-                    for (int k = 0; k < smoothed; ++k)
-                        smooth[k] = target[k];
-                    moving = false;
-                    tuneMoved = true;
-                }
-                const uint32_t n = frames - i;
-                std::memset (left + i, 0, sizeof (float) * n);
+                const float y = sample (firstFrame + i);
+                left[i] = y;
                 if (right)
-                    std::memset (right + i, 0, sizeof (float) * n);
-                tick += n - 1;
-                return;
+                    right[i] = y;
+                ++i;
+                ++tick;
+                continue;
             }
-            left[i] = y;
+            const bool slideTail = sliding && (moving || dirty || noteGlide || glide303() || slideEndCv < slideStartCv);
+            if (meg != 0.0f || sweep != 0.0f || slideTail)
+            {
+                // A slide still advances one sample at a time. A settled release batches the same
+                // envelope steps up to the next knob update, which is where control() used to run.
+                if (sliding)
+                {
+                    left[i] = 0.0f;
+                    if (right)
+                        right[i] = 0.0f;
+                    idle();
+                    ++i;
+                    ++tick;
+                    continue;
+                }
+                if (! filterClean)
+                {
+                    s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
+                    filterClean = true;
+                }
+                const uint32_t room = 8u - (tick & 7u);
+                const uint32_t chunk = (frames - i) < room ? (frames - i) : room;
+                uint32_t done = 0;
+                while (done < chunk && (meg != 0.0f || sweep != 0.0f))
+                {
+                    meg *= megDecay;
+                    if (meg < 1.0e-6f)
+                        meg = 0.0f;
+                    sweep -= sweep * sweepCoeff;
+                    if (std::fabs (sweep) < 1.0e-6f)
+                        sweep = 0.0f;
+                    ++done;
+                }
+                std::memset (left + i, 0, sizeof (float) * done);
+                if (right)
+                    std::memset (right + i, 0, sizeof (float) * done);
+                i += done;
+                tick += done;
+                continue;
+            }
+            // An upward applet slide holds its starting pitch. Apply it once in case Glide changed.
+            if (sliding)
+                slide();
+            // Nothing moves until the next gate: the rest of this run is silence. The knobs are taken as they are
+            // (eased or not, they end the same, whatever the host's block size). The filter starts clean at the
+            // next gate, as after idle(): a note held until its MEG died comes here straight from sample().
+            if (! filterClean)
+            {
+                s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
+                filterClean = true;
+            }
+            if (dirty)
+                retarget();
+            if (moving)
+            {
+                for (int k = 0; k < smoothed; ++k)
+                    smooth[k] = target[k];
+                moving = false;
+                tuneMoved = true;
+            }
+            const uint32_t n = frames - i;
+            std::memset (left + i, 0, sizeof (float) * n);
             if (right)
-                right[i] = y;
+                std::memset (right + i, 0, sizeof (float) * n);
+            tick += n;
+            return;
         }
     }
 #endif

@@ -930,7 +930,8 @@ const clap_plugin_params paramsExtension { paramsCount, paramsInfo, paramsValue,
 // their defaults, so a state saved by another version still loads.
 constexpr char stateTag[4] = { 'T', 'B', '3', 'P' };
 // Version 2 (0.4): Cutoff calibrated over 7 octaves; a version 1 state's Cutoff is moved to the same frequency.
-constexpr uint32_t stateVersion = 2;
+// Read version 3 as used in development. Write version 2 with an optional minor scale record.
+constexpr uint32_t stateVersion = 3;
 constexpr uint32_t seedCellRecord = 0x60000000; // seed * 32 + step, for additional edited seeds
 constexpr uint32_t stepRecord = 0x534c0000; // private state IDs, skipped by older readers
 
@@ -1087,7 +1088,9 @@ void setAll (Plugin& p, const float* values)
 bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
 {
     auto& p = of (plugin);
-    uint32_t records = paramCount;
+    const int scale = int (valueOf (p, ParamId::scale));
+    const bool minor = isAddedMinorScale (scale);
+    uint32_t records = paramCount + (minor ? 1u : 0u);
     notifyPendingStepEdit(p);
     const auto seeds=p.stepEdits.editor().records();
     // Keep the original one-seed record readable by previous versions.
@@ -1096,12 +1099,20 @@ bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
     for (auto it=seeds.begin(); it!=seeds.end(); ++it)
         records += it==legacy ? 33u : uint32_t(std::count_if(it->second.cells.begin(),it->second.cells.end(),
             [](uint16_t cell){ return cell!=0; }));
-    const uint32_t header[2] = { stateVersion, records };
+    const uint32_t header[2] = { 2u, records };
     if (! writeAll (stream, stateTag, 4) || ! writeAll (stream, header, sizeof (header)))
         return false;
     for (uint32_t i = 0; i < paramCount; ++i)
     {
-        const struct { uint32_t id; float value; } pair { paramTable[i].id, p.values[i].load (std::memory_order_relaxed) };
+        const uint32_t id = paramTable[i].id;
+        const float value = id == ParamId::scale ? float (scaleForVersion2 (scale)) : p.values[i].load (std::memory_order_relaxed);
+        const struct { uint32_t id; float value; } pair { id, value };
+        if (! writeAll (stream, &pair, sizeof (pair)))
+            return false;
+    }
+    if (minor)
+    {
+        const struct { uint32_t id; float value; } pair { minorScaleRecord, float (scale) };
         if (! writeAll (stream, &pair, sizeof (pair)))
             return false;
     }
@@ -1134,6 +1145,7 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
         return false;
     sp16::StepEdits edits;
     sp16::SeedEdits::Records seeds;
+    int minorScale = -1;
     float loaded[paramCount];
     for (uint32_t i = 0; i < paramCount; ++i)
         loaded[i] = paramTable[i].def;
@@ -1142,6 +1154,13 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
         struct { uint32_t id; float value; } pair {};
         if (! readAll (stream, &pair, sizeof (pair)))
             return false;
+        if (pair.id == minorScaleRecord)
+        {
+            if (pair.value != harmonicMinorScale && pair.value != ascendingMelodicMinorScale)
+                return false;
+            minorScale = int (pair.value);
+            continue;
+        }
         if (pair.id>=seedCellRecord && pair.id<seedCellRecord+65536u*32u)
         {
             if (!std::isfinite(pair.value) || pair.value!=std::floor(pair.value)
@@ -1169,7 +1188,11 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
         if (pair.id == ParamId::cutoff && header[0] < 2)
             pair.value = cutoffFromVersion1 (pair.value);
         loaded[index] = clampParam (paramTable[index], pair.value);
+        if (pair.id == ParamId::scale && header[0] < 3)
+            loaded[index] = float (scaleFromVersion2 (int (loaded[index])));
     }
+    if (minorScale >= 0)
+        loaded[paramIndex (ParamId::scale)] = float (minorScale);
     if (!edits.empty()) seeds[edits.seed]=edits;
     if (!p.stepEdits.stage(seeds,p.recallSerial.load()+2,loaded)) return false;
     setAll (p, loaded);

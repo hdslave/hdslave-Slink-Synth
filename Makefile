@@ -34,7 +34,7 @@ $(OUT)/reference: tests/reference.cpp tests/applet.h $(HEADERS) Makefile
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) -Isrc tests/reference.cpp -o $@
 
-$(OUT)/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h Makefile
+$(OUT)/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h src/scales.h Makefile
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) -Ithird_party/clap/include tests/fingerprint.cpp -ldl -o $@
 
@@ -69,7 +69,7 @@ sanitize:
 	@$(SAN_ENV) $(OUT)/asan/fingerprint $(OUT)/asan/Slink.clap tests/fingerprint.txt > $(OUT)/asan/fingerprint.log 2>&1; \
 	    rc=$$?; if [ $$rc -gt 1 ]; then cat $(OUT)/asan/fingerprint.log; exit $$rc; fi; echo "sanitize: every fingerprint scenario ran clean"
 
-# src/scales.h from the firmware's files in tools/oc-source (run on any machine with Python 3).
+# Hardware and desktop scale headers from tools/oc-source and Slink's minor scales.
 scales:
 	python3 tools/gen_scales.py
 
@@ -81,7 +81,7 @@ SP16_ART := src/sp16_thorn_bank.S
 SP16_MEDIA := assets/sp16-thorn/panel.bank assets/sp16-thorn/index.h assets/sp16-thorn/controls.bank assets/sp16-thorn/controls.h
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
-SP16_VERSION := 0.9.27
+SP16_VERSION := 0.9.28
 SP16_FLAGS := -DTBMPC_SP16 -DTBMPC_VERSION='"$(SP16_VERSION)"' -ffunction-sections -fdata-sections
 .PHONY: sp16 sp16-preview
 sp16: $(OUT)/sp16/Slink.clap
@@ -99,7 +99,7 @@ $(OUT)/sp16/host: tests/host.cpp tests/png.h tests/wav.h $(HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(SP16_CXX) -std=c++17 -O2 $(WARN) -march=armv7-a -mfpu=neon -mfloat-abi=softfp -Ithird_party/clap/include -Ithird_party/sp16plugins -Isrc $< -static-libgcc -static-libstdc++ -ldl -o $@
 
-$(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h Makefile
+$(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h src/scales.h Makefile
 	@mkdir -p $(@D)
 	$(SP16_CXX) -std=c++17 -O2 $(WARN) -march=armv7-a -mfpu=neon -mfloat-abi=softfp -Ithird_party/clap/include $< -static-libgcc -static-libstdc++ -ldl -o $@
 

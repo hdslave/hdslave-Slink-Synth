@@ -1,4 +1,5 @@
 #include <clap/clap.h>
+#include "state_rescan.h"
 #include "../desktop/panel_presentation.h"
 #include "../desktop/console_layout.h"
 #include "../desktop/touch_router.h"
@@ -1792,6 +1793,11 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir,bool
     }
 
     const auto* desc = factory->get_plugin_descriptor (factory, 0);
+    if (!staterescan::stateLoadRescanCheck (factory, desc->id))
+    {
+        std::fprintf (stderr, "FAIL: %s: the state-load checks above failed\n", desc->id);
+        return false;
+    }
     StrictHostCtx ctx {};
     clap_host_t host { CLAP_VERSION, &ctx, "hdslave-strict-host", "hdslave", "", "1.0.0",
                        hostGetExtension, hostRequestRestart, hostRequestProcess, hostRequestCallback };
@@ -1819,7 +1825,8 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir,bool
     const auto* params = static_cast<const clap_plugin_params_t*> (plug->get_extension (plug, CLAP_EXT_PARAMS));
     if (!params) return false;
     struct OldChoice { const char* param;const char* text;double value; };
-    constexpr OldChoice legacy[] {{"Filter","303",0},{"Slide","303",1},{"Slide","TB-3PO",0},{"Slide","Tick",0},{"Slide","Glide",1},{"Mode","TB-3PO",0}};
+    constexpr OldChoice legacy[] {{"Filter","303",0},{"Slide","303",1},{"Slide","TB-3PO",0},{"Slide","Tick",0},
+        {"Slide","Glide",1},{"Mode","TB-3PO",0},{"Scale","6-ED2",18},{"Scale","Bohlen-Pierce =",81}};
     for (const auto& choice : legacy)
     {
         bool parsed=false;
@@ -1857,6 +1864,42 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir,bool
         std::fprintf (stderr, "FAIL: state load failed for %s\n", desc->id);
         return false;
     }
+
+    constexpr struct { uint32_t version; float choice; const char* name; } scaleCases[] = {
+        {2, 12, "Folk"}, {2, 13, "Japanese"}, {2, 87, "Whole tone"}, {2, 115, "13-ED (2 or 3)"},
+        {3, 12, "Harmonic Minor"}, {3, 13, "Melodic Minor Asc"},
+    };
+    for (const auto& [version, choice, name] : scaleCases)
+    {
+        constexpr clap_id scaleId = tbmpc::ParamId::scale;
+        const struct { char tag[4]; uint32_t version, count, id; float value; }
+            data {{'T', 'B', '3', 'P'}, version, 1, scaleId, choice};
+        MemStream scaleState;
+        const clap_ostream_t scaleOut { &scaleState, MemStream::write };
+        const clap_istream_t scaleIn { &scaleState, MemStream::read };
+        scaleOut.write (&scaleOut, &data, sizeof (data));
+        double actual = -1;
+        char text[32] = {};
+        if (!state->load (plug, &scaleIn) || !params->get_value (plug, scaleId, &actual)
+            || !params->value_to_text (plug, scaleId, actual, text, sizeof (text))
+            || std::strcmp (text, name) != 0)
+        {
+            std::fprintf (stderr, "FAIL: recalling scale %s from state version %u\n", name, version);
+            return false;
+        }
+        MemStream resaved;
+        const clap_ostream_t resavedOut { &resaved, MemStream::write };
+        const clap_istream_t resavedIn { &resaved, MemStream::read };
+        double recalled = -1;
+        if (!state->save (plug, &resavedOut) || !state->load (plug, &resavedIn)
+            || !params->get_value (plug, scaleId, &recalled) || recalled != actual)
+        {
+            std::fprintf (stderr, "FAIL: round-tripping scale %s\n", name);
+            return false;
+        }
+    }
+    ms.readPos = 0;
+    if (!state->load (plug, &is)) return false;
 
     // 4. Audio processing
     if (!plug->activate (plug, 48000.0, 32, 512) || !plug->start_processing (plug))

@@ -16,7 +16,7 @@
 #include "lfo.h"
 
 #ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.9.25"
+#define TBMPC_VERSION "0.9.28"
 #endif
 
 namespace tbmpc
@@ -607,6 +607,12 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
 {
     if (p.kind == Kind::choice)
     {
+        if (p.id == ParamId::scale)
+        {
+            if (strcasecmp (text, "6-ED2") == 0) return v = float (scaleFromVersion2 (87)), true;
+            if (strcasecmp (text, "Bohlen-Pierce =") == 0) return v = float (scaleFromVersion2 (115)), true;
+            if (strcasecmp (text, "Melodic Minor (Asc)") == 0) return v = float (ascendingMelodicMinorScale), true;
+        }
         const int n = (int) (p.max - p.min) + 1;
         for (int i = 0; i < n; ++i)
             if (strcasecmp (text, p.choices[i]) == 0)
@@ -637,6 +643,8 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
         return false;
     while (*end == ' ')
         ++end;
+    if (p.id == ParamId::scale && *end != '\0')
+        return false;
     if (p.unit == Unit::lfoRate)
     {
         double beats = x;

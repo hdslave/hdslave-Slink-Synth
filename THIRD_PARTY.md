@@ -31,3 +31,15 @@ The desktop VST3 holds the same instrument and editor as the desktop CLAP. Two M
 | VST 3 SDK 3.8.0 | Copyright 2025 Steinberg Media Technologies GmbH. MIT license. The VST3 interfaces and the SDK base classes the wrapper builds on. [Source](https://github.com/steinbergmedia/vst3sdk) · [Licence](licenses/MIT-vst3-sdk.txt) |
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
+
+# The Windows build
+
+The Windows CLAP and VST3 are built with MinGW-w64 GCC and linked statically, so each DLL carries parts of the compiler's and MinGW-w64's runtime libraries. Ship these notices beside the Windows plug-ins, outside the plug-in bundles.
+
+| Component | Origin and use |
+|---|---|
+| GCC runtime libraries | The C++ standard library (libstdc++) and libgcc's support code. GPL-3.0 with the GCC Runtime Library Exception, which lets the compiled plug-in keep its own licence. [Exception](licenses/GCC-runtime-exception.txt) · [GPL-3.0](licenses/GPL-3.0.txt) |
+| MinGW-w64 runtime | The Windows C runtime's start-up code and helpers: gdtoa's number conversion, the printf-family formatting and, in the VST3, GUID constants. Zope Public License 2.1. The runtime notices collect those of the parts under other terms, gdtoa's among them, and also cover parts these DLLs do not use. `licenses/windows/MinGW-w64.txt` · `licenses/windows/MinGW-w64-runtime.txt` |
+| winpthreads | MinGW-w64's POSIX threads library, used by the C++ threads and mutexes. MIT licence with the notices of the code it derives from. `licenses/windows/winpthreads-COPYING.txt` |
+
+The texts in `licenses/windows/` are mingw-w64 14.0.0's `COPYING`, `COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt` and `mingw-w64-libraries/winpthreads/COPYING`. They apply only to the Windows build: the Windows release ZIPs carry them as `Slink/licenses/windows/`, and the SP-16 package does not copy them.

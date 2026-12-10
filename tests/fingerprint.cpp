@@ -7,6 +7,7 @@
 // stop and jumps, and other block sizes. Hashes hold for this toolchain and these flags (Melodee's build image, -O3
 // -mcpu=cortex-a55 -ffp-contract=fast): another compiler may round differently.
 #include <clap/clap.h>
+#include "../src/scales.h"
 
 #include <algorithm>
 #include <cmath>
@@ -207,6 +208,9 @@ std::vector<std::pair<std::string, double>> randomValues (uint32_t seed, const s
         double v = u (random);
         if (info.flags & CLAP_PARAM_IS_STEPPED)
             v = std::round (v);
+        // These fixtures predate the menu change. Keep their original tunings.
+        if (name == "Scale")
+            v = tbmpc::scaleFromVersion2 (int (v));
         if (std::find (skip.begin(), skip.end(), std::string (info.name)) == skip.end())
             out.push_back ({ info.name, v });
     }

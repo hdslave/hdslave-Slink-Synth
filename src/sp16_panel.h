@@ -1669,7 +1669,17 @@ private:
         const int slashX = rootChoices[rootIndex][1] ? 34 : 28;
         r.tile(controls::root,rootIndex,15,255);
         r.tile(controls::slash,0,slashX,255);
-        r.tile(controls::scaleName,int(value(scale)),slashX+9,255);
+        const int choice = int(value(scale)), scaleX = slashX+9;
+        if (isAddedMinorScale(choice))
+            r.label(scaleX,259,gridLeft+controls::scaleKey.w,scaleShortNames[choice],paper,rave::small);
+        else
+        {
+            // The original artwork still has the Folk and Japanese captions in their former slots.
+            int tile = choice;
+            if (choice == scaleFromVersion2(harmonicMinorScale)) tile = harmonicMinorScale;
+            if (choice == scaleFromVersion2(ascendingMelodicMinorScale)) tile = ascendingMelodicMinorScale;
+            r.tile(controls::scaleName,tile,scaleX,255);
+        }
         for (int i=0; i<int(std::size(banks)); ++i)
         {
             const int x = tabLeft+i*tabWidth;

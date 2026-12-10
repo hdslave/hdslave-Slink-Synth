@@ -15,7 +15,7 @@
 #include "lfo.h"
 
 #ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.9.25"
+#define TBMPC_VERSION "0.9.28"
 #endif
 
 namespace tbmpc
@@ -357,6 +357,12 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
 {
     if (p.kind == Kind::choice)
     {
+        if (p.id == ParamId::scale)
+        {
+            if (strcasecmp (text, "6-ED2") == 0) return v = float (scaleFromVersion2 (87)), true;
+            if (strcasecmp (text, "Bohlen-Pierce =") == 0) return v = float (scaleFromVersion2 (115)), true;
+            if (strcasecmp (text, "Melodic Minor (Asc)") == 0) return v = float (ascendingMelodicMinorScale), true;
+        }
         // Keep old desktop text accepted when importing automation or typed values.
         if (p.id == ParamId::glide && strcasecmp(text,"Glide") == 0) return v = 1.0f, true;
         if (p.id == ParamId::glide && strcasecmp(text,"Tick") == 0) return v = 0.0f, true;
@@ -387,6 +393,8 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
         return false;
     while (*end == ' ')
         ++end;
+    if (p.id == ParamId::scale && *end != '\0')
+        return false;
     if (p.unit == Unit::lfoRate)
     {
         double beats = x;

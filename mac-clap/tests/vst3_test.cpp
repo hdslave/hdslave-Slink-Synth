@@ -1418,6 +1418,44 @@ int main (int argc, char** argv)
         std::printf ("ok  a %zu-byte state crosses between CLAP and VST3 both ways, the same sound after\n", clapState.size());
     }
 
+    // 3b. A project the host opens: the adapter brings the host's copy of every value up to date inside setState, so
+    //     nothing follows the load, processing or not: no parameter restart (the CLAP build's rescan after a state
+    //     load is for CLAP hosts) and no dirty project.
+    if (section ("3b"))
+    {
+        auto project = initState;
+        ClapParam moved {};
+        {
+            ClapSynth clap;
+            for (const auto& p : clap.list)
+                if (!p.stepped() && p.max > p.min)
+                {
+                    moved = p;
+                    break;
+                }
+        }
+        CHECK (moved.max > moved.min);
+        setValue (project, moved.id, float (moved.min + 0.37 * (moved.max - moved.min)));
+        for (const bool active : { false, true })
+        {
+            VstSynth vst (active);
+            auto* units = query<IUnitInfo> (vst.component, IUnitInfo_iid);
+            programList (units); // the preset list is complete, and its own restart has gone out
+            units->release();
+            pumpMainThread (0.2);
+            const int restarts = vst.handler.restarts, dirty = vst.handler.dirty;
+            loadVst (vst, project);
+            CHECK (std::fabs (vst.controller->getParamNormalized (moved.id) - 0.37) < 1.0e-6);
+            for (int i = 0; i < 10; ++i)
+            {
+                if (active) processVst (vst, 512, {}, {}, nullptr);
+                pumpMainThread (0.03);
+            }
+            CHECK (vst.handler.restarts == restarts && vst.handler.dirty == dirty);
+        }
+        std::printf ("ok  a project the host opens: its values in the host's copy at once, then no restart and no dirty project\n");
+    }
+
     // 4. The factory presets as a host's program list, numbered in the order Slink lists them, and the selector.
     if (section ("4"))
     {
@@ -2055,10 +2093,13 @@ int main (int argc, char** argv)
             vstMouse (1, x, y - 8); // back to the first value
             vstMouse (2, x, y - 8);
             processVst (vst, 128, {}, {}, nullptr);
-            pumpMainThread (0.05);
+            for (int tick = 0; tick < 5 && vst.handler.edits.size() < 3; ++tick)
+                pumpMainThread (0.05);
             std::vector<VstPoint> echoes;
             for (const auto& [id, value] : vst.handler.edits)
                 if (id == ParamID (cutoff)) echoes.push_back ({ id, int32 (echoes.size()), value });
+            if (echoes.size() != 3)
+                std::fprintf (stderr, "8p: expected three cutoff edits, received %zu\n", echoes.size());
             CHECK (echoes.size() == 3 && echoes[0].value == echoes[2].value && echoes[0].value != echoes[1].value);
             vstMouse (0, x, y);
             vstMouse (1, x, y - 20);
@@ -2465,7 +2506,7 @@ int main (int argc, char** argv)
         cut.pop_back();
         CHECK(!tryLoadClap(clap,cut) && saveClap(clap)==mapped);
         auto future=initState;
-        uint32_t version=3;
+        uint32_t version=4;
         std::memcpy(future.data()+16,&version,sizeof(version));
         CHECK(!tryLoadClap(clap,future) && saveClap(clap)==mapped);
         auto legacy=initState;
