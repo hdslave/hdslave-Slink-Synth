@@ -105,20 +105,14 @@ inline float filterGain2AtRatio (int filter, float k, double spreadRatio, double
         const double im = w * (3.0 - w2);
         return (float) (1.0 / (re * re + im * im));
     }
-    // Twin Peak: 1 / ((1 + s / r)^4 + k) - 1 / ((1 + s)^4 + k)
-    auto lowPass = [&] (double u) {
-        const double u2 = u * u;
-        const double om = 1.0 - u2;
-        const double re = om * om - 4.0 * u2 + k;
-        const double im = 4.0 * u * om;
-        const double m = re * re + im * im;
-        return std::pair<double, double> { re / m, -im / m };
-    };
-    const auto hi = lowPass (w / spreadRatio);
-    const auto lo = lowPass (w);
-    const double dr = hi.first - lo.first;
-    const double di = hi.second - lo.second;
-    return (float) (dr * dr + di * di);
+    // Twin Peak: |1 / ((1 + s / r)^4 + k) - 1 / ((1 + s)^4 + k)|^2 = |z2 - z1|^2 / (|z1|^2 * |z2|^2)
+    const double u = w / spreadRatio;
+    const double u2 = u * u, om1 = 1.0 - u2;
+    const double r1 = om1 * om1 - 4.0 * u2 + k, i1 = 4.0 * u * om1;
+    const double w2 = w * w, om2 = 1.0 - w2;
+    const double r2 = om2 * om2 - 4.0 * w2 + k, i2 = 4.0 * w * om2;
+    const double dr = r2 - r1, di = i2 - i1;
+    return (float) ((dr * dr + di * di) / ((r1 * r1 + i1 * i1) * (r2 * r2 + i2 * i2)));
 }
 
 inline float filterGain2 (int filter, float k, float spreadOctaves, double w)
@@ -192,18 +186,42 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     }
     else
     {
-        // The highest point: for Twin Peak, the lower peak's (below the band's middle), whichever peak is taller.
+        // Twin Peak: gain(w) is strictly unimodal on (0, sqrt(spreadRatio)); binary-search peak and -3 dB lower edge.
         const double below = std::sqrt (spreadRatio);
-        for (int idx = 0; idx < points && at (idx) < below; ++idx)
+        const double invSpread = 1.0 / spreadRatio;
+        auto twinGainD = [=] (double w) {
+            const double u = w * invSpread;
+            const double u2 = u * u, om1 = 1.0 - u2;
+            const double r1 = om1 * om1 - 4.0 * u2 + k, i1 = 4.0 * u * om1;
+            const double w2 = w * w, om2 = 1.0 - w2;
+            const double r2 = om2 * om2 - 4.0 * w2 + k, i2 = 4.0 * w * om2;
+            const double dr = r2 - r1, di = i2 - i1;
+            return (dr * dr + di * di) / ((r1 * r1 + i1 * i1) * (r2 * r2 + i2 * i2));
+        };
+        int lim = (int) ((0.5 * (double) spreadOctaves * 0.3010299956639812 - from) / (to - from) * (points - 1));
+        if (lim < 0) lim = 0;
+        if (lim >= points) lim = points - 1;
+        while (lim + 1 < points && at (lim + 1) < below) ++lim;
+        while (lim > 0 && at (lim) >= below) --lim;
+        int lo = 0, hi = lim;
+        while (lo < hi)
         {
-            const double g = gainAt (at (idx));
-            if (g > best)
-                best = g, top = idx;
+            const int mid = (lo + hi) >> 1;
+            if (twinGainD (at (mid)) < twinGainD (at (mid + 1))) lo = mid + 1;
+            else hi = mid;
         }
+        top = lo;
+        best = (float) twinGainD (at (top));
         const double half = best * 0.5;
-        i = top;
-        while (i + step >= 0 && i + step < points && gainAt (at (i + step)) >= half)
-            i += step;
+        lo = 0;
+        hi = top;
+        while (lo < hi)
+        {
+            const int mid = (lo + hi) >> 1;
+            if ((float) twinGainD (at (mid)) >= half) hi = mid;
+            else lo = mid + 1;
+        }
+        i = lo;
     }
     const double half = best * 0.5;
     if (i + step < 0 || i + step >= points)
@@ -402,9 +420,153 @@ inline float clampParam (const Param& p, float v)
     return p.kind == Kind::continuous ? v : std::round (v);
 }
 
+#ifdef TBMPC_SP16
+namespace fmt
+{
+inline void writeText (char* dst, uint32_t size, const char* src)
+{
+    if (size == 0) return;
+    uint32_t i = 0;
+    while (i + 1 < size && src[i] != '\0')
+    {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
+}
+
+inline char* appendUint (char* out, char* end, uint32_t v)
+{
+    char tmp[12];
+    int n = 0;
+    do { tmp[n++] = (char) ('0' + (v % 10u)); v /= 10u; } while (v != 0u);
+    while (n > 0 && out < end) *out++ = tmp[--n];
+    return out;
+}
+
+inline char* appendLiteral (char* out, char* end, const char* s)
+{
+    while (*s && out < end) *out++ = *s++;
+    return out;
+}
+
+inline void writeInt (char* dst, uint32_t size, int v, bool plusSign, const char* suffix = "")
+{
+    if (size == 0) return;
+    char* out = dst;
+    char* const end = dst + size - 1;
+    uint32_t mag;
+    if (v < 0)
+    {
+        if (out < end) *out++ = '-';
+        mag = 0u - (uint32_t) v;
+    }
+    else
+    {
+        if (plusSign && out < end) *out++ = '+';
+        mag = (uint32_t) v;
+    }
+    out = appendUint (out, end, mag);
+    out = appendLiteral (out, end, suffix);
+    *out = '\0';
+}
+
+[[gnu::noinline, gnu::noclone]] inline void writeFixed (char* dst, uint32_t size, double val, int decimals, bool plusSign, const char* suffix)
+{
+    if (size == 0) return;
+    char* out = dst;
+    char* const end = dst + size - 1;
+    const bool neg = std::signbit (val);
+    if (neg)
+    {
+        if (out < end) *out++ = '-';
+    }
+    else if (plusSign && out < end)
+    {
+        *out++ = '+';
+    }
+    const double absVal = std::fabs (val);
+    const double scale = decimals == 0 ? 1.0 : decimals == 2 ? 100.0 : 1000.0;
+    // Match glibc snprintf's round-half-to-even (under default RN mode).
+    const uint32_t scaled = (uint32_t) std::llrint (absVal * scale);
+    if (decimals == 0)
+    {
+        out = appendUint (out, end, scaled);
+    }
+    else if (decimals == 2)
+    {
+        const uint32_t whole = scaled / 100u;
+        const uint32_t frac = scaled - whole * 100u;
+        out = appendUint (out, end, whole);
+        if (out < end) *out++ = '.';
+        if (out < end) *out++ = (char) ('0' + (frac / 10u));
+        if (out < end) *out++ = (char) ('0' + (frac % 10u));
+    }
+    else
+    {
+        const uint32_t whole = scaled / 1000u;
+        const uint32_t frac = scaled - whole * 1000u;
+        out = appendUint (out, end, whole);
+        if (out < end) *out++ = '.';
+        if (out < end) *out++ = (char) ('0' + (frac / 100u));
+        const uint32_t rem = frac % 100u;
+        if (out < end) *out++ = (char) ('0' + (rem / 10u));
+        if (out < end) *out++ = (char) ('0' + (rem % 10u));
+    }
+    out = appendLiteral (out, end, suffix);
+    *out = '\0';
+}
+
+inline void writeHex4 (char* dst, uint32_t size, unsigned v)
+{
+    if (size == 0) return;
+    static constexpr char hex[] = "0123456789abcdef";
+    char* out = dst;
+    char* const end = dst + size - 1;
+    for (int shift = 12; shift >= 0 && out < end; shift -= 4)
+        *out++ = hex[(v >> shift) & 15u];
+    *out = '\0';
+}
+} // namespace fmt
+#endif
+
 inline void formatParam (const Param& p, float v, char* text, uint32_t size, const TextContext& context = {})
 {
     v = clampParam (p, v);
+#ifdef TBMPC_SP16
+    switch (p.unit)
+    {
+        case Unit::semitones: fmt::writeFixed (text, size, (double) v, 2, true, " st"); break;
+        case Unit::cutoffHz:
+        {
+            const float hz = cutoffHz (v, context);
+            if (hz < 1000.0f) fmt::writeFixed (text, size, (double) hz, 0, false, " Hz");
+            else fmt::writeFixed (text, size, (double) (hz / 1000.0f), 2, false, " kHz");
+            break;
+        }
+        case Unit::percent: fmt::writeFixed (text, size, (double) (v * 100.0f), 0, false, " %"); break;
+        case Unit::decay:
+        {
+            const float s = decaySeconds (v);
+            if (s < 1.0f) fmt::writeFixed (text, size, (double) (s * 1000.0f), 0, false, " ms");
+            else fmt::writeFixed (text, size, (double) s, 2, false, " s");
+            break;
+        }
+        case Unit::lfoRate:
+            if (const auto* detent = lfoDetent (v))
+                fmt::writeText (text, size, detent->label);
+            else
+                fmt::writeFixed (text, size, 1.0 / (double) v, 3, false, " beat");
+            break;
+        case Unit::octaves: fmt::writeFixed (text, size, (double) v, 2, false, " oct"); break;
+        case Unit::slideTime: fmt::writeFixed (text, size, (double) (slideSeconds (v) * 3000.0f), 0, false, " ms"); break;
+        case Unit::seedHex: fmt::writeHex4 (text, size, (unsigned) v); break;
+        case Unit::signedInt: fmt::writeInt (text, size, (int) v, true); break;
+        case Unit::plainInt: fmt::writeInt (text, size, (int) v, false); break;
+        case Unit::choice: fmt::writeText (text, size, p.choices[(int) v]); break;
+        case Unit::button: fmt::writeText (text, size, v >= 0.5f ? "Pressed" : "Press"); break;
+    }
+#else
     switch (p.unit)
     {
         case Unit::semitones: std::snprintf (text, size, "%+.2f st", v); break;
@@ -437,6 +599,7 @@ inline void formatParam (const Param& p, float v, char* text, uint32_t size, con
         case Unit::choice: std::snprintf (text, size, "%s", p.choices[(int) v]); break;
         case Unit::button: std::snprintf (text, size, "%s", v >= 0.5f ? "Pressed" : "Press"); break;
     }
+#endif
 }
 
 // Reads text as formatParam writes it (units optional); a choice by its name or its number; the seed in hex.

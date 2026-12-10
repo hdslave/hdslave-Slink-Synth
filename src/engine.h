@@ -125,6 +125,9 @@ public:
     }
 
     // A parameter's value, from the frame the next render starts.
+#if defined(TBMPC_SP16) && defined(__arm__)
+    [[gnu::section(".text.hot.engine_set")]]
+#endif
     void set (uint32_t id, float v)
     {
         if (id >= ParamId::count)
@@ -174,6 +177,7 @@ public:
 
     // For the screen: the pattern, and whether the host's clock is moving it (TB-3PO mode, the host playing).
     void useStepEdits(const sp16::SeedEdits& edits) { seq.useStepEdits(edits); }
+    void refreshStepEdits() { seq.refreshStepEdits(); }
     const Tb3po& sequencer() const { return seq; }
     float filterEnvelope() const { return voice.filterEnvelope(); }
     bool running() const { return playing && ! notesMode; }
@@ -353,6 +357,9 @@ public:
     // The host's transport at the start of a process call of `frames`. barBeats: quarter notes in a bar. The tempo is
     // held to 1 - 1000 BPM: a host's absurd tempo (0.0001, or infinite) would otherwise make the gate timers
     // overflow, or every clock due at once, forever.
+#if defined(TBMPC_SP16) && defined(__arm__)
+    [[gnu::section(".text.hot.engine_transport")]]
+#endif
     void transport (bool isPlaying, double beats, double bpm, double barBeats, uint32_t frames)
     {
         const auto beatRate = [&] { return (std::isnan (bpm) ? 120.0 : std::clamp (bpm, minBpm, maxBpm)) / 60.0 / rate; };
@@ -607,7 +614,12 @@ private:
             changed |= 1u << 0;
     }
 
-    [[gnu::noinline]] void clock (int64_t k)
+#if defined(TBMPC_SP16) && defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.engine_clock")]]
+#else
+    [[gnu::noinline]]
+#endif
+    void clock (int64_t k)
     {
         clockedAt = (int64_t) frameCount;
         clockedReset = resetClock (k);
@@ -728,22 +740,27 @@ private:
         return x;
     }
 
-    // Hot per-block transport/timing state packed first, immediately followed by Voice's hot lines.
+    // Hot per-block transport/timing state packed onto three exact 32 B cache lines.
+    // Line 0 (32 B): transport position & grid
     double perFrame = 0.0, position = 0.0, convertedBpm = std::numeric_limits<double>::quiet_NaN(), cachedStepBeats = clockDivBeats[0];
+    // Line 1 (32 B): frame & clock counters
     uint64_t frameCount = 0; // frames rendered since prepare()
     int64_t lastClock = -1;
-    double bar = 4.0, rate = 48000.0;
-    uint32_t gateOffIn = 0, padOffIn = 0, shortOffIn = 0, lastBlock = 0;
+    double bar = 4.0;
+    uint32_t gateOffIn = 0, lastBlock = 0;
+    // Line 2 (20 B -> padded to 32 B before Voice): flags & swing
     uint32_t changed = 0; // values to tell the host: bit 0 the seed, bit 1 Seed Mode
     float cachedSwing = 0.0f;
     bool playing = false, regridWanted = false, gateOffPending = false, regenPressed = false, notesMode = false;
     bool padWanted = false, padHasVoice = false, padOffPending = false, shortOffPending = false, clockedReset = false;
     bool cachedSwung = true;
-    Voice voice;
+    alignas(32) Voice voice;
     alignas(32) Tb3po seq;
     // Cold transport / parameter / MIDI-stack / Seed Back state.
+    double rate = 48000.0;
     double reached = -1.0e300; // the furthest place the clocks got to while the place stepped back (a hold); none
     int64_t clockedAt = 0;   // the frame the last clock came on
+    uint32_t padOffIn = 0, shortOffIn = 0;
     uint32_t draws = 0;
     float knob[ParamId::count] {};
     int transposeKnob = 0, midiTranspose = 0;

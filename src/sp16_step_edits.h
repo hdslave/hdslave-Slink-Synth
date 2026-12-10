@@ -78,6 +78,7 @@ public:
         }
         markSeed(seed);
         version.fetch_add(1,std::memory_order_release);
+        if (projectEditSeq) projectEditSeq->fetch_add(1,std::memory_order_release);
         return true;
     }
     StepEdits forSeed(uint16_t seed) const
@@ -124,6 +125,7 @@ private:
     std::unique_ptr<std::atomic<uint32_t>[]> used;
 public:
     std::atomic<int> notification{-1};
+    std::atomic<uint32_t>* projectEditSeq = nullptr;
     std::array<float,paramCount> recallValues{};
 private:
     void markSeed(uint16_t seed)
@@ -139,9 +141,14 @@ private:
 class StepEditProject
 {
 public:
+    StepEditProject()
+    {
+        for (auto& b : banks) b.projectEditSeq = &editSeq;
+    }
     bool initialize(uint32_t recall) { return banks[0].prepare({},recall); }
     SeedEdits& editor() { return banks[editorIndex]; }
     SeedEdits& audio() { return banks[audioIndex]; }
+    uint32_t editSequence() const { return editSeq.load(std::memory_order_relaxed); }
     bool stage(const SeedEdits::Records& records,uint32_t recall,const float* values)
     {
         if (!banks[spare].prepare(records,recall)) return false;
@@ -154,14 +161,19 @@ public:
         spare=middle.exchange(editorIndex|pending,std::memory_order_acq_rel)&3u;
         banks[spare].discard();
     }
-    void receive()
+    bool receive()
     {
         if (middle.load(std::memory_order_relaxed)&pending)
+        {
             audioIndex=middle.exchange(audioIndex,std::memory_order_acq_rel)&3u;
+            return true;
+        }
+        return false;
     }
 private:
     static constexpr unsigned pending=4;
     std::atomic<unsigned> middle{2};
+    std::atomic<uint32_t> editSeq{0};
     unsigned audioIndex=0, editorIndex=0, spare=1;
     std::array<SeedEdits,3> banks;
 };

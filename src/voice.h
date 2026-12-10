@@ -381,6 +381,9 @@ public:
     }
 
 #ifdef TBMPC_SP16
+#if defined(__arm__)
+    [[gnu::section(".text.hot.voice_render")]]
+#endif
     void render (float* __restrict left, float* __restrict right, uint32_t frames, uint64_t firstFrame)
     {
         uint32_t i = 0;
@@ -407,11 +410,11 @@ public:
                 if (pitchMod || cutoffMod)
                     produced = renderLfoChunk (left + i, chunk, firstFrame + i, pitchMod, cutoffMod, driveOn);
                 else if (filterKind == filter303)
-                    produced = renderChunk<filter303> (left + i, chunk, nullptr, nullptr, driveOn);
+                    produced = renderChunk303 (left + i, chunk, nullptr, nullptr, driveOn);
                 else if (filterKind == filter18dB)
-                    produced = renderChunk<filter18dB> (left + i, chunk, nullptr, nullptr, driveOn);
+                    produced = renderChunk18dB (left + i, chunk, nullptr, nullptr, driveOn);
                 else
-                    produced = renderChunk<filterTwinPeak> (left + i, chunk, nullptr, nullptr, driveOn);
+                    produced = renderChunkTwinPeak (left + i, chunk, nullptr, nullptr, driveOn);
 
                 if (driveOn)
                     applyDriveAndClip (left + i, produced);
@@ -422,10 +425,67 @@ public:
             else if (meg != 0.0f || sweep != 0.0f
                      || (sliding && (moving || dirty || noteGlide || glide303() || slideEndCv < slideStartCv)))
             {
-                left[i] = 0.0f;
-                idle();
-                ++i;
-                ++tick;
+                if (! sliding)
+                {
+                    if (! filterClean)
+                    {
+                        s1 = s2 = s3 = s4 = t1 = t2 = t3 = t4 = 0.0f;
+                        filterClean = true;
+                    }
+                    const uint32_t untilCtrl = (! dirty && ! moving) ? (frames - i) : (8u - (tick & 7u));
+                    const uint32_t chunk = (frames - i) < untilCtrl ? (frames - i) : untilCtrl;
+                    float megL = meg;
+                    float sweepL = sweep;
+                    const float megDec = megDecay;
+                    const float swpC = sweepCoeff;
+                    constexpr float envFloor = 1.0e-6f;
+                    uint32_t done = 0;
+                    if (sweepL == 0.0f)
+                    {
+                        while (done < chunk && megL != 0.0f)
+                        {
+                            megL *= megDec;
+                            if (megL < envFloor)
+                                megL = 0.0f;
+                            ++done;
+                        }
+                    }
+                    else if (megL == 0.0f)
+                    {
+                        while (done < chunk && sweepL != 0.0f)
+                        {
+                            sweepL -= sweepL * swpC;
+                            if (std::fabs (sweepL) < envFloor)
+                                sweepL = 0.0f;
+                            ++done;
+                        }
+                    }
+                    else
+                    {
+                        while (done < chunk && (megL != 0.0f || sweepL != 0.0f))
+                        {
+                            megL *= megDec;
+                            if (megL < envFloor)
+                                megL = 0.0f;
+                            sweepL -= sweepL * swpC;
+                            if (std::fabs (sweepL) < envFloor)
+                                sweepL = 0.0f;
+                            ++done;
+                        }
+                    }
+                    meg = megL;
+                    sweep = sweepL;
+                    zeroBuffer (left + i, done);
+                    i += done;
+                    tick += done;
+                }
+                else
+                {
+                    left[i] = 0.0f;
+                    idle();
+                    ++i;
+                    ++tick;
+                }
             }
             else
             {
@@ -623,7 +683,12 @@ private:
     // --- The knobs ---
     enum Smoothed { tune, cutBase, envDepth, reso, makeup, gain, accentAmount, drivePre, drivePost, driveWet, spreadMul, pitchDepth, cutoffDepth, smoothed };
 
-    [[gnu::noinline]] void retarget()
+#if defined(TBMPC_SP16) && defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.voice_retarget")]]
+#else
+    [[gnu::noinline]]
+#endif
+    void retarget()
     {
         // Env Mod: more sweep, and a lower floor under it.
         const float envMod = knob[ParamId::envMod];
@@ -794,7 +859,12 @@ private:
 
     static constexpr uint32_t lfoTileMax = 16;
 
-    [[gnu::noinline]] uint32_t renderLfoChunk (float* __restrict out, uint32_t chunk, uint64_t startFrame,
+#if defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.voice_lfo_chunk")]]
+#else
+    [[gnu::noinline]]
+#endif
+    uint32_t renderLfoChunk (float* __restrict out, uint32_t chunk, uint64_t startFrame,
                                                bool pitchMod, bool cutoffMod, bool driveOn)
     {
         LfoPlan plan {};
@@ -844,11 +914,11 @@ private:
             }
             uint32_t got;
             if (filterKind == filter303)
-                got = renderChunk<filter303> (out + done, sub, pPtr, cPtr, driveOn);
+                got = renderChunk303 (out + done, sub, pPtr, cPtr, driveOn);
             else if (filterKind == filter18dB)
-                got = renderChunk<filter18dB> (out + done, sub, pPtr, cPtr, driveOn);
+                got = renderChunk18dB (out + done, sub, pPtr, cPtr, driveOn);
             else
-                got = renderChunk<filterTwinPeak> (out + done, sub, pPtr, cPtr, driveOn);
+                got = renderChunkTwinPeak (out + done, sub, pPtr, cPtr, driveOn);
             done += got;
             if (got < sub)
                 break;
@@ -923,7 +993,12 @@ private:
         return vmulq_f32 (x, g);
     }
 
-    [[gnu::noinline]] static void evalOneLfoTile (const LfoClock::Chunk& chunk, const LfoChan& c,
+#if defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.voice_lfo")]]
+#else
+    [[gnu::noinline]]
+#endif
+    static void evalOneLfoTile (const LfoClock::Chunk& chunk, const LfoChan& c,
                                                   uint32_t k0, uint32_t n, float* __restrict dst)
     {
         const DspConsts* dc = dspConstsPtr();
@@ -935,76 +1010,121 @@ private:
         const double lfoPhase = c.basePhase;
         const double lfoBeat = c.baseBeat;
         const double lfoCycles = c.cycles;
-        for (uint32_t off = 0; off < n; off += 4)
+        if (__builtin_expect (fastPos, 1))
         {
-            const uint32_t m = (n - off) < 4u ? (n - off) : 4u;
-            float cyc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            if (__builtin_expect (fastPos, 1))
+            const uint32_t e0 = static_cast<uint32_t> (chunk.elapsed0) + k0;
+            double p = lfoPhase + ((clkBeat + static_cast<double> (e0) * clkStep) - lfoBeat) * lfoCycles;
+            const double pStep = clkStep * lfoCycles;
+            #pragma GCC unroll 1
+            for (uint32_t j = 0; j < n; ++j)
             {
-                const uint32_t e0 = static_cast<uint32_t> (chunk.elapsed0) + k0 + off;
-                #pragma GCC unroll 1
-                for (uint32_t j = 0; j < m; ++j)
-                {
-                    const double b = clkBeat + static_cast<double> (e0 + j) * clkStep;
-                    const double p = lfoPhase + (b - lfoBeat) * lfoCycles;
-                    cyc[j] = static_cast<float> (p - static_cast<double> (static_cast<int32_t> (p + bias)));
-                }
+                dst[j] = static_cast<float> (p - static_cast<double> (static_cast<int32_t> (p + bias)));
+                p += pStep;
             }
-            else
+        }
+        else
+        {
+            #pragma GCC unroll 1
+            for (uint32_t j = 0; j < n; ++j)
             {
-                #pragma GCC unroll 1
-                for (uint32_t j = 0; j < m; ++j)
-                {
-                    const double b = chunk.beatAtOffset (k0 + off + j);
-                    const double p = lfoPhase + (b - lfoBeat) * lfoCycles;
-                    cyc[j] = static_cast<float> (p - ToneLfo::wholeCycleOf (p + bias));
-                }
+                const double b = chunk.beatAtOffset (k0 + j);
+                const double p = lfoPhase + (b - lfoBeat) * lfoCycles;
+                dst[j] = static_cast<float> (p - ToneLfo::wholeCycleOf (p + bias));
             }
-            const float32x4_t vCyc = vld1q_f32 (cyc);
-            float32x4_t res;
-            switch (c.shape)
+        }
+        for (uint32_t j = n; j < ((n + 3u) & ~3u); ++j)
+            dst[j] = 0.0f;
+
+        switch (c.shape)
+        {
+            case LfoShape::sine:
             {
-                case LfoShape::sine:
+                const float32x4_t kS = vld1q_f32 (&dc->s3);
+                const float32x4_t vHalfC = vdupq_n_f32 (0.5f);
+                const uint32x4_t vSignMask = vdupq_n_u32 (0x80000000u);
+                const float32x4_t vTwoPi = vdupq_n_f32 (dc->twoPi);
+                const float32x4_t vOne = vdupq_n_f32 (1.0f);
+                const float32x4_t vS3 = vdupq_lane_f32 (vget_low_f32 (kS), 0);
+                const float32x4_t vS5 = vdupq_lane_f32 (vget_low_f32 (kS), 1);
+                const float32x4_t vS7 = vdupq_lane_f32 (vget_high_f32 (kS), 0);
+                const float32x2_t kS79 = vget_high_f32 (kS);
+                #pragma GCC unroll 1
+                for (uint32_t off = 0; off < n; off += 4)
                 {
-                    const float32x4_t kS = vld1q_f32 (&dc->s3);
+                    const float32x4_t vCyc = vld1q_f32 (dst + off);
                     const float32x4_t vHalf = vabsq_f32 (vCyc);
-                    const float32x4_t vFolded = vminq_f32 (vHalf, vsubq_f32 (vdupq_n_f32 (0.5f), vHalf));
-                    const float32x4_t vSigned = vbslq_f32 (vdupq_n_u32 (0x80000000u), vCyc, vFolded);
-                    const float32x4_t vX = vmulq_f32 (vdupq_n_f32 (dc->twoPi), vSigned);
+                    const float32x4_t vFolded = vminq_f32 (vHalf, vsubq_f32 (vHalfC, vHalf));
+                    const float32x4_t vSigned = vbslq_f32 (vSignMask, vCyc, vFolded);
+                    const float32x4_t vX = vmulq_f32 (vTwoPi, vSigned);
                     const float32x4_t vX2 = vmulq_f32 (vX, vX);
-                    float32x4_t vP = vmlaq_lane_f32 (vdupq_lane_f32 (vget_high_f32 (kS), 0), vX2, vget_high_f32 (kS), 1);
-                    vP = vmlaq_f32 (vdupq_lane_f32 (vget_low_f32 (kS), 1), vX2, vP);
-                    vP = vmlaq_f32 (vdupq_lane_f32 (vget_low_f32 (kS), 0), vX2, vP);
-                    vP = vmlaq_f32 (vdupq_n_f32 (1.0f), vX2, vP);
-                    res = vmulq_f32 (vX, vP);
-                    break;
+                    float32x4_t vP = vmlaq_lane_f32 (vS7, vX2, kS79, 1);
+                    vP = vmlaq_f32 (vS5, vX2, vP);
+                    vP = vmlaq_f32 (vS3, vX2, vP);
+                    vP = vmlaq_f32 (vOne, vX2, vP);
+                    vst1q_f32 (dst + off, vmulq_f32 (vX, vP));
                 }
-                case LfoShape::triangle:
-                {
-                    const float32x4_t vFour = vdupq_n_f32 (4.0f);
-                    const float32x4_t c4 = vmulq_f32 (vCyc, vFour);
-                    const float32x4_t mid = vsubq_f32 (vdupq_n_f32 (2.0f), c4);
-                    const float32x4_t hi = vsubq_f32 (c4, vFour);
-                    res = vbslq_f32 (neonVcgtq (vdupq_n_f32 (0.75f), vCyc), mid, hi);
-                    res = vbslq_f32 (neonVcgtq (vdupq_n_f32 (0.25f), vCyc), c4, res);
-                    break;
-                }
-                case LfoShape::square:
-                    res = vbslq_f32 (neonVcgtq (vdupq_n_f32 (0.5f), vCyc), vdupq_n_f32 (1.0f), vdupq_n_f32 (-1.0f));
-                    break;
-                case LfoShape::rampUp:
-                    res = vsubq_f32 (vmulq_f32 (vdupq_n_f32 (2.0f), vCyc), vdupq_n_f32 (1.0f));
-                    break;
-                case LfoShape::rampDown:
-                default:
-                    res = vsubq_f32 (vdupq_n_f32 (1.0f), vmulq_f32 (vdupq_n_f32 (2.0f), vCyc));
-                    break;
+                break;
             }
-            vst1q_f32 (dst + off, res);
+            case LfoShape::triangle:
+            {
+                const float32x4_t vFour = vdupq_n_f32 (4.0f);
+                const float32x4_t vTwo = vdupq_n_f32 (2.0f);
+                const float32x4_t v075 = vdupq_n_f32 (0.75f);
+                const float32x4_t v025 = vdupq_n_f32 (0.25f);
+                #pragma GCC unroll 1
+                for (uint32_t off = 0; off < n; off += 4)
+                {
+                    const float32x4_t vCyc = vld1q_f32 (dst + off);
+                    const float32x4_t c4 = vmulq_f32 (vCyc, vFour);
+                    const float32x4_t mid = vsubq_f32 (vTwo, c4);
+                    const float32x4_t hi = vsubq_f32 (c4, vFour);
+                    float32x4_t res = vbslq_f32 (neonVcgtq (v075, vCyc), mid, hi);
+                    res = vbslq_f32 (neonVcgtq (v025, vCyc), c4, res);
+                    vst1q_f32 (dst + off, res);
+                }
+                break;
+            }
+            case LfoShape::square:
+            {
+                const float32x4_t vHalf = vdupq_n_f32 (0.5f);
+                const float32x4_t vOne = vdupq_n_f32 (1.0f);
+                const float32x4_t vNegOne = vdupq_n_f32 (-1.0f);
+                #pragma GCC unroll 1
+                for (uint32_t off = 0; off < n; off += 4)
+                {
+                    const float32x4_t vCyc = vld1q_f32 (dst + off);
+                    vst1q_f32 (dst + off, vbslq_f32 (neonVcgtq (vHalf, vCyc), vOne, vNegOne));
+                }
+                break;
+            }
+            case LfoShape::rampUp:
+            {
+                const float32x4_t vTwo = vdupq_n_f32 (2.0f);
+                const float32x4_t vOne = vdupq_n_f32 (1.0f);
+                #pragma GCC unroll 1
+                for (uint32_t off = 0; off < n; off += 4)
+                    vst1q_f32 (dst + off, vsubq_f32 (vmulq_f32 (vTwo, vld1q_f32 (dst + off)), vOne));
+                break;
+            }
+            case LfoShape::rampDown:
+            default:
+            {
+                const float32x4_t vTwo = vdupq_n_f32 (2.0f);
+                const float32x4_t vOne = vdupq_n_f32 (1.0f);
+                #pragma GCC unroll 1
+                for (uint32_t off = 0; off < n; off += 4)
+                    vst1q_f32 (dst + off, vsubq_f32 (vOne, vmulq_f32 (vTwo, vld1q_f32 (dst + off))));
+                break;
+            }
         }
     }
 #else
-    [[gnu::noinline]] static void evalOneLfoTile (const LfoClock::Chunk& chunk, const LfoChan& c,
+#if defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.voice_lfo")]]
+#else
+    [[gnu::noinline]]
+#endif
+    static void evalOneLfoTile (const LfoClock::Chunk& chunk, const LfoChan& c,
                                                   uint32_t k0, uint32_t n, float* __restrict dst)
     {
         for (uint32_t j = 0; j < n; ++j)
@@ -1015,7 +1135,12 @@ private:
     }
 #endif
 
-    [[gnu::noinline]] void applyDriveAndClip (float* __restrict buf, uint32_t count)
+#if defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.voice_drive")]]
+#else
+    [[gnu::noinline]]
+#endif
+    void applyDriveAndClip (float* __restrict buf, uint32_t count)
     {
         const float pre = smooth[drivePre];
         const float post = smooth[drivePost];
@@ -1131,14 +1256,49 @@ private:
         clipIntegralValid = valid;
     }
 
-    [[gnu::noinline]] void updateDt()
+#if defined(__arm__)
+    [[gnu::noinline, gnu::section(".text.hot.voice_dt")]]
+#else
+    [[gnu::noinline]]
+#endif
+    void updateDt()
     {
         dt = minFinite (exp2Fast (logBaseOverRate + pitchOct + smooth[tune]), 0.45f);
         tuneMoved = false;
     }
 
+#if defined(__arm__)
+    [[gnu::noinline, gnu::noclone, gnu::section(".text.hot.voice_chunk0")]]
+#else
+    [[gnu::noinline, gnu::noclone]]
+#endif
+    uint32_t renderChunk303 (float* __restrict out, uint32_t frames, const float* __restrict pBuf, const float* __restrict cBuf, bool driveOn)
+    {
+        return renderChunk<filter303> (out, frames, pBuf, cBuf, driveOn);
+    }
+
+#if defined(__arm__)
+    [[gnu::noinline, gnu::noclone, gnu::section(".text.hot.voice_chunk1")]]
+#else
+    [[gnu::noinline, gnu::noclone]]
+#endif
+    uint32_t renderChunk18dB (float* __restrict out, uint32_t frames, const float* __restrict pBuf, const float* __restrict cBuf, bool driveOn)
+    {
+        return renderChunk<filter18dB> (out, frames, pBuf, cBuf, driveOn);
+    }
+
+#if defined(__arm__)
+    [[gnu::noinline, gnu::noclone, gnu::section(".text.hot.voice_chunk2")]]
+#else
+    [[gnu::noinline, gnu::noclone]]
+#endif
+    uint32_t renderChunkTwinPeak (float* __restrict out, uint32_t frames, const float* __restrict pBuf, const float* __restrict cBuf, bool driveOn)
+    {
+        return renderChunk<filterTwinPeak> (out, frames, pBuf, cBuf, driveOn);
+    }
+
     template <int Kind>
-    [[gnu::noinline, gnu::noclone]] uint32_t renderChunk (float* __restrict out, uint32_t frames,
+    [[gnu::always_inline]] uint32_t renderChunk (float* __restrict out, uint32_t frames,
                                                           const float* __restrict pBuf, const float* __restrict cBuf,
                                                           bool driveOn)
     {
@@ -1978,24 +2138,32 @@ private:
         return x2 * (0.5f - x2 * (1.0f / 27.0f));
     }
 
-    // Silent-check & control header packed onto the first 32 B cache line of Voice.
+    // Line 0 (32 B exact): Silent-check & control header.
     uint32_t tick = 0;
     float meg = 0.0f, veg = 0.0f, sweep = 0.0f;
     int filterKind = filter303;
     bool gateOpen = false, dirty = true, moving = false, sliding = false;
     bool filterClean = true, megAttacking = false, vegAttacking = false, accentOn = false;
     bool square = false, tuneMoved = true, noteGlide = false, driving = false;
-    // Active per-sample DSP state packed right behind it (~6 Cortex-A9 32 B cache lines).
-    bool clipIntegralValid = false, sharedLfoWave = true, glide303Mode = false;
-    float phase = 0.0f, dt = 0.0f;
+    // Line 1 (32 B exact): LfoClock (touched every block by Engine::transport).
+    alignas(32) LfoClock lfoClock;
+    // Line 2 (32 B exact): Core oscillator, 303/18dB ladder state, and sustain decay rates.
+    alignas(32) float phase = 0.0f;
+    float dt = 0.0f;
+    float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
+    float megDecay = 0.0f, vegDecay = 0.0f;
+    // Line 3 (32 B exact): Envelope/pitch coefficients.
+    float sweepCoeff = 0.0f, megAttack = 0.0f, vegAttack = 0.0f, vegRelease = 0.0f;
+    float decayKnob = 0.0f, accentDecay = 0.0f, pitchOct = 0.0f, logBaseOverRate = 0.0f;
+    // Lines 4-5 (64 B exact): Smoothed parameters + ADAA clip state + mode flags.
     float smooth[smoothed] {};
-    float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f, t4 = 0.0f;
     float clipIn = 0.0f, lastClipIntegral = 0.0f;
-    float megAttack = 0.0f, megDecay = 0.0f, decayKnob = 0.0f, accentDecay = 0.0f;
-    float vegAttack = 0.0f, vegDecay = 0.0f, vegRelease = 0.0f, sweepCoeff = 0.0f, glideCoeff = 0.0f;
-    float pitchOct = 0.0f, targetOct = 0.0f, logBaseOverRate = 0.0f;
+    bool clipIntegralValid = false, sharedLfoWave = true, glide303Mode = false;
+    // Line 6 (24 B, only touched by Twin Peak or slides): second ladder + glide state.
+    alignas(32) float t1 = 0.0f;
+    float t2 = 0.0f, t3 = 0.0f, t4 = 0.0f;
+    float glideCoeff = 0.0f, targetOct = 0.0f;
     // Warm LFO & applet slide state (only read when LFOs or applet slide are active).
-    LfoClock lfoClock;
     ToneLfo pitchLfo, cutoffLfo;
     double ticksPerFrame = 0.0;
     int32_t slideStartCv = 0, slideEndCv = 0;

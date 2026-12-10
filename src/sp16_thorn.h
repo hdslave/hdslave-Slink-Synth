@@ -464,24 +464,49 @@ private:
 #endif
     }
 
-    // Fast RLE literal-run decode: 4px unroll without ARMv7 SLP stack-spilling + explicit 0..3 tail.
+    // Fast RLE literal-run decode: 12-insn Thumb-2 strd 4px loop + explicit 0..3 tail.
     [[gnu::always_inline]] static inline Ink* decodeLiteral(Ink* __restrict dst, const unsigned char* __restrict src,
                                                             const uint32_t* __restrict palette, uint32_t len)
     {
-        Ink* const end4 = dst + (len & ~3u);
-        while (dst < end4)
+        if (len >= 4u)
         {
-            const Ink p0 = palette[src[0]];
-            const Ink p1 = palette[src[1]];
-            const Ink p2 = palette[src[2]];
-            const Ink p3 = palette[src[3]];
-            src += 4;
-            dst[0] = p0; dst[1] = p1;
-#if defined(TBMPC_SP16) && defined(__arm__)
-            asm("" : "+r"(dst));
+            uint32_t blocks = len >> 2;
+#if defined(TBMPC_SP16) && defined(__thumb2__)
+            uint32_t t0, t1, t2, t3;
+            asm volatile (
+                "1:\n\t"
+                "ldrb %[t0], [%[src]], #4\n\t"
+                "ldrb %[t1], [%[src], #-3]\n\t"
+                "ldrb %[t2], [%[src], #-2]\n\t"
+                "ldrb %[t3], [%[src], #-1]\n\t"
+                "ldr  %[t0], [%[pal], %[t0], lsl #2]\n\t"
+                "ldr  %[t1], [%[pal], %[t1], lsl #2]\n\t"
+                "ldr  %[t2], [%[pal], %[t2], lsl #2]\n\t"
+                "ldr  %[t3], [%[pal], %[t3], lsl #2]\n\t"
+                "strd %[t0], %[t1], [%[dst]], #8\n\t"
+                "strd %[t2], %[t3], [%[dst]], #8\n\t"
+                "subs %[cnt], %[cnt], #1\n\t"
+                "bne  1b\n\t"
+                : [dst] "+r" (dst), [src] "+r" (src), [cnt] "+r" (blocks),
+                  [t0] "=&r" (t0), [t1] "=&r" (t1), [t2] "=&r" (t2), [t3] "=&r" (t3)
+                : [pal] "r" (palette)
+                : "cc", "memory"
+            );
+#else
+            do
+            {
+                const Ink p0 = palette[src[0]];
+                const Ink p1 = palette[src[1]];
+                const Ink p2 = palette[src[2]];
+                const Ink p3 = palette[src[3]];
+                dst[0] = p0;
+                dst[1] = p1;
+                dst[2] = p2;
+                dst[3] = p3;
+                src += 4;
+                dst += 4;
+            } while (--blocks);
 #endif
-            dst[2] = p2; dst[3] = p3;
-            dst += 4;
         }
         const uint32_t rem = len & 3u;
         if (rem)
@@ -1047,39 +1072,72 @@ private:
                 data += (code & 128) ? 1 : len;
                 col += len;
             }
-        for (int row = firstRow; row < rowEnd; ++row)
+        const int w = img.w;
+        const int stride = r.w;
+        Ink* rowDest = r.px + (firstRow + y) * stride + x;
+        for (int row = firstRow; row < rowEnd; ++row, rowDest += stride)
         {
-            Ink* __restrict dest = r.px + (row + y) * r.w + x;
-            for (int col = 0; col < img.w;)
+            Ink* __restrict dst = rowDest;
+            Ink* const rowEndPtr = dst + w;
+            while (dst < rowEndPtr)
             {
-                const int code = *data++, len = (code & 127) + 1;
-                if (code & 128)
+                const uint32_t code = *data++;
+                const uint32_t len = (code & 127u) + 1u;
+                if (code & 128u)
                 {
                     const Ink color = palette[*data++];
                     const unsigned alpha = color >> 24;
-                    if (alpha == 255u)
+                    if (alpha == 0u)
                     {
-                        for (int i = 0; i < len; ++i) dest[col + i] = color;
+                        dst += len;
                     }
-                    else if (alpha)
+                    else if (alpha == 255u)
                     {
-                        const unsigned a4 = (alpha + 8u) / 17u;
-                        for (int i = 0; i < len; ++i)
-                            dest[col + i] = Raster::composite(dest[col + i], color, a4);
+                        dst = fillRepeat(dst, len, color);
+                    }
+                    else
+                    {
+                        const unsigned a4 = ((alpha + 8u) * 241u) >> 12;
+                        const unsigned b = 15u - a4;
+                        const uint32_t preRB = (color & 0x00ff00ffu) * a4 + 0x00080008u;
+                        const uint32_t preG  = ((color >> 8) & 255u) * a4 + 8u;
+                        Ink* const runEnd = dst + len;
+                        do
+                        {
+                            const Ink d = *dst;
+                            const uint32_t rb = preRB + (d & 0x00ff00ffu) * b;
+                            const uint32_t g  = preG  + ((d >> 8) & 255u) * b;
+                            *dst++ = 0xff000000u
+                                   | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                                   | ((g * 17u + (g >> 4)) & 0xff00u);
+                        } while (dst < runEnd);
                     }
                 }
                 else
                 {
-                    for (int i = 0; i < len; ++i)
-                    {
-                        const Ink color = palette[data[i]];
-                        const unsigned alpha = color >> 24;
-                        if (alpha == 255u) dest[col + i] = color;
-                        else if (alpha) dest[col + i] = Raster::composite(dest[col + i], color, (alpha + 8u) / 17u);
-                    }
+                    const unsigned char* __restrict src = data;
                     data += len;
+                    Ink* const runEnd = dst + len;
+                    do
+                    {
+                        const Ink color = palette[*src++];
+                        const unsigned alpha = color >> 24;
+                        if (alpha == 255u)
+                            *dst = color;
+                        else if (alpha)
+                        {
+                            const unsigned a4 = ((alpha + 8u) * 241u) >> 12;
+                            const unsigned b = 15u - a4;
+                            const Ink d = *dst;
+                            const uint32_t rb = (color & 0x00ff00ffu) * a4 + (d & 0x00ff00ffu) * b + 0x00080008u;
+                            const uint32_t g  = ((color >> 8) & 255u) * a4 + ((d >> 8) & 255u) * b + 8u;
+                            *dst = 0xff000000u
+                                 | (((rb * 17u + ((rb >> 4) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu)
+                                 | ((g * 17u + (g >> 4)) & 0xff00u);
+                        }
+                        ++dst;
+                    } while (dst < runEnd);
                 }
-                col += len;
             }
         }
     }
