@@ -2103,20 +2103,24 @@ void testScreen (const std::string& folder)
     CHECK (a.loadPreset ("default"));
     // PATTERN: K1-K3 are Cutoff, Resonance, Env Mod. In Seed Mode Random, Push (Regen) brings a new seed.
     CHECK ((knobs() == std::vector<clap_id> { a.id ("Cutoff"), a.id ("Resonance"), a.id ("Env Mod") }));
-    // It asks the host to run the plug-in; a press the host kept waiting over half a second (an instrument it put to
-    // sleep) is dropped, not acted on late.
+    // It asks the host to run the plug-in; a press's age is counted in RENDERED frames, so one queued while the
+    // host slept the plug-in (no frames rendered in between) still acts on waking. A press kept waiting over
+    // half a second of AUDIO is dropped, not acted on late.
     a.setup ({ { "Seed Mode", 0.0 } });
     play (128, false);
     const double seedBefore = a.value ("Seed");
     const int processBefore = processRequests;
     CHECK (in (MELODEE_SCREEN_PUSH, 0));
     CHECK (processRequests > processBefore);
+    // Sleeping in wall time renders no frames: the press is still fresh and fires at the next block.
     std::this_thread::sleep_for (std::chrono::milliseconds (600));
     play (128, false);
-    CHECK (a.value ("Seed") == seedBefore);
+    CHECK (a.value ("Seed") != seedBefore);
+    // Fresh again for the same check below: another press plays at once.
+    const double seedAfterWake = a.value ("Seed");
     CHECK (in (MELODEE_SCREEN_PUSH, 0));
     play (128, false);
-    CHECK (a.value ("Seed") != seedBefore);
+    CHECK (a.value ("Seed") != seedAfterWake);
     // The wheel dials the seed and locks it; the host hears both after the next block.
     const double seed = a.value ("Seed");
     const int flushesBefore = flushes, rescansBefore = rescans;

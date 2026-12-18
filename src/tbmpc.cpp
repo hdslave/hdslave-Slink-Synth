@@ -130,8 +130,11 @@ struct Plugin
     std::atomic<bool> textStale { false };
     std::atomic<bool> stepValuesStale { false };
     const clap_host_params* hostParams = nullptr;
-    std::atomic<uint64_t> pressedAt { 0 }; // when the page last pressed (steady ms): a press kept waiting is dropped
-    std::atomic<uint64_t> touchedAt { 0 };
+    // Press/audition age in RENDERED frames (the audio thread counts framesDone; the page stamps the
+    // count): a host asleep between press and block ages it not at all, unlike a wall clock. -1: none.
+    std::atomic<int64_t> pressedFrame { -1 }, touchedFrame { -1 };
+    std::atomic<uint64_t> framesDone { 0 };
+    double sampleRate = 44100.0; // activate's rate: half a second of frames for the freshness window
     std::array<uint32_t,sp16::stepParamSlots> defaultStepBits {};
     PatternView uiPattern {};
     uint32_t uiPatternVersion = 1; // published versions are even
@@ -180,14 +183,17 @@ static_assert (indexOfId.row[ParamId::regen] < 32 && indexOfId.row[ParamId::seed
 
 Plugin& of (const clap_plugin* p) { return *static_cast<Plugin*> (p->plugin_data); }
 
-// A steady clock in ms, for the age of the page's presses.
-uint64_t steadyMs()
+// A press on the page acts at the next block. Its age is counted in rendered frames (framesDone), never
+// wall time: a press queued while the host sleeps the plug-in still fires on waking (no frames rendered
+// in between), and one queued-then-blocked for half a second of audio is dropped rather than acted on late.
+bool pressFresh (const Plugin& p, int64_t stamp)
 {
-    return (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (stamp < 0)
+        return false;
+    const uint64_t grace = uint64_t (p.sampleRate * 0.5);
+    const int64_t now = int64_t (p.framesDone.load (std::memory_order_relaxed));
+    return stamp <= now && uint64_t (now - stamp) <= grace;
 }
-// A press on the page acts at the next block. A host may not run a plug-in for a while (Melodee puts a silent
-// instrument to sleep, and nothing but MIDI wakes it): a press older than this is dropped rather than acted on late.
-constexpr uint64_t pressFreshMs = 500;
 
 float valueOf (const Plugin& p, uint32_t id) { return p.values[paramIndex (id)].load (std::memory_order_relaxed); }
 
@@ -1318,6 +1324,10 @@ void pluginDestroy (const clap_plugin* plugin)
 bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t maxFrames)
 {
     auto& p = of (plugin);
+    p.sampleRate = std::isfinite (rate) && rate > 0.0 ? rate : 44100.0;
+    p.framesDone.store (0, std::memory_order_relaxed); // press stamps restart with the count
+    p.pressedFrame.store (-1, std::memory_order_relaxed);
+    p.touchedFrame.store (-1, std::memory_order_relaxed);
     p.engine.prepare (rate, maxFrames);
     p.active = true;
     return true;
@@ -1327,6 +1337,11 @@ void pluginDeactivate (const clap_plugin* plugin)
 {
     auto& p=of(plugin);
     p.active=false;
+    // A press/touch queued before deactivation does not fire after reactivation (its freshness is frame-
+    // counted below, and no frames render while inactive). Queued screen reports stay: they are values
+    // the page already set, told at the next flush/process, not actions.
+    p.presses.store(0, std::memory_order_release);
+    p.touchedStep.store(-1, std::memory_order_release);
 #ifdef TBMPC_SP16
     p.previewRequested.store(false, std::memory_order_release);
     p.previewRunning=false;
@@ -1344,6 +1359,10 @@ void pluginStop ([[maybe_unused]] const clap_plugin* plugin)
 void pluginReset (const clap_plugin* plugin)
 {
     auto& p=of(plugin);
+    // Pending page presses/auditions die with the reset (as on deactivate): they must not fire into the
+    // reset engine at the next block.
+    p.presses.store(0, std::memory_order_release);
+    p.touchedStep.store(-1, std::memory_order_release);
 #ifdef TBMPC_SP16
     p.previewRequested.store(false, std::memory_order_release);
     p.previewRunning=false;
@@ -1382,7 +1401,7 @@ struct FlushDenormals
 [[gnu::noinline, gnu::cold]] void handlePanelPresses(Plugin& p)
 {
     uint32_t rows = p.presses.exchange (0, std::memory_order_acquire);
-    if (steadyMs() - p.pressedAt.load (std::memory_order_acquire) <= pressFreshMs)
+    if (pressFresh (p, p.pressedFrame.exchange (-1, std::memory_order_acquire)))
         for (uint32_t i = 0; rows != 0; ++i, rows >>= 1)
             if (rows & 1u)
                 p.engine.press (paramTable[i].id);
@@ -1392,7 +1411,7 @@ struct FlushDenormals
 {
     const int audition = p.touchedStep.exchange(-1, std::memory_order_acquire);
     if (audition >= 0 && audition < p.engine.sequencer().stepCount() && !p.engine.isNotesMode()
-        && steadyMs() - p.touchedAt.load(std::memory_order_acquire) <= pressFreshMs)
+        && pressFresh (p, p.touchedFrame.exchange (-1, std::memory_order_acquire)))
     {
 #ifdef TBMPC_SP16
         p.engine.note(firstStepPad + audition, 0.72f);
@@ -1438,11 +1457,15 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     auto& p = of (plugin);
     FlushDenormals flush;
     const uint32_t frames = process->frames_count;
-    if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 1)
+    if (process->audio_outputs_count < 1 || process->audio_outputs == nullptr
+        || process->audio_outputs[0].channel_count < 1 || process->audio_outputs[0].data32 == nullptr
+        || process->audio_outputs[0].data32[0] == nullptr
+        || (process->audio_outputs[0].channel_count > 1 && process->audio_outputs[0].data32[1] == nullptr))
         return CLAP_PROCESS_ERROR;
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
 
+    p.framesDone.fetch_add (frames, std::memory_order_relaxed);
     applyPendingValues(p);
     // The values the screen's page set are told to the host first, at the frame the engine takes them (and before any
     // event this block sends back, so they stay in time order), except those the host sets again in this block.
@@ -1610,7 +1633,7 @@ bool applyScreenEdits (Plugin& p, const hdui::Edits& edits)
         {
             if (edit.id == ParamId::regen && valueOf(p, ParamId::seedMode) >= .5f)
                 set(paramIndex(ParamId::seed), nextPanelSeed(uint16_t(valueOf(p, ParamId::seed))));
-            p.pressedAt.store (steadyMs(), std::memory_order_release);
+            p.pressedFrame.store (int64_t (p.framesDone.load (std::memory_order_relaxed)), std::memory_order_release);
             p.presses.fetch_or (1u << index, std::memory_order_release);
             pressed = true;
         }
@@ -1660,7 +1683,7 @@ bool screenInput (const void* plugin, const melodee_screen_input_t* e)
     }
     if (edits.audition >= 0 && !panelPattern(p).running && valueOf(p,ParamId::mode) < .5f)
     {
-        p.touchedAt.store(steadyMs(),std::memory_order_release);
+        p.touchedFrame.store (int64_t (p.framesDone.load (std::memory_order_relaxed)), std::memory_order_release);
         p.touchedStep.store(edits.audition,std::memory_order_release);
         if (p.host->request_process) p.host->request_process(p.host);
         active = true;
@@ -1853,7 +1876,7 @@ void syncPanelGestures (Plugin& p, const uint32_t nextIds[2], int nextCount, con
         {
             if (edit.id == ParamId::regen && valueOf (p, ParamId::seedMode) >= .5f)
                 set (paramIndex (ParamId::seed), nextPanelSeed (uint16_t (valueOf (p, ParamId::seed))));
-            p.pressedAt.store (steadyMs(), std::memory_order_release);
+            p.pressedFrame.store (int64_t (p.framesDone.load (std::memory_order_relaxed)), std::memory_order_release);
             p.presses.fetch_or (1u << index, std::memory_order_release);
             pressed = true;
         }
@@ -2049,7 +2072,7 @@ bool panelTurnCommon(const void* plugin, int32_t delta, bool suggest)
 void auditionPanelStep(Plugin& p, int step)
 {
     if (valueOf(p,ParamId::mode)>=.5f) return;
-    p.touchedAt.store(steadyMs(),std::memory_order_release);
+    p.touchedFrame.store (int64_t (p.framesDone.load (std::memory_order_relaxed)), std::memory_order_release);
     p.touchedStep.store(step,std::memory_order_release);
     wakePanel(p);
 }
