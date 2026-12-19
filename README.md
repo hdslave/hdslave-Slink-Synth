@@ -1,5 +1,7 @@
 # hdslave Slink Synthesizer
 
+**Downloads** · [SP-16 0.9.30](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.30/Slink-0.9.30-SP-16.zip) · [MPC Sample 0.9.30](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.30/hdslave-Slink-MPC-Sample-v0.9.30.zip)
+
 **Current release 0.9.30**. Velvet Saw Alt and Wire Square Alt add two alternate MIDI bass sounds.
 
 > **Work in progress.**
@@ -375,7 +377,7 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 ## DriftOS
 
-**Slink 0.9.28** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
+**Slink 0.9.30** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
 
 **Pattern** opens first. Turn SELECT or tap a numbered header to select a step. The first four bottom encoders edit its pitch, gate, accent and slide. Pitch reads as a note and octave. Press SELECT while stopped in Sequence mode to audition it. Drag a pitch mark or note key vertically to change pitch, or paint across a Gate, Accent or Slide row. The first manual edit locks a random pattern to its displayed seed. Pattern and Perform share each seed’s step edits. A fresh seed starts at its generated pitches. Returning to an edited seed restores its notes, including after a project reload. For a long pattern, tap the large step counter to switch halves.
 
