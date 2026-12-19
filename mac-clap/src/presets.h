@@ -1,6 +1,6 @@
 // The factory presets: the patches the demo renders play (tests/host.cpp checks they are the same values and the same
 // sound). A preset sets every parameter: the ones listed here, the rest to their defaults. The sequence presets use locked
-// seeds. Note Bass is played by MIDI notes.
+// seeds. The three Notes patches are played by MIDI notes.
 #pragma once
 
 #include "params.h"
@@ -48,6 +48,13 @@ constexpr PresetValue dubSteps[] = {
 constexpr PresetValue noteBass[] = {
     { mode, 1.0f }, { cutoff, 0.45f }, { resonance, 0.74f }, { envMod, 0.62f }, { decay, 0.38f }, { accent, 0.8f },
 };
+constexpr PresetValue velvetSaw[] = {
+    { mode, 1.0f }, { cutoff, 0.48f }, { resonance, 0.075f }, { envMod, 0.38f }, { decay, 0.57f }, { accent, 0.72f },
+};
+constexpr PresetValue wireSquare[] = {
+    { mode, 1.0f }, { waveform, 1.0f }, { cutoff, 0.72f }, { resonance, 0.99f }, { envMod, 0.575f }, { decay, 0.495f },
+    { accent, 0.645f }, { volume, 0.5f },
+};
 } // namespace presetValues
 
 #define TBMPC_PRESET(name, key, list) Preset { name, key, list, (uint32_t) (sizeof (list) / sizeof (list[0])) }
@@ -58,6 +65,8 @@ inline const Preset presetTable[] = {
     TBMPC_PRESET ("Square Lead", "square-lead", presetValues::squareLead),
     TBMPC_PRESET ("Dub Steps", "dub-steps", presetValues::dubSteps),
     TBMPC_PRESET ("Note Bass", "note-bass", presetValues::noteBass),
+    TBMPC_PRESET ("Velvet Saw Alt", "velvet-saw", presetValues::velvetSaw),
+    TBMPC_PRESET ("Wire Square Alt", "wire-square", presetValues::wireSquare),
 };
 #undef TBMPC_PRESET
 constexpr uint32_t presetCount = sizeof (presetTable) / sizeof (presetTable[0]);

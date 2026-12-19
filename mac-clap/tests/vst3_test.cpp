@@ -1459,7 +1459,7 @@ int main (int argc, char** argv)
     // 4. The factory presets as a host's program list, numbered in the order Slink lists them, and the selector.
     if (section ("4"))
     {
-        const std::vector<std::string> expected { "Default", "Acid Line", "Root Pulse", "Square Lead", "Dub Steps", "Note Bass" };
+        const std::vector<std::string> expected { "Default", "Acid Line", "Root Pulse", "Square Lead", "Dub Steps", "Note Bass", "Velvet Saw Alt", "Wire Square Alt" };
         std::vector<uint8_t> acidState;
         {
             ClapSynth clap;

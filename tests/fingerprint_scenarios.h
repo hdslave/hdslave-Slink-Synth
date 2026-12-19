@@ -339,6 +339,14 @@ std::vector<Scenario> scenarios()
                 {"Pitch LFO Speed",3},{"Cutoff LFO Speed",matched ? 3. : 2.}});
             list.push_back(lfos);
         }
+    // Reuse the same line to exercise each Notes preset without changing older hashes.
+    for (const char* key : { "velvet-saw", "wire-square" })
+    {
+        auto s = noteBass;
+        s.name = std::string ("preset-") + key;
+        s.preset = key;
+        list.push_back (s);
+    }
     return list;
 }
 } // namespace

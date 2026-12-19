@@ -1298,15 +1298,17 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     clap_ostream_t savedBrowse {&beforeBrowsing,MemStream::write};
     if (!state.save(plug,&savedBrowse)) return false;
     const int callbacksBefore=ctx.callbackRequests;
-    for (int i=0;i<18;++i)
-        if (!ui.preset_load(plug,i%6)) return false;
+    const int programs=ui.preset_count(plug);
+    if (!check(programs>=8,"factory bass patches listed")) return false;
+    for (int i=0;i<3*programs;++i)
+        if (!ui.preset_load(plug,i%programs)) return false;
     if (!check(ctx.callbackRequests-callbacksBefore<=1,"rapid recalls share a pending host callback")) return false;
-    // Browse through the MIDI-only preset while local playback is armed.
+    // Browse through the MIDI-only presets while local playback is armed.
     // Returning to a sequence must produce sustained audio without another click.
     for (int lap=0;lap<3;++lap)
-        for (int index=0;index<ui.preset_count(plug);++index)
+        for (int index=0;index<programs;++index)
         {
-            if (!ui.preset_load(plug,lap%2 ? 5-index : index)) return false;
+            if (!ui.preset_load(plug,lap%2 ? programs-1-index : index)) return false;
             process();
         }
     if (!ui.preset_load(plug,5)) return false;
@@ -1376,7 +1378,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     {
         for (int i=0;i<12;++i)
         {
-            if (!ui.preset_load(plug,(i+lap)%6) || !hostBlock()) return false;
+            if (!ui.preset_load(plug,(i+lap)%programs) || !hostBlock()) return false;
         }
         const int finalPreset=lap%5;
         if (!ui.preset_load(plug,finalPreset)) return false;

@@ -606,8 +606,8 @@ void testPresets()
         names.push_back (p.name), keys.push_back (p.key);
         CHECK (p.ours && (p.flags & CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT) != 0);
     }
-    CHECK ((names == std::vector<std::string> { "Default", "Acid Line", "Root Pulse", "Square Lead", "Dub Steps", "Note Bass" }));
-    CHECK ((keys == std::vector<std::string> { "default", "acid-line", "root-pulse", "square-lead", "dub-steps", "note-bass" }));
+    CHECK ((names == std::vector<std::string> { "Default", "Acid Line", "Root Pulse", "Square Lead", "Dub Steps", "Note Bass", "Velvet Saw Alt", "Wire Square Alt" }));
+    CHECK ((keys == std::vector<std::string> { "default", "acid-line", "root-pulse", "square-lead", "dub-steps", "note-bass", "velvet-saw", "wire-square" }));
 
     Instance a;
     CHECK (a.presets != nullptr);
@@ -1822,9 +1822,13 @@ void demos (const std::string& folder)
         { "demo-dub-steps.wav", "dub-steps", { { "Seed Mode", 1 }, { "Seed", 0x1d0b }, { "Scale", 2 }, { "Density", 3 }, { "Steps", 12 },
                                                { "Octave", -1 }, { "Cutoff", 0.496 }, { "Resonance", 0.5 }, { "Env Mod", 0.35 }, { "Decay", 0.75 },
                                                { "Accent", 0.4 }, { "Volume", 0.8 } } },
-        // Note Bass is played by notes: a two-bar line, some held over the next (glides), some loud (accents).
+        // Play all Notes presets with the same MIDI: a two-bar line, some held over the next (glides), some loud (accents).
         { "demo-note-bass.wav", "note-bass", { { "Mode", 1 }, { "Cutoff", 0.45 }, { "Resonance", 0.74 }, { "Env Mod", 0.62 }, { "Decay", 0.38 },
                                                { "Accent", 0.8 } }, true },
+        { "demo-velvet-saw.wav", "velvet-saw", { { "Mode", 1 }, { "Cutoff", 0.48 }, { "Resonance", 0.075 }, { "Env Mod", 0.38 },
+                                                { "Decay", 0.57 }, { "Accent", 0.72 } }, true },
+        { "demo-wire-square.wav", "wire-square", { { "Mode", 1 }, { "Waveform", 1 }, { "Cutoff", 0.72 }, { "Resonance", 0.99 },
+                                                  { "Env Mod", 0.575 }, { "Decay", 0.495 }, { "Accent", 0.645 }, { "Volume", 0.5 } }, true },
     };
     // The line: sixteenths at 120 BPM (6,000 frames), as (step, key, steps held, velocity); played on repeat.
     struct Note { int step, key, length; double velocity; };

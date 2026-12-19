@@ -83,3 +83,5 @@ sine-2-0 6d2836f0c8e0d0d5
 sine-2-1 99186fd500183d15
 sine-3-0 71f54af3dbc82c49
 sine-3-1 2103b0a9ec80e929
+preset-velvet-saw f234e4a190909d31
+preset-wire-square e621c7e1ff793875

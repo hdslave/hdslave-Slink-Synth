@@ -1,5 +1,7 @@
 # hdslave Slink Synthesizer
 
+**Current release 0.9.30**. Velvet Saw Alt and Wire Square Alt add two alternate MIDI bass sounds.
+
 > **Work in progress.**
 
 **A 303-style acid bass synthesizer driven by a tick-accurate port of Ornament & Crime's TB-3PO generative sequencer, for the Akai MPC Sample, DriftOS on SP-16, and macOS and Windows as CLAP and VST3.**
@@ -339,8 +341,14 @@ choice a step, a knob 1/128, 1/1024 with Shift; Push again leaves), or presses a
 | Square Lead | beef | Phrygian, square wave an octave up, the 303 glide. |
 | Dub Steps | 1d0b | Dorian, density +3, 12 steps an octave down, long decay. |
 | Note Bass | — | Mode: Notes: a dark, resonant bass to play from Melodee's notes (glides and accents as above). |
+| Velvet Saw Alt | — | Play MIDI notes for a rounded saw bass. Low resonance and a longer decay leave room for a lead. |
+| Wire Square Alt | — | Play MIDI notes for a high, resonant square sweep. The lower volume keeps accents in check. |
 
 All the TB-3PO presets lock their seed, so they play the same pattern every time.
+
+The last two patches use the diode ladder. Their settings were tuned against the octave-band balance of
+recorded acid bass lines, with a separate set of loops used to check the result. Both run entirely in the synth.
+Use **Note Bass** for the original MIDI sound. Choose **Velvet Saw Alt** or **Wire Square Alt** for alternate voicings. All three use the same MIDI note mode.
 
 ## Cost
 
@@ -399,7 +407,7 @@ The panel supports the sp16plugins 0.2 screen and remote-control extensions and 
 
 While stopped, turning **Density** updates the displayed steps immediately. Press SELECT on Pattern to audition the note shown. During playback, the grid follows the sequencer as it applies Density on the next clock.
 
-In **Sequence** mode on Pattern, tap a numbered header to select a step. Press SELECT while stopped to hear it, or scrub across the headers to hear successive steps. The physical pads do the same in the host’s **Scale** pad mode with the chromatic scale, centre window and zero key shift. MIDI notes 60–75 address the first sixteen steps. A pattern longer than sixteen extends that range, up to note 91. Other notes transpose the sequence. In **Notes** mode the pads play chromatic pitches. **Regen** resets the generator and **Seed back** recalls a previous seed. The six factory patches are under the host’s **Presets** menu.
+In **Sequence** mode on Pattern, tap a numbered header to select a step. Press SELECT while stopped to hear it, or scrub across the headers to hear successive steps. The physical pads do the same in the host’s **Scale** pad mode with the chromatic scale, centre window and zero key shift. MIDI notes 60–75 address the first sixteen steps. A pattern longer than sixteen extends that range, up to note 91. Other notes transpose the sequence. In **Notes** mode the pads play chromatic pitches. **Regen** resets the generator and **Seed back** recalls a previous seed. The eight factory patches are under the host’s **Presets** menu.
 
 The freesp16 toolchain builds and tests the device plug-in with this command.
 
@@ -549,7 +557,7 @@ statically and needs only the MPC's libc and libm.
   same to the bit as one a block long, at any block size, on, on, off too, two keys at once, one slid to over a held
   note in either order of the offs, one over a key held on, and a choke, All Notes Off, All Sound Off, a new note or a
   Mode switch inside it), bounded output at random settings, and the demo renders of the presets.
-- `tests/fingerprint.cpp` renders 77 fixed scenarios (each preset, the bench's patches, 24 random patches with Regen,
+- `tests/fingerprint.cpp` renders 87 fixed scenarios (each preset, the bench's patches, 24 random patches with Regen,
   MIDI and knobs moving, other block sizes and rates, stop and jumps with both kinds of reset, Swing, Seed Back, a
   MIDI line in Mode: Notes and a switch between the modes, Gate, pitch bend and the mod wheel, Drive, each filter and
   switches between them, Twin Peak's spread moving, 18 dB ringing, Slide Time, Accent Decay, random 0.4 patches, a
