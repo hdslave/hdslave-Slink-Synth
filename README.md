@@ -1,8 +1,8 @@
 # hdslave Slink Synthesizer
 
-**Downloads** · [SP-16 0.9.30](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.30/Slink-0.9.30-SP-16.zip) · [MPC Sample 0.9.30](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.30/hdslave-Slink-MPC-Sample-v0.9.30.zip)
+**Downloads** · [SP-16 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.31/Slink-0.9.31-SP-16.zip) · [MPC Sample 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.31/hdslave-Slink-MPC-Sample-v0.9.31.zip)
 
-**Current release 0.9.30**. Velvet Saw Alt and Wire Square Alt add two alternate MIDI bass sounds.
+**SP-16 and MPC Sample 0.9.31** reduce aliasing on driven bass notes at low cutoff. The SP-16 build also reduces audio processing work between oscillator transitions.
 
 > **Work in progress.**
 
@@ -35,12 +35,12 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 
 | Platform | Packaged build |
 | --- | --- |
-| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.28 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-MPC-Sample.zip) |
-| SP-16 with DriftOS | [Slink 0.9.28 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-SP-16.zip) |
+| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.31 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.31/hdslave-Slink-MPC-Sample-v0.9.31.zip) |
+| SP-16 with DriftOS | [Slink 0.9.31 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.31/Slink-0.9.31-SP-16.zip) |
 | macOS, Apple Silicon and Intel | [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-macOS-universal-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-macOS-universal-VST3.zip) |
 | Windows x64 | [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-Windows-x64-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-Windows-x64-VST3.zip) |
 
-Release notes: [0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.28) · SHA-256 checksums: [0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS.txt) · [individual downloads](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS-individual.txt)
+Release notes are available for [MPC Sample 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.31), [SP-16 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.31) and [desktop 0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.28). Desktop SHA-256 checksums are in [0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS.txt) · [individual downloads](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS-individual.txt)
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
@@ -383,7 +383,7 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 ## DriftOS
 
-**Slink 0.9.30** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
+**Slink 0.9.31** installs at `Plugins/TB-MPC-3-P-0.clap`. Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. The ZIP includes the controls and notices in `PluginDocs/hdslave Slink-docs/`. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
 
 **Pattern** opens first. Turn SELECT or tap a numbered header to select a step. The first four bottom encoders edit its pitch, gate, accent and slide. Pitch reads as a note and octave. Press SELECT while stopped in Sequence mode to audition it. Drag a pitch mark or note key vertically to change pitch, or paint across a Gate, Accent or Slide row. The first manual edit locks a random pattern to its displayed seed. Pattern and Perform share each seed’s step edits. A fresh seed starts at its generated pitches. Returning to an edited seed restores its notes, including after a project reload. For a long pattern, tap the large step counter to switch halves.
 
@@ -430,7 +430,7 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 
 ### SP-16 performance
 
-The unreleased SP-16 build checks four oscillator samples together between transitions. It advances phase
+Slink 0.9.31 on SP-16 checks four oscillator samples together between transitions. It advances phase
 in the same order and marks only samples that need the ladder correction. The diode filter checks the group
 before processing individual edges. All 87 corrected audio fingerprints stayed identical.
 
