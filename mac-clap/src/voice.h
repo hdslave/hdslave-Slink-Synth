@@ -20,6 +20,7 @@
 // The knobs are eased every 8 samples.
 #pragma once
 
+#include "../../src/ladder_edge.h"
 #include "params.h"
 #include "tb3po.h"
 
@@ -50,23 +51,6 @@ inline float softClip (float x)
 {
     x = clampf (x, -1.5f, 1.5f);
     return x * (1.0f - (4.0f / 27.0f) * x * x);
-}
-
-// The polyBLEP residual of a unit step at phase 0, for phase t (cycles) at dt a sample: nonzero only within a sample
-// either side of the edge.
-inline float polyBlep (float t, float dt)
-{
-    if (t < dt)
-    {
-        const float x = t / dt;
-        return x + x - x * x - 1.0f;
-    }
-    if (t > 1.0f - dt)
-    {
-        const float x = (t - 1.0f) / dt;
-        return x * x + x + x + 1.0f;
-    }
-    return 0.0f;
 }
 
 // --- The voice's fixed values (the knobs' ranges are in params.h) ---------------------------------------------------
@@ -530,15 +514,17 @@ private:
         float p = phase + oscDt;
         p -= p >= 1.0f ? 1.0f : 0.0f;
         phase = p;
+        LadderEdge edge {};
         float osc;
         if (square)
         {
             float q = p + 0.5f;
             q -= q >= 1.0f ? 1.0f : 0.0f;
-            osc = (p < 0.5f ? 1.0f : -1.0f) + polyBlep (p, oscDt) - polyBlep (q, oscDt);
+            const float rise = polyBlep (p, oscDt, 1.0f, edge);
+            osc = (p < 0.5f ? 1.0f : -1.0f) + rise - polyBlep (q, oscDt, -1.0f, edge);
         }
         else
-            osc = 2.0f * p - 1.0f - polyBlep (p, oscDt);
+            osc = 2.0f * p - 1.0f - polyBlep (p, oscDt, -1.0f, edge);
 
         // The cutoff in octaves (with pi / rate folded in, so 2^x is the ladder's angle a sample), then g = tan
         // (its series to x^7: under 2.5 % low at the top of the range).
@@ -552,17 +538,27 @@ private:
         const float x = clampf (angle, minAngle, maxAngle);
         const float x2 = x * x;
         const float g = x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
+        // Dispatch outside the equal-stage ladders so the compiler can still fuse
+        // their ordinary feedback and state updates in the original order.
+        // g / (1 + g) * rate below the upper fade limit, without a division.
+        constexpr float limit = 1100.0f * (float) M_PI;
+        const bool correcting = edge.side != 0.0f && smooth[driveWet] > 0.0f
+                             && edge.dt * rate < 280.0f && g * (rate - limit) < limit;
         float y4;
         if (filterKind == filter303)
-            y4 = diodeLadder (osc, g);
+            y4 = diodeLadder (edge, osc, g);
         else if (filterKind == filter18dB)
-            y4 = threeStages (osc, g, smooth[reso]);
+            y4 = correcting && smooth[reso] < 8.0f
+                ? threeStages (&edge, osc, g, smooth[reso])
+                : threeStages (nullptr, osc, g, smooth[reso]);
         else
         {
             // The lower ladder stops half an octave under the upper's top, so the band never closes up there (the
             // two at the same clamp would cancel).
             const float lower = clampf (angle, minAngle, maxAngle * 0.70710678f);
-            y4 = twinPeak (osc, tanOf (lower), tanOf (clampf (angle * smooth[spreadMul], minAngle, maxAngle)), smooth[reso]);
+            y4 = correcting
+                ? twinPeak (&edge, osc, tanOf (lower), tanOf (clampf (angle * smooth[spreadMul], minAngle, maxAngle)), smooth[reso])
+                : twinPeak (nullptr, osc, tanOf (lower), tanOf (clampf (angle * smooth[spreadMul], minAngle, maxAngle)), smooth[reso]);
         }
 
         // The VCA: its envelope, and the accent on top; then Drive, if it is on.
@@ -582,7 +578,7 @@ private:
         return x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
     }
 
-    [[gnu::always_inline]] float diodeLadder (float osc, float g)
+    [[gnu::always_inline]] float diodeLadder (const LadderEdge& edge, float osc, float g)
     {
         // The diode ladder, linear part (Zavalishin's model): y1' = w (u - 2 y1 + y2), y2' = w (y1 - 2 y2 + y3),
         // y3' = w (y2 - 2 y3 + y4), y4' = w (y3 - y4); trapezoidal, solved from the top down so each stage is
@@ -608,7 +604,9 @@ private:
         const float b4 = g * iq1, b3 = g * q1 * iq2, b2 = g * q2 * iq3, b1 = g * q3 * iq4;
         const float S = a4 + b4 * (a3 + b3 * (a2 + b2 * a1));
         // The feedback, then the input stage's soft clip.
-        const float u = softClip ((osc * inputDrive - k * S) * q4 * iqk);
+        const float x = (osc * inputDrive - k * S) * q4 * iqk;
+        const float u = edge.side == 0.0f ? softClip (x)
+            : edge.clip (x, inputDrive * (q4 * iqk), g, rate, smooth[driveWet]);
         const float y1 = a1 + b1 * u, y2 = a2 + b2 * y1, y3 = a3 + b3 * y2, y4 = a4 + b4 * y3;
         s1 = y1 + y1 - s1;
         s2 = y2 + y2 - s2;
@@ -623,13 +621,15 @@ private:
     // from the one division 1 / (a D), D = a^n + k g^n: 1 / a = D / (a D), 1 / (1 + k G^n) = a^(n+1) / (a D).
 
     // 18 dB: three stages. It rings at sqrt 3 times its nominal frequency, into oscillation from k = 8.
-    [[gnu::always_inline]] float threeStages (float osc, float g, float k)
+    [[gnu::always_inline]] float threeStages (const LadderEdge* edge, float osc, float g, float k)
     {
         const float in = osc * inputDrive;
         const float a = 1.0f + g, a3 = a * a * a, D = a3 + k * g * g * g;
         const float inv = 1.0f / (a * D), ia = inv * D, G = g * ia;
         const float S = G * (G * s1 * ia + s2 * ia) + s3 * ia;
-        const float u = softClip ((in - k * S) * a3 * a * inv);
+        const float x = (in - k * S) * a3 * a * inv;
+        const float u = edge == nullptr ? softClip (x)
+            : edge->clip (x, inputDrive * (a3 * a * inv), G, rate, smooth[driveWet] * LadderEdge::belowOscillation (k));
         const float y1 = G * u + s1 * ia, y2 = G * y1 + s2 * ia, y3 = G * y2 + s3 * ia;
         s1 = y1 + y1 - s1;
         s2 = y2 + y2 - s2;
@@ -641,23 +641,25 @@ private:
     // t for the upper), the lower's output subtracted from the upper's: below both they cancel, between them the
     // upper passes and the lower has fallen, so the band between the cutoffs passes with a resonant peak at each edge.
     // One division for both: 1 / (pL pH), pL = aL DL, pH = aH DH.
-    [[gnu::always_inline]] float twinPeak (float osc, float gL, float gH, float k)
+    [[gnu::always_inline]] float twinPeak (const LadderEdge* edge, float osc, float gL, float gH, float k)
     {
         const float in = osc * inputDrive;
         const float aL = 1.0f + gL, aL2 = aL * aL, aL4 = aL2 * aL2, gL2 = gL * gL, DL = aL4 + k * gL2 * gL2;
         const float aH = 1.0f + gH, aH2 = aH * aH, aH4 = aH2 * aH2, gH2 = gH * gH, DH = aH4 + k * gH2 * gH2;
         const float pL = aL * DL, pH = aH * DH, inv = 1.0f / (pL * pH), invL = inv * pH, invH = inv * pL;
-        const float lo = ladder4 (in, gL, k, invL * DL, aL4 * aL * invL, s1, s2, s3, s4);
-        const float hi = ladder4 (in, gH, k, invH * DH, aH4 * aH * invH, t1, t2, t3, t4);
+        const float lo = ladder4 (edge, in, gL, k, invL * DL, aL4 * aL * invL, s1, s2, s3, s4);
+        const float hi = ladder4 (edge, in, gH, k, invH * DH, aH4 * aH * invH, t1, t2, t3, t4);
         return (hi - lo) * twinPeakLevel;
     }
 
     // One 4-pole ladder of Twin Peak's, given 1 / (1 + g) and 1 / (1 + k G^4).
-    [[gnu::always_inline]] static float ladder4 (float in, float g, float k, float ia, float norm, float& r1, float& r2, float& r3, float& r4)
+    [[gnu::always_inline]] float ladder4 (const LadderEdge* edge, float in, float g, float k, float ia, float norm, float& r1, float& r2, float& r3, float& r4)
     {
         const float G = g * ia;
         const float S = G * (G * (G * r1 * ia + r2 * ia) + r3 * ia) + r4 * ia;
-        const float u = softClip ((in - k * S) * norm);
+        const float x = (in - k * S) * norm;
+        const float u = edge == nullptr ? softClip (x)
+            : edge->clip (x, inputDrive * norm, G, rate, smooth[driveWet]);
         const float y1 = G * u + r1 * ia, y2 = G * y1 + r2 * ia, y3 = G * y2 + r3 * ia, y4 = G * y3 + r4 * ia;
         r1 = y1 + y1 - r1;
         r2 = y2 + y2 - r2;

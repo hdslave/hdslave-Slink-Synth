@@ -1964,6 +1964,56 @@ void testDriveSlideAccentDecay()
     CHECK (longest > 1.5 * shortest);
 }
 
+// The 802nd multiple of A1 lies 10 Hz above 44.1 kHz. Its folded
+// sideband at 175 Hz must stay well below the wanted 165 Hz harmonic.
+void testDrivenBass()
+{
+    constexpr int rate = 44100;
+    auto tone = [] (int filter, int wave, uint32_t block, bool modulate = false) {
+        Instance a (rate);
+        a.setup ({ { "Mode", 1 }, { "Filter", filter }, { "Waveform", wave },
+                   { "Cutoff", 0.32 }, { "Resonance", 0.6 }, { "Env Mod", 0 },
+                   { "Accent", 0 }, { "Drive", 1 } });
+        if (modulate)
+            a.setup ({ { "Pitch LFO Amount", 0.85 }, { "Pitch LFO Speed", 3 } });
+        std::vector<float> l, r;
+        a.render (rate + rate / 4, block, l, r, [] (uint64_t) { return Transport { false, 120, 0 }; },
+                  [] (uint64_t at, uint32_t, Events& e) { if (at == 0) e.note (0, CLAP_EVENT_NOTE_ON, 33, 0.6); });
+        CHECK (l == r);
+        return l;
+    };
+    auto magnitude = [] (const std::vector<float>& x, int hz) {
+        // A squared Hann window keeps leakage from the decaying note out of the adjacent bins.
+        double re = 0, im = 0;
+        for (int i = 0; i < rate; ++i)
+        {
+            const double phase = 2.0 * M_PI * i / rate;
+            const double w = 0.5 - 0.5 * std::cos (phase);
+            const double v = x[i + rate / 4] * w * w;
+            re += v * std::cos (hz * phase);
+            im += v * std::sin (hz * phase);
+        }
+        return std::sqrt (re * re + im * im) * (16.0 / (3.0 * rate));
+    };
+    for (int filter : { 0, 1, 2 })
+        for (int wave : { 0, 1 })
+        {
+            const auto x = tone (filter, wave, 64);
+            CHECK (x == tone (filter, wave, 37));
+            if (freescreenHost)
+            {
+                // Three-frame calls always use the per-sample oscillator. Compare
+                // four-lane groups with it at both steady and changing pitches.
+                CHECK (x == tone (filter, wave, 3));
+                const auto modulated = tone (filter, wave, 64, true);
+                CHECK (modulated != x);
+                CHECK (modulated == tone (filter, wave, 3, true));
+            }
+            CHECK (magnitude (x, 165) > 0.06);
+            CHECK (magnitude (x, 175) < 0.00001);
+        }
+}
+
 void testFilters()
 {
     auto stopped = [] (uint64_t) { return Transport { false, 120.0, 0.0 }; };
@@ -5837,6 +5887,7 @@ int main (int argc, char** argv)
         testButtonReleaseRetry();
         testNullFlushNoLoop();
         testInactiveButtonRelease();
+        testDrivenBass();
         testSp16Panel(argv[2]);
         testSp16CompactArt(argv[2]);
         testSp16PageEditsMarkDirty();
@@ -5876,6 +5927,7 @@ int main (int argc, char** argv)
     testNotes();
     testGateAndMutate();
     testDriveSlideAccentDecay();
+    testDrivenBass();
     testFilters();
     testScreen (argv[2]);
     testMpcStepPage(argv[2]);

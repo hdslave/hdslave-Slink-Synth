@@ -21,6 +21,7 @@
 // The knobs are eased every 8 samples.
 #pragma once
 
+#include "ladder_edge.h"
 #include "params.h"
 #include "tb3po.h"
 
@@ -183,23 +184,6 @@ inline float softClip (float x)
     x = clampf (x, -1.5f, 1.5f);
 #endif
     return x * (1.0f - (4.0f / 27.0f) * x * x);
-}
-
-// The polyBLEP residual of a unit step at phase 0, for phase t (cycles) at dt a sample: nonzero only within a sample
-// either side of the edge.
-inline float polyBlep (float t, float dt)
-{
-    if (t < dt)
-    {
-        const float x = t / dt;
-        return x + x - x * x - 1.0f;
-    }
-    if (t > 1.0f - dt)
-    {
-        const float x = (t - 1.0f) / dt;
-        return x * x + x + x + 1.0f;
-    }
-    return 0.0f;
 }
 
 // --- The voice's fixed values (the knobs' ranges are in params.h) ---------------------------------------------------
@@ -1338,6 +1322,137 @@ private:
         return renderChunk<filterTwinPeak> (out, frames, pBuf, cBuf, driveOn);
     }
 
+#ifdef __ARM_NEON
+    // oscDrv holds the pitch steps on entry when varDt is true. Return a
+    // bit per sample whose ladder input needs the corresponding edge.
+    [[gnu::always_inline]] static uint32_t renderOscillator (float& phaseL, float dtL, bool varDt, float* oscDrv,
+                                                            uint32_t m, bool squareL, float inDrv, float edgeMaxDt,
+                                                            LadderEdge* edges)
+    {
+        // A group wholly between transitions has no polyBLEP or ladder
+        // correction. Keep all four phase additions in their original order.
+        if (m == 4u)
+        {
+            const float p0 = phaseL + (varDt ? oscDrv[0] : dtL);
+            const float p1 = p0 + (varDt ? oscDrv[1] : dtL);
+            const float p2 = p1 + (varDt ? oscDrv[2] : dtL);
+            const float p3 = p2 + (varDt ? oscDrv[3] : dtL);
+            float maxDt = dtL;
+            if (varDt)
+            {
+                const float32x2_t halves = vmax_f32 (vld1_f32 (oscDrv), vld1_f32 (oscDrv + 2));
+                maxDt = vget_lane_f32 (vpmax_f32 (halves, halves), 0);
+            }
+            // With nonnegative increments the phases only increase, so
+            // p0..p3 cannot wrap if the last one is below this limit.
+            // For square, check the shifted phase at the closest endpoint
+            // using the same rounded sums as the per-sample path below.
+            const float limit = 1.0f - maxDt;
+            const bool high = p0 < 0.5f;
+            if (p3 < limit && (! squareL || (high ? p3 + 0.5f < limit : (p0 + 0.5f) - 1.0f >= maxDt)))
+            {
+                if (squareL)
+                    vst1q_f32 (oscDrv, vdupq_n_f32 (high ? inDrv : -inDrv));
+                else
+                {
+                    const float32x4_t phases = { p0, p1, p2, p3 };
+                    const float32x4_t saw = vsubq_f32 (vaddq_f32 (phases, phases), vdupq_n_f32 (1.0f));
+                    vst1q_f32 (oscDrv, vmulq_n_f32 (saw, inDrv));
+                }
+                phaseL = p3;
+                return 0;
+            }
+        }
+
+        uint32_t edgeMask = 0;
+        const auto recordEdge = [&] (uint32_t j, float side, float odt) {
+            if (odt < edgeMaxDt && side != 0.0f)
+            {
+                edges[j] = { side, odt };
+                edgeMask |= 1u << j;
+            }
+        };
+        const float oneMinusConstDt = 1.0f - dtL;
+        if (! squareL)
+        {
+            #pragma GCC unroll 1
+            for (uint32_t j = 0; j < m; ++j)
+            {
+                const float odt = varDt ? oscDrv[j] : dtL;
+                const float hiEdge = varDt ? (1.0f - odt) : oneMinusConstDt;
+                float p = phaseL + odt;
+                if (p >= 1.0f)
+                    p -= 1.0f;
+                phaseL = p;
+                float osc = 2.0f * p - 1.0f;
+                if (__builtin_expect (p < odt, 0))
+                {
+                    const float x = p / odt;
+                    recordEdge (j, -(1.0f - x), odt);
+                    osc -= (x + x - x * x - 1.0f);
+                }
+                else if (__builtin_expect (p > hiEdge, 0))
+                {
+                    const float x = (p - 1.0f) / odt;
+                    recordEdge (j, 1.0f + x, odt);
+                    osc -= (x * x + x + x + 1.0f);
+                }
+                oscDrv[j] = osc * inDrv;
+            }
+        }
+        else
+        {
+            #pragma GCC unroll 1
+            for (uint32_t j = 0; j < m; ++j)
+            {
+                const float odt = varDt ? oscDrv[j] : dtL;
+                const float hiEdge = varDt ? (1.0f - odt) : oneMinusConstDt;
+                float p = phaseL + odt;
+                if (p >= 1.0f)
+                    p -= 1.0f;
+                phaseL = p;
+                float osc;
+                if (p < 0.5f)
+                {
+                    osc = 1.0f;
+                    if (__builtin_expect (p < odt, 0))
+                    {
+                        const float x = p / odt;
+                        recordEdge (j, 1.0f - x, odt);
+                        osc += (x + x - x * x - 1.0f);
+                    }
+                    const float q = p + 0.5f;
+                    if (__builtin_expect (q > hiEdge, 0))
+                    {
+                        const float x = (q - 1.0f) / odt;
+                        recordEdge (j, 1.0f + x, odt);
+                        osc -= (x * x + x + x + 1.0f);
+                    }
+                }
+                else
+                {
+                    osc = -1.0f;
+                    if (__builtin_expect (p > hiEdge, 0))
+                    {
+                        const float x = (p - 1.0f) / odt;
+                        recordEdge (j, -(1.0f + x), odt);
+                        osc += (x * x + x + x + 1.0f);
+                    }
+                    const float q = (p + 0.5f) - 1.0f;
+                    if (__builtin_expect (q < odt, 0))
+                    {
+                        const float x = q / odt;
+                        recordEdge (j, -(1.0f - x), odt);
+                        osc -= (x + x - x * x - 1.0f);
+                    }
+                }
+                oscDrv[j] = osc * inDrv;
+            }
+        }
+        return edgeMask;
+    }
+#endif
+
     template <int Kind>
     [[gnu::always_inline]] uint32_t renderChunk (float* __restrict out, uint32_t frames,
                                                           const float* __restrict pBuf, const float* __restrict cBuf,
@@ -1379,6 +1494,8 @@ private:
             vr1 = makePair (s1, t1); vr2 = makePair (s2, t2); vr3 = makePair (s3, t3); vr4 = makePair (s4, t4);
         }
 
+        // Skip the extra ladder work for dry notes and pitches above the fade.
+        const float edgeMaxDt = driveOn ? 280.0f / rate : 0.0f;
         uint32_t produced = frames;
         for (uint32_t k = 0; k < frames; k += 4)
         {
@@ -1531,78 +1648,9 @@ private:
                 vCut = vmlaq_n_f32 (vCut, vld1q_f32 (cBuf + k), smooth[cutoffDepth]);
             const float32x4_t vAngle = exp2Fast4 (vCut, dc);
 
-            const float oneMinusConstDt = 1.0f - dtL;
+            LadderEdge edges[4];
             const float inDrv = dc->inputDrv;
-            if (! squareL)
-            {
-                #pragma GCC unroll 1
-                for (uint32_t j = 0; j < m; ++j)
-                {
-                    const float odt = varDt ? oscDrv[j] : dtL;
-                    const float hiEdge = varDt ? (1.0f - odt) : oneMinusConstDt;
-                    float p = phaseL + odt;
-                    if (p >= 1.0f)
-                        p -= 1.0f;
-                    phaseL = p;
-                    float osc = 2.0f * p - 1.0f;
-                    if (__builtin_expect (p < odt, 0))
-                    {
-                        const float x = p / odt;
-                        osc -= (x + x - x * x - 1.0f);
-                    }
-                    else if (__builtin_expect (p > hiEdge, 0))
-                    {
-                        const float x = (p - 1.0f) / odt;
-                        osc -= (x * x + x + x + 1.0f);
-                    }
-                    oscDrv[j] = osc * inDrv;
-                }
-            }
-            else
-            {
-                #pragma GCC unroll 1
-                for (uint32_t j = 0; j < m; ++j)
-                {
-                    const float odt = varDt ? oscDrv[j] : dtL;
-                    const float hiEdge = varDt ? (1.0f - odt) : oneMinusConstDt;
-                    float p = phaseL + odt;
-                    if (p >= 1.0f)
-                        p -= 1.0f;
-                    phaseL = p;
-                    float osc;
-                    if (p < 0.5f)
-                    {
-                        osc = 1.0f;
-                        if (__builtin_expect (p < odt, 0))
-                        {
-                            const float x = p / odt;
-                            osc += (x + x - x * x - 1.0f);
-                        }
-                        const float q = p + 0.5f;
-                        if (__builtin_expect (q > hiEdge, 0))
-                        {
-                            const float x = (q - 1.0f) / odt;
-                            osc -= (x * x + x + x + 1.0f);
-                        }
-                    }
-                    else
-                    {
-                        osc = -1.0f;
-                        if (__builtin_expect (p > hiEdge, 0))
-                        {
-                            const float x = (p - 1.0f) / odt;
-                            osc += (x * x + x + x + 1.0f);
-                        }
-                        const float q = (p + 0.5f) - 1.0f;
-                        if (__builtin_expect (q < odt, 0))
-                        {
-                            const float x = q / odt;
-                            osc -= (x + x - x * x - 1.0f);
-                        }
-                    }
-                    oscDrv[j] = osc * inDrv;
-                }
-            }
+            const uint32_t edgeMask = renderOscillator (phaseL, dtL, varDt, oscDrv, m, squareL, inDrv, edgeMaxDt, edges);
 
             const float resoVal = smooth[reso];
             const DspConsts* dcF = dc;
@@ -1641,31 +1689,38 @@ private:
                 const float32x4_t vIq2 = vmulq_f32 (vT, vQ1);
                 const float32x4_t vIq1 = vmulq_f32 (vT, vQ2);
                 struct { float32x4_t v[10]; } pack = { { vG, vQ1, vQ2, vQ3, vQ4, vIqk, vIq1, vIq2, vIq3, vIq4 } };
-                const float* p = reinterpret_cast<const float*> (&pack);
-                #pragma GCC unroll 1
-                for (uint32_t j = 0; j < m; ++j, ++p)
-                {
-                    const float gj = p[0];
-                    const float q1 = p[4], q2 = p[8], q3 = p[12];
-                    const float iq1 = p[24], iq2 = p[28], iq3 = p[32], iq4 = p[36];
-                    const float n3 = ls3 * q1 + gj * ls4;
-                    const float n2 = ls2 * q2 + gj * n3;
-                    const float n1 = ls1 * q3 + gj * n2;
-                    const float a4 = ls4 * iq1, a3 = n3 * iq2, a2 = n2 * iq3, a1 = n1 * iq4;
-                    const float b4 = gj * iq1, b3 = gj * q1 * iq2, b2 = gj * q2 * iq3, b1 = gj * q3 * iq4;
-                    const float S = a4 + b4 * (a3 + b3 * (a2 + b2 * a1));
-                    float u = (oscDrv[j] - resoVal * S) * p[16] * p[20];
-                    u = u > -1.5f ? u : -1.5f;
-                    u = u < 1.5f ? u : 1.5f;
-                    u = u * (1.0f - clipCVal * u * u);
-                    const float y1 = a1 + b1 * u, y2 = a2 + b2 * y1, y3 = a3 + b3 * y2;
-                    const float y4 = a4 + b4 * y3;
-                    ls1 = y1 + y1 - ls1;
-                    ls2 = y2 + y2 - ls2;
-                    ls3 = y3 + y3 - ls3;
-                    ls4 = y4 + y4 - ls4;
-                    cut[j] = y4;
-                }
+                // Specialize the feedback loop once per group. Without an
+                // edge the ladder can stay in registers across all four samples.
+                const auto solve = [&] (bool hasEdges) __attribute__((always_inline)) {
+                    const float* p = reinterpret_cast<const float*> (&pack);
+                    #pragma GCC unroll 1
+                    for (uint32_t j = 0; j < m; ++j, ++p)
+                    {
+                        const float gj = p[0];
+                        const float q1 = p[4], q2 = p[8], q3 = p[12];
+                        const float iq1 = p[24], iq2 = p[28], iq3 = p[32], iq4 = p[36];
+                        const float n3 = ls3 * q1 + gj * ls4;
+                        const float n2 = ls2 * q2 + gj * n3;
+                        const float n1 = ls1 * q3 + gj * n2;
+                        const float a4 = ls4 * iq1, a3 = n3 * iq2, a2 = n2 * iq3, a1 = n1 * iq4;
+                        const float b4 = gj * iq1, b3 = gj * q1 * iq2, b2 = gj * q2 * iq3, b1 = gj * q3 * iq4;
+                        const float S = a4 + b4 * (a3 + b3 * (a2 + b2 * a1));
+                        const float x = (oscDrv[j] - resoVal * S) * p[16] * p[20];
+                        const float u = (! hasEdges || (edgeMask & (1u << j)) == 0) ? softClip (x)
+                            : edges[j].clip (x, inDrv * (p[16] * p[20]), gj, rate, smooth[driveWet]);
+                        const float y1 = a1 + b1 * u, y2 = a2 + b2 * y1, y3 = a3 + b3 * y2;
+                        const float y4 = a4 + b4 * y3;
+                        ls1 = y1 + y1 - ls1;
+                        ls2 = y2 + y2 - ls2;
+                        ls3 = y3 + y3 - ls3;
+                        ls4 = y4 + y4 - ls4;
+                        cut[j] = y4;
+                    }
+                };
+                if (__builtin_expect (edgeMask == 0, 1))
+                    solve (false);
+                else
+                    solve (true);
                 vY4 = vld1q_f32 (cut);
             }
             else if constexpr (Kind == filter18dB)
@@ -1694,10 +1749,10 @@ private:
                     const float G = p[16];
                     const float s1ia = ls1 * ia, s2ia = ls2 * ia, s3ia = ls3 * ia;
                     const float S = G * (G * ls1 * ia + s2ia) + s3ia;
-                    float u = (oscDrv[j] - resoVal * S) * p[4] * p[0] * p[8];
-                    u = u > -1.5f ? u : -1.5f;
-                    u = u < 1.5f ? u : 1.5f;
-                    u = u * (1.0f - clipCVal * u * u);
+                    const float x = (oscDrv[j] - resoVal * S) * p[4] * p[0] * p[8];
+                    const float u = __builtin_expect ((edgeMask & (1u << j)) == 0, 1) ? softClip (x)
+                        : edges[j].clip (x, inDrv * (p[4] * p[0] * p[8]), G, rate,
+                                         smooth[driveWet] * LadderEdge::belowOscillation (resoVal));
                     const float y1 = G * u + s1ia, y2 = G * y1 + s2ia, y3 = G * y2 + s3ia;
                     ls1 = y1 + y1 - ls1;
                     ls2 = y2 + y2 - ls2;
@@ -1712,7 +1767,7 @@ private:
                 const float32x2_t vMaxAngle2 = makePair (dcF->twinMaxLo, 1.0f);
                 const float32x4_t vScale4 = vcombine_f32 (vScale2, vScale2);
                 const float32x4_t vMaxAngle4 = vcombine_f32 (vMaxAngle2, vMaxAngle2);
-                auto stepTwin = [&] (float inS, float32x2_t ia, float32x2_t norm, float32x2_t G) -> float {
+                auto stepTwin = [&] (uint32_t j, float inS, float32x2_t ia, float32x2_t norm, float32x2_t G) -> float {
                     const float32x2_t r1ia = vmul_f32 (vr1, ia);
                     const float32x2_t r2ia = vmul_f32 (vr2, ia);
                     const float32x2_t r3ia = vmul_f32 (vr3, ia);
@@ -1720,9 +1775,21 @@ private:
                     float32x2_t S = vmla_f32 (r2ia, vmul_f32 (G, vr1), ia);
                     S = vmla_f32 (r3ia, G, S);
                     S = vmla_f32 (r4ia, G, S);
-                    float32x2_t u = vmul_f32 (vmls_n_f32 (vdup_n_f32 (inS), S, resoVal), norm);
-                    u = vmin_f32 (vmax_f32 (u, vdup_n_f32 (-1.5f)), vdup_n_f32 (1.5f));
-                    u = vmul_f32 (u, vmls_f32 (vdup_n_f32 (1.0f), vmul_n_f32 (u, clipCVal), u));
+                    const float32x2_t x = vmul_f32 (vmls_n_f32 (vdup_n_f32 (inS), S, resoVal), norm);
+                    float32x2_t u;
+                    if (__builtin_expect (edgeMask & (1u << j), 0))
+                    {
+                        const LadderEdge& edge = edges[j];
+                        u = makePair (edge.clip (vget_lane_f32 (x, 0), inDrv * vget_lane_f32 (norm, 0),
+                                                 vget_lane_f32 (G, 0), rate, smooth[driveWet]),
+                                      edge.clip (vget_lane_f32 (x, 1), inDrv * vget_lane_f32 (norm, 1),
+                                                 vget_lane_f32 (G, 1), rate, smooth[driveWet]));
+                    }
+                    else
+                    {
+                        u = vmin_f32 (vmax_f32 (x, vdup_n_f32 (-1.5f)), vdup_n_f32 (1.5f));
+                        u = vmul_f32 (u, vmls_f32 (vdup_n_f32 (1.0f), vmul_n_f32 (u, clipCVal), u));
+                    }
                     const float32x2_t y1 = vmla_f32 (r1ia, G, u);
                     const float32x2_t y2 = vmla_f32 (r2ia, G, y1);
                     const float32x2_t y3 = vmla_f32 (r3ia, G, y2);
@@ -1766,7 +1833,7 @@ private:
                         const float32x2_t ia2 = sub == 0u ? vget_low_f32 (ia) : vget_high_f32 (ia);
                         const float32x2_t norm2 = sub == 0u ? vget_low_f32 (norm) : vget_high_f32 (norm);
                         const float32x2_t G2 = sub == 0u ? vget_low_f32 (G) : vget_high_f32 (G);
-                        pairOut[sub] = stepTwin (oscDrv[idx0 + sub], ia2, norm2, G2);
+                        pairOut[sub] = stepTwin (idx0 + sub, oscDrv[idx0 + sub], ia2, norm2, G2);
                     }
                     const float32x2_t pair = makePair (pairOut[0], pairOut[1]);
                     if (half == 0)
@@ -1899,15 +1966,17 @@ private:
             float p = phaseL + oscDt;
             p -= p >= 1.0f ? 1.0f : 0.0f;
             phaseL = p;
+            LadderEdge edge {};
             float osc;
             if (squareL)
             {
                 float q = p + 0.5f;
                 q -= q >= 1.0f ? 1.0f : 0.0f;
-                osc = (p < 0.5f ? 1.0f : -1.0f) + polyBlep (p, oscDt) - polyBlep (q, oscDt);
+                const float rise = polyBlep (p, oscDt, 1.0f, edge);
+                osc = (p < 0.5f ? 1.0f : -1.0f) + rise - polyBlep (q, oscDt, -1.0f, edge);
             }
             else
-                osc = 2.0f * p - 1.0f - polyBlep (p, oscDt);
+                osc = 2.0f * p - 1.0f - polyBlep (p, oscDt, -1.0f, edge);
             float cutoff = cutBaseVal + megL * envDepthVal + sweepL * accentOctaves;
             if (cBuf)
                 cutoff += smooth[cutoffDepth] * cBuf[k];
@@ -1916,12 +1985,12 @@ private:
             if constexpr (Kind == filterTwinPeak)
             {
                 const float lower = clampAngle (angle, maxAngle * 0.70710678f);
-                y4 = twinPeak (osc, tanOf (lower), tanOf (clampAngle (angle * smooth[spreadMul], maxAngle)), resoVal);
+                y4 = twinPeak (edge, osc, tanOf (lower), tanOf (clampAngle (angle * smooth[spreadMul], maxAngle)), resoVal);
             }
             else if constexpr (Kind == filter303)
-                y4 = diodeLadder (osc, tanOf (clampAngle (angle, maxAngle)));
+                y4 = diodeLadder (edge, osc, tanOf (clampAngle (angle, maxAngle)));
             else
-                y4 = threeStages (osc, tanOf (clampAngle (angle, maxAngle)), resoVal);
+                y4 = threeStages (edge, osc, tanOf (clampAngle (angle, maxAngle)), resoVal);
             const float ampVal = vegL * (1.0f + accentVca * accentCv);
             const float v = y4 * ampVal * makeupVal;
             out[k] = driveOn ? v : softClip (v * gainVal);
@@ -2004,15 +2073,17 @@ private:
         float p = phase + oscDt;
         p -= p >= 1.0f ? 1.0f : 0.0f;
         phase = p;
+        LadderEdge edge {};
         float osc;
         if (square)
         {
             float q = p + 0.5f;
             q -= q >= 1.0f ? 1.0f : 0.0f;
-            osc = (p < 0.5f ? 1.0f : -1.0f) + polyBlep (p, oscDt) - polyBlep (q, oscDt);
+            const float rise = polyBlep (p, oscDt, 1.0f, edge);
+            osc = (p < 0.5f ? 1.0f : -1.0f) + rise - polyBlep (q, oscDt, -1.0f, edge);
         }
         else
-            osc = 2.0f * p - 1.0f - polyBlep (p, oscDt);
+            osc = 2.0f * p - 1.0f - polyBlep (p, oscDt, -1.0f, edge);
 
         // The cutoff in octaves (with pi / rate folded in, so 2^x is the ladder's angle a sample), then g = tan
         // (its series to x^7: under 2.5 % low at the top of the range).
@@ -2029,7 +2100,7 @@ private:
             // The lower ladder stops half an octave under the upper's top, so the band never closes up there (the
             // two at the same clamp would cancel).
             const float lower = clampAngle (angle, maxAngle * 0.70710678f);
-            y4 = twinPeak (osc, tanOf (lower), tanOf (clampAngle (angle * smooth[spreadMul], maxAngle)), smooth[reso]);
+            y4 = twinPeak (edge, osc, tanOf (lower), tanOf (clampAngle (angle * smooth[spreadMul], maxAngle)), smooth[reso]);
         }
         else
         {
@@ -2037,9 +2108,9 @@ private:
             const float x2 = x * x;
             const float g = x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
             if (filterKind == filter303)
-                y4 = diodeLadder (osc, g);
+                y4 = diodeLadder (edge, osc, g);
             else
-                y4 = threeStages (osc, g, smooth[reso]);
+                y4 = threeStages (edge, osc, g, smooth[reso]);
         }
 
         // The VCA: its envelope, and the accent on top; then Drive, if it is on.
@@ -2059,7 +2130,7 @@ private:
         return x * (1.0f + x2 * (0.33333333f + x2 * (0.13333333f + x2 * 0.05396825f)));
     }
 
-    [[gnu::always_inline]] float diodeLadder (float osc, float g)
+    [[gnu::always_inline]] float diodeLadder (const LadderEdge& edge, float osc, float g)
     {
         // The diode ladder, linear part (Zavalishin's model): y1' = w (u - 2 y1 + y2), y2' = w (y1 - 2 y2 + y3),
         // y3' = w (y2 - 2 y3 + y4), y4' = w (y3 - y4); trapezoidal, solved from the top down so each stage is
@@ -2081,12 +2152,25 @@ private:
         const float iq2 = t * q1;
         const float iq1 = t * q2;
         const float n3 = s3 * q1 + g * s4, n2 = s2 * q2 + g * n3, n1 = s1 * q3 + g * n2;
-        const float a4 = s4 * iq1, a3 = n3 * iq2, a2 = n2 * iq3, a1 = n1 * iq4;
+        // Keep the MPC's original fused products in both the feedback sum and
+        // the stage outputs. A branch between the two otherwise changes which
+        // product rounds first, even when Drive is off.
+        const auto stage = [] (float n, float iq, float v) {
+#ifdef __ARM_FEATURE_FMA
+            return std::fma (n, iq, v);
+#else
+            return n * iq + v;
+#endif
+        };
+        const float a1 = n1 * iq4;
         const float b4 = g * iq1, b3 = g * q1 * iq2, b2 = g * q2 * iq3, b1 = g * q3 * iq4;
-        const float S = a4 + b4 * (a3 + b3 * (a2 + b2 * a1));
+        const float S = stage (s4, iq1, b4 * stage (n3, iq2, b3 * stage (n2, iq3, b2 * a1)));
         // The feedback, then the input stage's soft clip.
-        const float u = softClip ((osc * inputDrive - k * S) * q4 * iqk);
-        const float y1 = a1 + b1 * u, y2 = a2 + b2 * y1, y3 = a3 + b3 * y2, y4 = a4 + b4 * y3;
+        const float x = (osc * inputDrive - k * S) * q4 * iqk;
+        const float u = edge.side == 0.0f ? softClip (x)
+            : edge.clip (x, inputDrive * (q4 * iqk), g, rate, smooth[driveWet]);
+        const float y1 = a1 + b1 * u, y2 = stage (n2, iq3, b2 * y1);
+        const float y3 = stage (n3, iq2, b3 * y2), y4 = stage (s4, iq1, b4 * y3);
         s1 = y1 + y1 - s1;
         s2 = y2 + y2 - s2;
         s3 = y3 + y3 - s3;
@@ -2100,13 +2184,15 @@ private:
     // from the one division 1 / (a D), D = a^n + k g^n: 1 / a = D / (a D), 1 / (1 + k G^n) = a^(n+1) / (a D).
 
     // 18 dB: three stages. It rings at sqrt 3 times its nominal frequency, into oscillation from k = 8.
-    [[gnu::always_inline]] float threeStages (float osc, float g, float k)
+    [[gnu::always_inline]] float threeStages (const LadderEdge& edge, float osc, float g, float k)
     {
         const float in = osc * inputDrive;
         const float a = 1.0f + g, a3 = a * a * a, D = a3 + k * g * g * g;
         const float inv = 1.0f / (a * D), ia = inv * D, G = g * ia;
         const float S = G * (G * s1 * ia + s2 * ia) + s3 * ia;
-        const float u = softClip ((in - k * S) * a3 * a * inv);
+        const float x = (in - k * S) * a3 * a * inv;
+        const float u = edge.side == 0.0f ? softClip (x)
+            : edge.clip (x, inputDrive * (a3 * a * inv), G, rate, smooth[driveWet] * LadderEdge::belowOscillation (k));
         const float y1 = G * u + s1 * ia, y2 = G * y1 + s2 * ia, y3 = G * y2 + s3 * ia;
         s1 = y1 + y1 - s1;
         s2 = y2 + y2 - s2;
@@ -2118,23 +2204,25 @@ private:
     // t for the upper), the lower's output subtracted from the upper's: below both they cancel, between them the
     // upper passes and the lower has fallen, so the band between the cutoffs passes with a resonant peak at each edge.
     // One division for both: 1 / (pL pH), pL = aL DL, pH = aH DH.
-    [[gnu::always_inline]] float twinPeak (float osc, float gL, float gH, float k)
+    [[gnu::always_inline]] float twinPeak (const LadderEdge& edge, float osc, float gL, float gH, float k)
     {
         const float in = osc * inputDrive;
         const float aL = 1.0f + gL, aL2 = aL * aL, aL4 = aL2 * aL2, gL2 = gL * gL, DL = aL4 + k * gL2 * gL2;
         const float aH = 1.0f + gH, aH2 = aH * aH, aH4 = aH2 * aH2, gH2 = gH * gH, DH = aH4 + k * gH2 * gH2;
         const float pL = aL * DL, pH = aH * DH, inv = 1.0f / (pL * pH), invL = inv * pH, invH = inv * pL;
-        const float lo = ladder4 (in, gL, k, invL * DL, aL4 * aL * invL, s1, s2, s3, s4);
-        const float hi = ladder4 (in, gH, k, invH * DH, aH4 * aH * invH, t1, t2, t3, t4);
+        const float lo = ladder4 (edge, in, gL, k, invL * DL, aL4 * aL * invL, s1, s2, s3, s4);
+        const float hi = ladder4 (edge, in, gH, k, invH * DH, aH4 * aH * invH, t1, t2, t3, t4);
         return (hi - lo) * twinPeakLevel;
     }
 
     // One 4-pole ladder of Twin Peak's, given 1 / (1 + g) and 1 / (1 + k G^4).
-    [[gnu::always_inline]] static float ladder4 (float in, float g, float k, float ia, float norm, float& r1, float& r2, float& r3, float& r4)
+    [[gnu::always_inline]] float ladder4 (const LadderEdge& edge, float in, float g, float k, float ia, float norm, float& r1, float& r2, float& r3, float& r4)
     {
         const float G = g * ia;
         const float S = G * (G * (G * r1 * ia + r2 * ia) + r3 * ia) + r4 * ia;
-        const float u = softClip ((in - k * S) * norm);
+        const float x = (in - k * S) * norm;
+        const float u = edge.side == 0.0f ? softClip (x)
+            : edge.clip (x, inputDrive * norm, G, rate, smooth[driveWet]);
         const float y1 = G * u + r1 * ia, y2 = G * y1 + r2 * ia, y3 = G * y2 + r3 * ia, y4 = G * y3 + r4 * ia;
         r1 = y1 + y1 - r1;
         r2 = y2 + y2 - r2;

@@ -143,6 +143,12 @@ tracks play is run twice a block), they hold until the song is past it, so they 
   than the diode ladder with Resonance low, and it self-oscillates at the top of Resonance (from 86 %), at about
   the peak's pitch.
 
+With Drive on, clipping the oscillator's smoothed edges in the filter can put faint tones between the
+harmonics of a bass note. The source build compensates at the two samples around each jump, before the
+filter feeds back. The correction follows Drive's wet mix and fades away as the pitch rises from 140 to
+280 Hz or the ladder opens from roughly 550 Hz to 1.1 kHz. Each side of Twin Peak follows its own cutoff.
+The 18 dB correction also fades out before self-oscillation. Drive's curve and gain stay the same.
+
 Each filter is cleared once the VCA has closed, so a gate after silence starts it clean, however long the note before
 it was held. (Before 0.8.1, after a gate held until its filter envelope had died away, about 1.3 s at the default
 Decay, as a long note in Mode: Notes or a long slid gate, the next attack began on the old note's filter state and
@@ -354,7 +360,7 @@ Use **Note Bass** for the original MIDI sound. Choose **Velvet Saw Alt** or **Wi
 
 ## Cost
 
-The current source build uses the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
+The benchmark recorded at `8baf361` used the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
 
 | Case | Instructions | Share of a block on one A55 core |
 |---|---|---|
@@ -418,11 +424,28 @@ docker --context colima run --rm --ulimit stack=268435456 -v "$PWD:/work" -w /wo
     sp16-toolchain:gcc11-egl make -j2 sp16-test
 ```
 
-The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU and checks 85 audio fingerprints against the SP-16 reference. The DriftOS Linux preview also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
+The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A9 QEMU and checks 87 audio fingerprints against the SP-16 reference. The DriftOS Linux preview also exercised the custom page, saved-project recall, pad audio and transport playback. Physical SP-16 playback and real-time load await a unit trial.
 
 **0.9.28** keeps the 0.9.27 SP-16 voice render. On MPC Sample and desktop, a settled release batches the same envelope steps up to the next knob update instead of calling the per-sample idle path. Callgrind on the MPC build, 375 blocks of 128 frames, counted 623 instructions after stopping (630 without the batch), 15,375 on a typical sequence (16,405), and the same 40,044 and 56,009 on Twin Peak and both-LFO playback. Audio fingerprints were unchanged: 77 on MPC Sample and 85 on SP-16, 0 changed and 0 new.
 
 ### SP-16 performance
+
+The unreleased SP-16 build checks four oscillator samples together between transitions. It advances phase
+in the same order and marks only samples that need the ladder correction. The diode filter checks the group
+before processing individual edges. All 87 corrected audio fingerprints stayed identical.
+
+Cortex-A9 QEMU counted guest instructions around the CLAP process call at 44.1 kHz, 64 frames per block.
+A four-bar bass line at 125 BPM with 70% Drive, 32% Cutoff, 66% Resonance and 15% Env Mod gave the following
+results over 5,292 blocks. The maximum is the busiest single block.
+
+| Diode | 0.9.30 mean | Corrected mean | Optimized mean | 0.9.30 maximum | Optimized maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Square | 13,557 | 15,087 | 12,382 | 19,306 | 18,710 |
+| Saw | 12,729 | 14,582 | 12,411 | 18,245 | 18,693 |
+
+Compared with 0.9.30, very high pitches and short spans still cost more. MIDI 127 added 10.6% on average
+and repeated Cutoff events one sample apart added 2.8%. Stopped playback was unchanged. These counts
+measure emulated work. Physical SP-16 timing remains unverified.
 
 In **0.9.27**, a second SP-16 Cortex-A9 pass tightened 32 B cache-line packing and `.text.hot.*` placement across `Plugin`, `Engine`, `Voice`, and `StepEditProject`, added chunked silent envelope decay, in-place NEON LFO tile evaluation, 4-sample NEON filter/drive rendering (with a pure-scalar VFP fallback when the host enters with non-RN FPSCR rounding), compact palette-indexed `StormRimCache` (`.bss` reduced from 12,412 B to 2,804 B, −77.4%; `.text` is 217,856 B vs 186,440 B), a 12-instruction Thumb-2 `strd` RLE literal decoder, zero-`snprintf` exact parameter/readout formatting, incremental header/footer tab repainting on page switches, fused single-pass banded curve rasterizers (`traceVoiceBand` with precomputed `coreOnGlow` and `traceLfoBand`), zero-overdraw plate/key/score rendering, value-only readout slicing, and binary search across all three filter modes in `cutoffEdgeRatio`. All 85 SP-16 audio fingerprints remain bit-identical (`0 changed, 0 new`) and all 1,286 tested panel frames remain pixel- and dirty-rect-identical (`0` violations) to released `sp16-v0.9.26` (baseline SHA-256 `42b2e166cacf4e977d5fba39645c0d861c791ae98df5f6c5215919868507e9b1`, 0.9.27 SHA-256 `93681dd278adaff7d0af4aaa0eea9f56415b56ba6d47925cf51af37b0a327598`).
 
