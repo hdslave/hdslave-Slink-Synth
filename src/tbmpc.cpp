@@ -1934,12 +1934,13 @@ void notifyStepBank (Plugin& p)
         p.hostRemote->changed(p.host);
 }
 
-void suggestPanelPage (Plugin& p, int previousKnobPage)
+// A tapped tab is suggested even when it is the one shown: the host's own page may have moved since.
+void suggestPanelPage (Plugin& p, int previousKnobPage, bool tapped = false)
 {
     const int page=p.panel.knobPage();
-    if (page==previousKnobPage) return;
+    if (page==previousKnobPage && !tapped) return;
     // The host caches remote pages, including Pattern while a different step is picked on Perform.
-    if (page==sp16::patternPage && !p.panel.patternSetup) notifyStepBank(p);
+    if (page!=previousKnobPage && page==sp16::patternPage && !p.panel.patternSetup) notifyStepBank(p);
     if (p.hostRemote && p.hostRemote->suggest_page) p.hostRemote->suggest_page(p.host,clap_id(page));
 }
 
@@ -2240,12 +2241,13 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     auto& p = panelPlugin(plugin);
     auto& panel = p.panel;
     const int previousKnobPage = panel.knobPage();
+    bool tabTapped = false;
     auto finalize = [&] (bool used) {
         uint32_t ids[2] = { hdui::noParam, hdui::noParam };
         hdui::Edits none;
         syncPanelGestures(p, ids, panel.activeDragParams(ids), none);
         if (used && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
-        if (suggest) suggestPanelPage(p, previousKnobPage);
+        if (suggest) suggestPanelPage(p, previousKnobPage, tabTapped);
         return used;
     };
     if (phase == SIXTEEN_TOUCH_UP)
@@ -2274,6 +2276,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     if (tab >= 0)
     {
         panel.select(tab);
+        tabTapped = true;
         return finalize(true);
     }
     if (const int choice = Panel::playModeAt(x,y); choice >= 0)

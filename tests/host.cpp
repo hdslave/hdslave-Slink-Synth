@@ -5256,7 +5256,8 @@ void testSp16V2AndRemoteControls()
         suggestedPages.clear();
         const int next = (tab+1)%6;
         CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,339+next*79,264));
-        CHECK(suggestedPages.empty());
+        CHECK(suggestedPages==std::vector<clap_id>{4}); // Edit keeps its page on the encoders, whichever tab shows
+        suggestedPages.clear();
         CHECK(v1->knobs(a.plugin,stepKnobs,stepLabel) && std::string(stepLabel)=="Pattern Generation");
         CHECK(v2->touch(a.plugin,SIXTEEN_TOUCH_DOWN,746,90));
         CHECK(next==4 ? suggestedPages.empty() : suggestedPages==std::vector<clap_id>{clap_id(next)});
@@ -6547,6 +6548,22 @@ void testSp16PatternNotice (const std::string& folder)
     }
 }
 
+// Every tab tapped is suggested to the host, the one already shown too (SPEC 6.2): its own page may have moved since.
+void testSp16SuggestsTappedPage()
+{
+    Instance a (44100);
+    OpenPanel panel (a);
+    for (const int page : { 0, 0, 3, 3, 3, 4, 4, 5 })
+    {
+        suggestedPages.clear();
+        CHECK (panel.tap (339 + page * 79, 264));
+        CHECK (suggestedPages == std::vector<clap_id> { clap_id (page) });
+    }
+    suggestedPages.clear();
+    CHECK (panel.tap (265, 265)); // no tab
+    CHECK (suggestedPages.empty());
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -6609,6 +6626,7 @@ int main (int argc, char** argv)
         testSp16PlayMode (argv[2]);
         testSp16KeyCue (argv[2]);
         testSp16PatternNotice (argv[2]);
+        testSp16SuggestsTappedPage();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;
