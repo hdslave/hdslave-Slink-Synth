@@ -277,10 +277,11 @@ Melodee's notes (its roll, its pads, a keyboard) play the voice, the way MIDI-pl
   glides back to the newest key still held, or the gate closes. A choke ends the short note at once. All Notes Off
   and All Sound Off release the notes on their MIDI channel. Switching Mode closes the gate. (Before 0.8.1 it played nothing.)
 - The host stopping does not stop a held note. Switching Mode stops the note sounding.
+- Since 0.9.33 a key sent again under a note id of its own strikes again, even while another key is held, and each of
+  the two ends with its own note off.
 - **On SP-16**, since 0.9.33: a chord (its notes on one frame) strikes once, at the last note's pitch, with no glide
-  between its notes. A key sent again under a note id of its own strikes again, even while another key is held, and
-  each of the two ends with its own note off. On the MPC every event of a block arrives on its first frame, so notes
-  that share one still glide there, as before.
+  between its notes. On the MPC every event of a block arrives on its first frame, so notes that share one still glide
+  there, as before.
 
 Tuning, the voice's knobs and Accent work as in TB-3PO mode; Transpose, Octave and the pattern's settings do not.
 
@@ -462,7 +463,7 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 - Each tap on a tab suggests that page to the host's encoders again, the page already shown included.
 - The file is `Plugins/Slink.clap`, the ZIP carries an SP-16 guide, and the code of the MPC's page is no longer compiled into this build.
 
-No preset, parameter or saved state changed. Four of the SP-16 fingerprints moved, all of them step-pad scenarios that also send a transposing key: the key's transposition now ends with it. The MPC Sample build sounds the same to the bit. 0.9.33 has run under Cortex-A9 QEMU only, not on a physical SP-16.
+No preset, parameter or saved state changed. Four of the SP-16 fingerprints moved, all of them step-pad scenarios that also send a transposing key: the key's transposition now ends with it. The MPC Sample build's recorded sounds are unchanged; there too, a held key sent again under a note id of its own strikes again, and a host that sends no ids hears no difference. 0.9.33 has run under Cortex-A9 QEMU only, not on a physical SP-16.
 
 ### SP-16 performance
 

@@ -19,6 +19,9 @@ fi
 BUNDLE="$BUILD_DIR/Slink.clap"
 $SUDO mkdir -p "$DEST"
 installed=Slink.clap
+if [ -e "$DEST/TB-MPC-3-P-0.clap" ]; then
+    installed=TB-MPC-3-P-0.clap
+fi
 staging=$($SUDO mktemp -d "$DEST/.slink-install.XXXXXXXX")
 trap '$SUDO rm -rf "$staging"' EXIT
 $SUDO cp -R "$BUNDLE" "$staging/new.clap"
@@ -32,7 +35,9 @@ if ! $SUDO mv "$staging/new.clap" "$DEST/$installed"; then
     fi
     exit 1
 fi
-$SUDO rm -rf "$DEST/TB-MPC-3-P-0.clap" # the same plug-in under its earlier file name
+if [ "$installed" != Slink.clap ]; then
+    $SUDO rm -rf "$DEST/Slink.clap"
+fi
 if [ "$DEST" = "/Library/Audio/Plug-Ins/CLAP" ]; then
     for name in Slink.clap TB-MPC-3-P-0.clap; do
         rm -rf "$HOME/Library/Audio/Plug-Ins/CLAP/$name"

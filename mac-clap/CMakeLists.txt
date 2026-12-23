@@ -141,7 +141,7 @@ add_slink_editor(${TARGET_NAME} "")
 
 if(APPLE)
     set(BUNDLE_NAME "${TARGET_NAME}")
-    set(BUNDLE_SLUG "${SLUG}")
+    set(BUNDLE_SLUG "tb_mpc_3p0") # the bundle identifier of every release: never change it
     set(PLIST_OUT "${CMAKE_BINARY_DIR}/plists/${TARGET_NAME}-Info.plist")
     configure_file("${DESKTOP_DIR}/macos/Info.plist.in" "${PLIST_OUT}" @ONLY)
 

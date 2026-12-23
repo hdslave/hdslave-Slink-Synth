@@ -98,6 +98,7 @@ struct Plugin
 #ifdef SLINK_SP16
     std::atomic<unsigned> envelopeLevel { 0 };
     std::atomic<uint32_t> screenQueueHead { 0 };
+    std::atomic<uint32_t> keyUse { 0 }; // the host's last key in Mode: Sequence, counted (sp16::KeyUse)
 #endif
     PatternState patternState;
 
@@ -116,7 +117,6 @@ struct Plugin
     std::atomic<bool> showEnvelope { false };
     std::atomic<bool> previewRequested { false };
     std::atomic<bool> hasDeferredScreen {false};
-    std::atomic<uint32_t> keyUse { 0 }; // the host's last key in Mode: Sequence, counted (sp16::KeyUse)
 #else
     std::atomic<bool> screenAnimating { false };
 #endif
