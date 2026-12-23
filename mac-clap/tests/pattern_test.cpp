@@ -12,7 +12,7 @@ extern "C" const clap_plugin_entry_t hdslave_inner_clap_entry;
 
 namespace
 {
-using namespace tbmpc;
+using namespace slink;
 
 // The instrument publishes its score for a host with a screen, as the desktop shell is one.
 const melodee_screen_host_t screen {[] (const void*, uint32_t) {}};

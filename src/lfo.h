@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace tbmpc
+namespace slink
 {
 constexpr float lfoMinRate = 0.25f, lfoMaxRate = 8.0f, lfoDefaultRate = 1.0f;
 constexpr float pitchLfoOctaves = 2.0f / 12.0f, cutoffLfoOctaves = 3.0f;
@@ -39,7 +39,7 @@ public:
 
         [[gnu::always_inline]] double beatAtOffset (uint32_t k) const
         {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
             const double distance = fast32 ? static_cast<double> (static_cast<uint32_t> (elapsed0) + k)
                                            : static_cast<double> (elapsed0 + k);
 #else
@@ -63,7 +63,7 @@ public:
     double beatAt (uint64_t frame) const
     {
         const uint64_t elapsed = frame - anchor;
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
         // Most block offsets fit the FPU's inline 32-bit conversion.
         const double distance = elapsed <= UINT32_MAX ? static_cast<double>(uint32_t(elapsed)) : static_cast<double>(elapsed);
 #else
@@ -134,7 +134,7 @@ public:
             && std::memcmp(&cycles,&other.cycles,sizeof(cycles)) == 0;
     }
 
-#if defined(__aarch64__) && !defined(TBMPC_SP16)
+#if defined(__aarch64__) && !defined(SLINK_SP16)
     // Keep the MPC's sine polynomial on its original fused-arithmetic path.
     [[gnu::noinline]]
 #endif
@@ -168,7 +168,7 @@ public:
 private:
     static double wholeCycle(double value)
     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
         // ARMv7 can truncate a bounded phase inline. Preserve floor for negative and large positions.
         if (std::fabs(value) < 0x1p31)
         {
@@ -184,7 +184,7 @@ private:
         const float cycle = (float) (p - wholeCycle(p + 0.5));
         const float half = std::fabs (cycle);
         // Fold onto [-pi/2, pi/2]. The ninth-order sine is within 4e-6 there.
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
         const float rem = 0.5f - half;
         const float folded = half < rem ? half : rem;
         const float x = 6.283185307179586f * std::copysign (folded, cycle);
@@ -202,4 +202,4 @@ private:
     double phase = 0.0, beat = 0.0, cycles = lfoDefaultRate;
     LfoShape shape = LfoShape::sine;
 };
-} // namespace tbmpc
+} // namespace slink

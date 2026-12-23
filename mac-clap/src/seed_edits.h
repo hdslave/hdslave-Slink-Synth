@@ -8,7 +8,7 @@
 #include <map>
 #include <utility>
 
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 enum class StepLane { number, pitch, gate, accent, slide };
 
@@ -176,4 +176,4 @@ private:
     unsigned audioIndex=0;           // serialized process or flush
     std::atomic<unsigned> middle{2};
 };
-} // namespace tbmpc::sp16
+} // namespace slink::sp16

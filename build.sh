@@ -9,6 +9,6 @@ if [ -r "$job_hook" ]; then
 fi
 cd "$(dirname "$0")"
 CONTEXT=${DOCKER_CONTEXT:-colima-melodee}
-IMAGE=${TBMPC_IMAGE:-melodee-builder}
+IMAGE=${SLINK_IMAGE:-melodee-builder}
 exec docker --context "$CONTEXT" run --rm --platform linux/arm64 -v "$PWD:/work" -w /work "$IMAGE" \
     sh -c "make -j${SP16_JOB_BUILD_JOBS:-4} ${*:-all test}"

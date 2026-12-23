@@ -16,7 +16,7 @@
 
 extern "C" const uint32_t slink_sp16_controls[];
 
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 using namespace ParamId;
 struct Bank { const char* name; std::array<uint32_t, 6> ids; };
@@ -211,7 +211,7 @@ struct Raster : hdui::Raster
     }
     static constexpr Ink composite(Ink dest, Ink fg, unsigned a)
     {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
         const unsigned b = 15u - a;
         const uint32_t rb = (fg & 0x00ff00ffu) * a + (dest & 0x00ff00ffu) * b + 0x00080008u;
         const uint32_t g  = ((fg >> 8) & 255u) * a + ((dest >> 8) & 255u) * b + 8u;
@@ -274,7 +274,7 @@ struct Raster : hdui::Raster
     // Quantize each trace endpoint once. Only the two edge pixels need coverage scaling.
     static int traceCoordinate(double y)
     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
         const double scaled = 16.0 * y;
         return int(scaled >= 0.0 ? scaled + 0.5 : scaled - 0.5);
 #else
@@ -384,7 +384,7 @@ struct Raster : hdui::Raster
                     ptr += stride;
                     for (int y = first + 1; y < last; ++y, ptr += stride)
                     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                         asm ("" : "+r"(ptr));
 #endif
                         const Ink d = *ptr;
@@ -413,7 +413,7 @@ struct Raster : hdui::Raster
                 const int midEnd = yStop < last ? (yStop + 1) : last;
                 for (; y < midEnd; ++y, ptr += stride)
                 {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                     asm ("" : "+r"(ptr));
 #endif
                     const Ink d = *ptr;
@@ -471,7 +471,7 @@ struct Raster : hdui::Raster
             const int midEnd = yStop < last ? (yStop + 1) : last;
             for (; y < midEnd; ++y, ptr += stride)
             {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                 asm ("" : "+r"(ptr));
 #endif
                 *ptr = solid;
@@ -546,7 +546,7 @@ struct Raster : hdui::Raster
             const int midEnd = yStop < last ? (yStop + 1) : last;
             for (; y < midEnd; ++y, ptr += stride)
             {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                 asm ("" : "+r"(ptr));
 #endif
                 *ptr = solid;
@@ -603,7 +603,7 @@ struct Raster : hdui::Raster
                     const int preCoreEnd = yStop < cFirst ? (yStop + 1) : cFirst;
                     for (; y < preCoreEnd; ++y, ptr += stride)
                     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                         asm ("" : "+r"(ptr));
 #endif
                         *ptr = glowSolid;
@@ -616,7 +616,7 @@ struct Raster : hdui::Raster
                     const int coreEnd = yStop < cLast ? (yStop + 1) : cLast;
                     for (; y < coreEnd; ++y, ptr += stride)
                     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                         asm ("" : "+r"(ptr));
 #endif
                         *ptr = coreSolid;
@@ -629,7 +629,7 @@ struct Raster : hdui::Raster
                     const int postCoreEnd = yStop < gLast ? (yStop + 1) : gLast;
                     for (; y < postCoreEnd; ++y, ptr += stride)
                     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                         asm ("" : "+r"(ptr));
 #endif
                         *ptr = glowSolid;
@@ -703,7 +703,7 @@ struct Raster : hdui::Raster
     [[gnu::always_inline]] static inline void fillSpan(Ink* __restrict dst, int count, Ink c)
     {
         if (count <= 0) return;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         if (count >= 4)
         {
             const uint32x4_t vc = vdupq_n_u32(c);
@@ -1004,7 +1004,7 @@ struct Raster : hdui::Raster
 
 }
 #include "sp16_thorn.h"
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 class Panel
 {
@@ -2146,7 +2146,7 @@ private:
 
         static double fastLog2(double x)
         {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
             uint64_t bits;
             std::memcpy(&bits, &x, sizeof(bits));
             int exp = int((bits >> 52) & 0x7ffu) - 1023;
@@ -2170,7 +2170,7 @@ private:
 
         static double fastLog10(double x)
         {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
             return fastLog2(x) * 0.30102999566398119521;
 #else
             return std::log10(x);
@@ -2881,7 +2881,7 @@ private:
         const int reticleMaxY = (Raster::traceCoordinate(reticleY + 4.0) + 8) >> 4;
         const int markerMinY = (Raster::traceCoordinate(edgeY - 2.5) - 13) >> 4;
         const int markerMaxY = (Raster::traceCoordinate(edgeY + 2.5) + 13) >> 4;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         static constexpr Ink fillPattern[4] = { 0xff38315c, 0xff232043, 0xff232043, 0xff232043 };
         const uint32x4_t vFill = vld1q_u32(fillPattern);
 #endif
@@ -2904,7 +2904,7 @@ private:
                 const bool isRailRow = y >= railFirst && y <= railLast;
                 const bool hasFill = y >= minFillTop && y < plotBottom && fillColLo < fillColHi;
 
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
                 if (hasFill && !isRailRow)
                 {
                     if (fillAlignedLo > 0) Raster::fillSpan(dst, fillAlignedLo, rowBg);
@@ -2952,7 +2952,7 @@ private:
                     const unsigned alpha = (unsigned(coverage) * 15u + 8u) / 16u;
                     for (int c = railStartCol; c < plotCols; c += 4)
                     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
                         asm ("" : "+r"(dst));
 #endif
                         dst[c] = Raster::composite(dst[c], 0xff826ba9, alpha);
@@ -2961,7 +2961,7 @@ private:
 
                 if (hasFill)
                 {
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
                     const uint8x8_t vY8 = vdup_n_u8(uint8_t(y));
                     int c = fillAlignedLo;
                     for (; c < fillAlignedHi; c += 8)

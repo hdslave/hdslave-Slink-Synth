@@ -4,7 +4,7 @@
 #include "../../src/sp16_graphics.h"
 #include <array>
 
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 using namespace ParamId;
 struct Bank { const char* name; std::array<uint32_t, 6> ids; };
@@ -105,7 +105,7 @@ struct Raster : hdui::Raster
 
 }
 #include "sp16_thorn.h"
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 class Panel
 {

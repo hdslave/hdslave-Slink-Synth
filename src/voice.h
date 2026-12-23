@@ -28,16 +28,16 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
 
-namespace tbmpc
+namespace slink
 {
 // 2^x to about 3e-6 relative, for x within +-30.
 inline float exp2Fast (float x)
 {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
     // ARMv7 VFPv3 vcvtr.s32.f32 rounds with the current FPSCR mode (nearest-even), matching std::rint
     // for |x| <= 126 without calling the sysroot's soft-float libm rintf().
     float roundedInt, xi;
@@ -63,7 +63,7 @@ inline float exp2Fast (float x)
 #endif
 }
 
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
 struct alignas(32) DspConsts
 {
     // Cache line 0 (32 B): exp2Fast4 + tanOf4 (hot on every active filter callback)
@@ -165,7 +165,7 @@ inline constexpr DspConsts kDspConsts = {
 
 inline float minFinite (float a, float b)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     return a < b ? a : b;
 #else
     return std::fmin (a, b);
@@ -177,7 +177,7 @@ inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax 
 // A cubic soft clip: x - 4/27 x^3 up to +-1.5, where it reaches +-1 with a flat slope, then +-1. No division.
 inline float softClip (float x)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     const float bounded = x > -1.5f ? x : -1.5f;
     x = bounded < 1.5f ? bounded : 1.5f;
 #else
@@ -204,7 +204,7 @@ constexpr float minAngle = 0.0013f, maxAngle = 1.0f;
 
 inline float clampAngle (float angle, float upper)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     // The bounds are positive and finite. Like fmax, select the lower bound for NaN.
     const float bounded = angle > minAngle ? angle : minAngle;
     return bounded < upper ? bounded : upper;
@@ -364,7 +364,7 @@ public:
         tuneMoved = true;
     }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 #if defined(__arm__)
     [[gnu::section(".text.hot.voice_render")]]
 #endif
@@ -708,7 +708,7 @@ private:
     // --- The knobs ---
     enum Smoothed { tune, cutBase, envDepth, reso, makeup, gain, accentAmount, drivePre, drivePost, driveWet, spreadMul, pitchDepth, cutoffDepth, smoothed };
 
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
     [[gnu::noinline, gnu::section(".text.hot.voice_retarget")]]
 #else
     [[gnu::noinline]]
@@ -792,7 +792,7 @@ private:
             return;
         const float previousTune = smooth[tune];
         float far = 0.0f;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         const float32x4_t vQuarter = vdupq_n_f32 (0.25f);
         float32x4_t vFar = vdupq_n_f32 (0.0f);
         for (int k = 0; k < 12; k += 4)
@@ -817,7 +817,7 @@ private:
         {
             smooth[k] += (target[k] - smooth[k]) * 0.25f;
             const float distance = std::fabs (target[k] - smooth[k]);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
             // The running maximum starts at +0. An unordered input leaves it unchanged.
             if (distance > far)
                 far = distance;
@@ -828,7 +828,7 @@ private:
 #endif
         if (far < 1.0e-5f)
         {
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
             vst1q_f32 (smooth + 0, vld1q_f32 (target + 0));
             vst1q_f32 (smooth + 4, vld1q_f32 (target + 4));
             vst1q_f32 (smooth + 8, vld1q_f32 (target + 8));
@@ -842,7 +842,7 @@ private:
         tuneMoved |= smooth[tune] != previousTune;
     }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     [[gnu::noinline, gnu::cold]] void controlScalar()
     {
         if (dirty)
@@ -2305,4 +2305,4 @@ private:
     float knob[ParamId::count] {};
     uint64_t dirtyKnobs = ~uint64_t {0};
 };
-} // namespace tbmpc
+} // namespace slink

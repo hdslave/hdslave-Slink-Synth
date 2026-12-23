@@ -350,7 +350,7 @@ struct ClapOut
         if (e->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value_t*> (e);
-            if (v->param_id==tbmpc::ParamId::seed && (e->flags&CLAP_EVENT_DONT_RECORD))
+            if (v->param_id==slink::ParamId::seed && (e->flags&CLAP_EVENT_DONT_RECORD))
                 ++self->unrecordedSeeds;
             if (self->reported)
                 self->reported->push_back ({ self->blockStart + int (e->time), v->param_id, v->value });
@@ -1166,7 +1166,7 @@ bool becomes (VstSynth& vst, const std::vector<uint8_t>& state)
     }
     const auto now = saveVst (vst);
     std::fprintf (stderr, "state: %zu bytes, wanted %zu; cutoff %.4f, wanted %.4f\n", now.size(), state.size(),
-                  valueIn (now, tbmpc::ParamId::cutoff), valueIn (state, tbmpc::ParamId::cutoff));
+                  valueIn (now, slink::ParamId::cutoff), valueIn (state, slink::ParamId::cutoff));
     for (const auto& [id, value] : vst.handler.edits) std::fprintf (stderr, "  edit %u = %.4f\n", unsigned (id), value);
     for (size_t i = 0; i < std::min (now.size(), state.size()); ++i)
         if (now[i] != state[i])
@@ -1493,7 +1493,7 @@ int main (int argc, char** argv)
         // After a project's state loads, the host's selector value is adopted, not loaded over it, for the first two
         // seconds of audio. A host that sends the selector only when the user picks still gets that first pick.
         auto project = initState;
-        setValue (project, tbmpc::ParamId::cutoff, 0.123f);
+        setValue (project, slink::ParamId::cutoff, 0.123f);
         for (bool streaming : { true, false })
         {
             VstSynth vst;
@@ -1535,7 +1535,7 @@ int main (int argc, char** argv)
             acidState = saveClap (clap);
         }
         auto project = initState;
-        setValue (project, tbmpc::ParamId::cutoff, 0.123f);
+        setValue (project, slink::ParamId::cutoff, 0.123f);
         for (const double seconds : { 1.0, 2.1 })
         {
             VstSynth vst;
@@ -1617,7 +1617,7 @@ int main (int argc, char** argv)
 
         vst.processor->setProcessing (false);
         processVst (vst, 0, { { ParamID (clap.named ("Cutoff").id), 0, 0.9 } }, {}, nullptr);
-        CHECK (std::fabs (valueIn (saveVst (vst), tbmpc::ParamId::cutoff) - 0.9f) < 1.0e-6f);
+        CHECK (std::fabs (valueIn (saveVst (vst), slink::ParamId::cutoff) - 0.9f) < 1.0e-6f);
         vst.processor->setProcessing (true);
         std::printf ("ok  zero-sample calls: controllers while processing as the CLAP hears them, values while not\n");
     }
@@ -1658,7 +1658,7 @@ int main (int argc, char** argv)
         panelClose (view);
         view->release();
     };
-    const uint32_t cutoff = tbmpc::ParamId::cutoff;
+    const uint32_t cutoff = slink::ParamId::cutoff;
     if (section ("touch"))
     {
         VstSynth vst;
@@ -1676,8 +1676,8 @@ int main (int argc, char** argv)
             processVst(vst,256,{},{},nullptr);
             pumpMainThread(.1);
             const auto state=saveVst(vst);
-            CHECK(valueIn(state,tbmpc::ParamId::cutoff)==1 && valueIn(state,tbmpc::ParamId::resonance)==1);
-            CHECK(valueIn(state,tbmpc::ParamId::envMod)==0 && valueIn(state,tbmpc::ParamId::decay)==0);
+            CHECK(valueIn(state,slink::ParamId::cutoff)==1 && valueIn(state,slink::ParamId::resonance)==1);
+            CHECK(valueIn(state,slink::ParamId::envMod)==0 && valueIn(state,slink::ParamId::decay)==0);
             CHECK(vst.handler.begins>=4 && vst.handler.begins==vst.handler.ends);
         });
         std::printf("ok  Cocoa direct contacts automate both Perform pads in the VST3 editor\n");
@@ -1690,12 +1690,12 @@ int main (int argc, char** argv)
             for (int taps=1;taps<=6;++taps)
             {
                 const auto r=taps%2 ? desk.face : desk.regenKey;
-                const auto before=valueIn(saveVst(vst),tbmpc::ParamId::seed);
+                const auto before=valueIn(saveVst(vst),slink::ParamId::seed);
                 panelMouse(0,r.x+r.w/2,r.y+r.h/2,taps);
                 panelMouse(2,r.x+r.w/2,r.y+r.h/2,taps);
                 processVst(vst,256,{},{},nullptr);
                 pumpMainThread(.02);
-                CHECK(valueIn(saveVst(vst),tbmpc::ParamId::seed)!=before);
+                CHECK(valueIn(saveVst(vst),slink::ParamId::seed)!=before);
             }
         });
         std::printf("ok  six successive Cocoa clicks on the Regen face and caption roll six seeds\n");
@@ -1704,7 +1704,7 @@ int main (int argc, char** argv)
     {
         // The first step edit of a mutated pattern saves the whole of it as step edits (host_test holds them against
         // the score). Play afterwards adds nothing to it, and the CLAP opens and saves the same project.
-        using namespace tbmpc;
+        using namespace slink;
         auto project = initState;
         setValue (project, ParamId::seedMode, 0.0f);
         setValue (project, ParamId::mutate, 0.3f);
@@ -2049,7 +2049,7 @@ int main (int argc, char** argv)
         VstSynth vst;
         withPanel (vst, [&] {
             pumpMainThread (0.1);
-            const auto resonance = tbmpc::ParamId::resonance;
+            const auto resonance = slink::ParamId::resonance;
             const auto knob = layout().slots[size_t (resonance)];
             const float x = knob.x + knob.w/2, y = knob.y + knob.h/2;
             const int begins = vst.handler.begins, ends = vst.handler.ends;
@@ -2082,7 +2082,7 @@ int main (int argc, char** argv)
         VstSynth vst;
         withPanel (vst, [&] {
             pumpMainThread (0.1);
-            const auto resonance = tbmpc::ParamId::resonance;
+            const auto resonance = slink::ParamId::resonance;
             const auto knob = layout().slots[size_t (cutoff)];
             const float x = knob.x + knob.w / 2, y = knob.y + knob.h / 2;
             vstMouse (0, x, y);
@@ -2170,7 +2170,7 @@ int main (int argc, char** argv)
         VstSynth vst;
         withPanel (vst, [&] {
             pumpMainThread (0.1);
-            const auto resonance = tbmpc::ParamId::resonance;
+            const auto resonance = slink::ParamId::resonance;
             const auto c = layout().slots[size_t (cutoff)], r = layout().slots[size_t (resonance)];
             const float cx = c.x + c.w / 2, cy = c.y + c.h / 2, rx = r.x + r.w / 2, ry = r.y + r.h / 2;
             const int moves = 8191 - 3 - 2;
@@ -2215,13 +2215,13 @@ int main (int argc, char** argv)
         VstSynth vst;
         processVst (vst, 256, {}, {}, nullptr);
         withPanel (vst, [&] {
-            const auto r = layout().slots[tbmpc::ParamId::resonance];
-            dragSlot (vstMouse, int (tbmpc::ParamId::resonance), 20, 2, false);
+            const auto r = layout().slots[slink::ParamId::resonance];
+            dragSlot (vstMouse, int (slink::ParamId::resonance), 20, 2, false);
             processVst (vst, 256, {}, {}, nullptr);
-            processVst (vst, 256, { { ParamID (tbmpc::ParamId::regen), 0, 1.0 } }, {}, nullptr);
+            processVst (vst, 256, { { ParamID (slink::ParamId::regen), 0, 1.0 } }, {}, nullptr);
             bool released = false;
             for (size_t i = 0; i < vst.outChanges.used; ++i)
-                if (vst.outChanges.queues[i].id == ParamID (tbmpc::ParamId::regen))
+                if (vst.outChanges.queues[i].id == ParamID (slink::ParamId::regen))
                     for (const auto& pt : vst.outChanges.queues[i].points) released |= pt.second == 0.0;
             CHECK (released);
             vstMouse (2, r.x + r.w / 2.0f, r.y + r.h / 2.0f - 20);
@@ -2367,11 +2367,11 @@ int main (int argc, char** argv)
     {
         // Either stage of writing to a supplied VST3 output list can run out of space.
         auto random = initState;
-        setValue (random, tbmpc::ParamId::seedMode, 0);
+        setValue (random, slink::ParamId::seedMode, 0);
         bool allRecovered = true;
         for (bool refuseQueue : {true, false})
         {
-            for (auto button : {tbmpc::ParamId::regen, tbmpc::ParamId::seedBack})
+            for (auto button : {slink::ParamId::regen, slink::ParamId::seedBack})
             {
                 VstSynth vst;
                 loadVst (vst, random);
@@ -2383,11 +2383,11 @@ int main (int argc, char** argv)
                     processVst (vst, 128, {}, {}, &play);
                     processVst (vst, 128, {}, {}, &stop);
                 }
-                const auto before = valueIn (saveVst (vst), tbmpc::ParamId::seed);
+                const auto before = valueIn (saveVst (vst), slink::ParamId::seed);
                 auto& refusal = refuseQueue ? vst.outChanges.refuseQueueFor : vst.outChanges.refusePointFor;
                 refusal = button;
                 processVst (vst, 128, {{button, 0, 1.0}}, {}, &stop);
-                const auto pressed = valueIn (saveVst (vst), tbmpc::ParamId::seed);
+                const auto pressed = valueIn (saveVst (vst), slink::ParamId::seed);
                 CHECK (pressed != before);
                 refusal = kNoParamId;
                 size_t releases = 0;
@@ -2402,11 +2402,11 @@ int main (int argc, char** argv)
                                 ++releases;
                             }
                 }
-                const auto after = valueIn (saveVst (vst), tbmpc::ParamId::seed);
+                const auto after = valueIn (saveVst (vst), slink::ParamId::seed);
                 if (releases != 1 || after != pressed)
                 {
                     std::fprintf (stderr, "%s after refused %s: %zu releases; seed %.0f -> %.0f\n",
-                                  button == tbmpc::ParamId::regen ? "Regen" : "Seed Back", refuseQueue ? "queue" : "point",
+                                  button == slink::ParamId::regen ? "Regen" : "Seed Back", refuseQueue ? "queue" : "point",
                                   releases, pressed, after);
                     allRecovered = false;
                 }
@@ -2437,12 +2437,12 @@ int main (int argc, char** argv)
         };
         auto released = [&] {
             for (const auto& r : reported)
-                if (r.id == tbmpc::ParamId::regen && r.value == 0.0) return true;
+                if (r.id == slink::ParamId::regen && r.value == 0.0) return true;
             return false;
         };
         block ({});
-        const auto r = layout().slots[tbmpc::ParamId::resonance];
-        dragSlot (mouse, int (tbmpc::ParamId::resonance), 20, 2, false);
+        const auto r = layout().slots[slink::ParamId::resonance];
+        dragSlot (mouse, int (slink::ParamId::resonance), 20, 2, false);
         block ({});
         Action regen { Action::param, 0 };
         regen.name = "Regen";
@@ -2469,14 +2469,14 @@ int main (int argc, char** argv)
         // One free output slot per flush. A generated seed needs a begin, value and end.
         ClapSynth clap;
         auto random = initState;
-        setValue(random,tbmpc::ParamId::seedMode,0);
+        setValue(random,slink::ParamId::seedMode,0);
         loadClap(clap,random);
         ClapOut sink;
         std::vector<Reported> reported;
         sink.reported=&reported;
         auto generate=[&]() {
             double before=0, after=0;
-            CHECK(clap.params->get_value(clap.plugin,tbmpc::ParamId::seed,&before));
+            CHECK(clap.params->get_value(clap.plugin,slink::ParamId::seed,&before));
             for (int i=0;i<4;++i)
             {
                 Action regen{Action::param,0};
@@ -2485,7 +2485,7 @@ int main (int argc, char** argv)
                 addClapAction(clap,events,regen,0);
                 sink.capacity=0;
                 processClap(clap,events,0,64,nullptr,nullptr,nullptr,&sink);
-                CHECK(clap.params->get_value(clap.plugin,tbmpc::ParamId::seed,&after));
+                CHECK(clap.params->get_value(clap.plugin,slink::ParamId::seed,&after));
                 if (after!=before) break;
             }
             CHECK(after!=before);
@@ -2497,10 +2497,10 @@ int main (int argc, char** argv)
         for (int i=0;i<8;++i) flush();
         CHECK(reported.size()==2 && sink.unrecordedSeeds==1 && sink.begins==2 && sink.ends==2);
         CHECK(std::any_of(reported.begin(),reported.end(),[&](const Reported& event){
-            return event.id==tbmpc::ParamId::seed && event.value==seed;
+            return event.id==slink::ParamId::seed && event.value==seed;
         }));
         CHECK(std::any_of(reported.begin(),reported.end(),[](const Reported& event){
-            return event.id==tbmpc::ParamId::regen && event.value==0;
+            return event.id==slink::ParamId::regen && event.value==0;
         }));
         generate();
         flush(); // begin accepted, value still pending
@@ -2517,11 +2517,11 @@ int main (int argc, char** argv)
         sink.capacity = 0;
         processClap (clap, events, 0, 64, nullptr, nullptr, nullptr, &sink);
         double seedAfterBack = 0, seedAfterRetry = 0;
-        CHECK (clap.params->get_value (clap.plugin, tbmpc::ParamId::seed, &seedAfterBack));
+        CHECK (clap.params->get_value (clap.plugin, slink::ParamId::seed, &seedAfterBack));
         for (int i = 0; i < 12; ++i) flush();
-        CHECK (clap.params->get_value (clap.plugin, tbmpc::ParamId::seed, &seedAfterRetry) && seedAfterBack == seedAfterRetry);
+        CHECK (clap.params->get_value (clap.plugin, slink::ParamId::seed, &seedAfterRetry) && seedAfterBack == seedAfterRetry);
         CHECK (std::count_if (reported.begin(), reported.end(), [](const Reported& event) {
-            return event.id == tbmpc::ParamId::seedBack && event.value == 0;
+            return event.id == slink::ParamId::seedBack && event.value == 0;
         }) == 1);
         CHECK (sink.begins == sink.ends);
         std::puts("ok  seed and button reports survive one-slot output and recalls");
@@ -2530,14 +2530,14 @@ int main (int argc, char** argv)
     if (section ("9c"))
     {
         // A callback holding the previous revision cannot overwrite a recalled seed.
-        tbmpc::ParameterValue parameter;
+        slink::ParameterValue parameter;
         parameter.recall(12,2);
         CHECK(parameter.publish(13,2));
         parameter.recall(14,4);
         CHECK(!parameter.publish(15,2) && parameter.load()==14);
         ClapSynth clap;
         auto mapped=initState;
-        setCc(mapped,74,tbmpc::ParamId::cutoff);
+        setCc(mapped,74,slink::ParamId::cutoff);
         loadClap(clap,mapped);
         auto cut=initState;
         cut.pop_back();
@@ -2554,7 +2554,7 @@ int main (int argc, char** argv)
 
     if (section ("9d"))
     {
-        const auto resonance = tbmpc::ParamId::resonance;
+        const auto resonance = slink::ParamId::resonance;
         EditTrace reference;
         struct Wake { bool main = false, flush = false, audio = false; };
         static const clap_host_params_t hostParams {
@@ -2618,7 +2618,7 @@ int main (int argc, char** argv)
             {
                 reference = edits;
                 CHECK (reference.size() == 2);
-                for (auto id : {tbmpc::ParamId::cutoff, resonance})
+                for (auto id : {slink::ParamId::cutoff, resonance})
                 {
                     const auto& axis = reference.at (id);
                     // The knob and then the pad both edit Resonance before the first blocked gesture can drain.
@@ -2642,7 +2642,7 @@ int main (int argc, char** argv)
                 block (-1);
                 block (-1);
                 CHECK (edits.size() == 2);
-                for (auto id : {tbmpc::ParamId::cutoff, resonance})
+                for (auto id : {slink::ParamId::cutoff, resonance})
                 {
                     const auto& axis = edits.at (id);
                     CHECK (axis.size() >= 3 && axis.front().first == CLAP_EVENT_PARAM_GESTURE_BEGIN
@@ -2719,14 +2719,14 @@ int main (int argc, char** argv)
     {
         ClapSynth clap;
         auto mapped = initState;
-        setCc (mapped, 74, tbmpc::ParamId::resonance);
+        setCc (mapped, 74, slink::ParamId::resonance);
         loadClap (clap, mapped);
         const auto* debug = static_cast<const hdslave_desktop_debug_api_t*> (clap.plugin->get_extension (clap.plugin, "com.hdslave.desktop.debug/1"));
         CHECK (debug && debug->ui_open (clap.plugin));
         int w = 0, h = 0;
         CHECK (debug->ui_render (clap.plugin, panelW, panelH, 1, &w, &h));
         const Mouse mouse = [&] (int kind, float x, float y) { debug->ui_mouse (clap.plugin, kind, x, y, 0, 0, 0.0f, 1); };
-        const auto resonance = tbmpc::ParamId::resonance, seed = tbmpc::ParamId::seed;
+        const auto resonance = slink::ParamId::resonance, seed = slink::ParamId::seed;
         std::map<clap_id, double> copy; // the host's copy: the values it sends, then the ones the plug-in reports
         ClapOut sink;
         std::vector<Reported> reported;
@@ -2884,7 +2884,7 @@ int main (int argc, char** argv)
             std::fprintf (stderr, "9f, %s: the plug-in has %.9g, the host's copy %.9g\n", what, value, copy.count (id) ? copy[id] : -1.0);
             released = false;
         };
-        const auto regen = tbmpc::ParamId::regen, back = tbmpc::ParamId::seedBack;
+        const auto regen = slink::ParamId::regen, back = slink::ParamId::seedBack;
         // A release the host refused in an active block, then the same button pressed again while inactive.
         {
             ClapEvents events;
@@ -2907,7 +2907,7 @@ int main (int argc, char** argv)
     // 10. MIDI, both formats.
     {
         auto notesState = initState;
-        setValue (notesState, tbmpc::ParamId::mode, 1.0f);
+        setValue (notesState, slink::ParamId::mode, 1.0f);
         if (section ("10a"))
         {
             // a. A note's off, and a note's on, in a VST3 zero-sample call: taken as the CLAP takes them at the next
@@ -2960,7 +2960,7 @@ int main (int argc, char** argv)
             // d. Sequence mode: All Sound Off (CC 120) and a choke of every key shut the sequencer's gate until its
             //    next step. 120 BPM, 1/16 steps of 6000 samples, Gate at its longest.
             auto longGates = initState;
-            setValue (longGates, tbmpc::ParamId::gate, 0.95f);
+            setValue (longGates, slink::ParamId::gate, 0.95f);
             std::vector<Action> panic;
             for (int step = 0; step < 32; ++step)
                 panic.push_back (ccAt (step * 6000 + 1500, 120, 0));
@@ -3040,8 +3040,8 @@ int main (int argc, char** argv)
         {
             // f. A MIDI-learned CC 1 moves its parameter, not the mod wheel as well: the same sound as CC 2 learned.
             auto one = notesState, two = notesState;
-            setCc (one, 1, tbmpc::ParamId::volume);
-            setCc (two, 2, tbmpc::ParamId::volume);
+            setCc (one, 1, slink::ParamId::volume);
+            setCc (two, 2, slink::ParamId::volume);
             std::vector<Action> a { noteAt (0, true, 45) }, b { noteAt (0, true, 45) };
             for (int f = 100, v = 0; f < 20000; f += 300, v = (v + 9) % 128) a.push_back (ccAt (f, 1, v)), b.push_back (ccAt (f, 2, v));
             const auto byOne = clapScript (one, a, 24000, 256), byTwo = clapScript (two, b, 24000, 256);
@@ -3053,7 +3053,7 @@ int main (int argc, char** argv)
         {
             // g. More learned-CC messages than one block can merge: the parameter ends at the last one's value.
             auto mapped = initState;
-            setCc (mapped, 74, tbmpc::ParamId::cutoff);
+            setCc (mapped, 74, slink::ParamId::cutoff);
             ClapSynth clap;
             loadClap (clap, mapped);
             ClapEvents events;
@@ -3063,7 +3063,7 @@ int main (int argc, char** argv)
                 addClapAction (clap, events, cc, uint32_t (i / 2));
             }
             processClap (clap, events, 0, 4096, nullptr, nullptr, nullptr, nullptr);
-            CHECK (std::fabs (valueIn (saveClap (clap), tbmpc::ParamId::cutoff) - 120.0f / 127.0f) < 1.0e-6f);
+            CHECK (std::fabs (valueIn (saveClap (clap), slink::ParamId::cutoff) - 120.0f / 127.0f) < 1.0e-6f);
             std::printf ("ok  a burst of learned-CC messages ends at its last value\n");
         }
         if (section ("10h"))
@@ -3081,7 +3081,7 @@ int main (int argc, char** argv)
             // i. A state saved by the MPC or SP-16 build carries no MIDI Learn map: loading it clears the old one.
             //    And a state load disarms an armed Learn, which would otherwise learn into the new project.
             auto mapped = initState;
-            setCc (mapped, 74, tbmpc::ParamId::cutoff);
+            setCc (mapped, 74, slink::ParamId::cutoff);
             const std::vector<uint8_t> raw (mapped.begin() + 12, mapped.begin() + 12 + innerSizeOf (mapped));
             ClapSynth clap;
             loadClap (clap, mapped);
@@ -3093,7 +3093,7 @@ int main (int argc, char** argv)
             CHECK (debug->ui_render (clap.plugin, panelW, panelH, 1, &w, &h));
             const Mouse mouse = [&] (int kind, float x, float y) { debug->ui_mouse (clap.plugin, kind, x, y, 0, 0, 0.0f, 1); };
             clickRect (mouse, layout().tools[size_t (hdslave_desktop::Item::Learn)]);
-            dragSlot (mouse, int (tbmpc::ParamId::cutoff), 0, 0);
+            dragSlot (mouse, int (slink::ParamId::cutoff), 0, 0);
             loadClap (clap, initState);
             ClapEvents events;
             addClapAction (clap, events, ccAt (0, 74, 90), 0);

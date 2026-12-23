@@ -210,7 +210,7 @@ std::vector<std::pair<std::string, double>> randomValues (uint32_t seed, const s
             v = std::round (v);
         // These fixtures predate the menu change. Keep their original tunings.
         if (name == "Scale")
-            v = tbmpc::scaleFromVersion2 (int (v));
+            v = slink::scaleFromVersion2 (int (v));
         if (std::find (skip.begin(), skip.end(), std::string (info.name)) == skip.end())
             out.push_back ({ info.name, v });
     }

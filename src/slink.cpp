@@ -7,7 +7,7 @@
 #include "params.h"
 #include "presets.h"
 #include "screen.h"
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 #include "sp16_panel.h"
 #include "sp16_selector_pointer.h"
 #include <sixteen/transpose.h>
@@ -31,7 +31,7 @@
 #include <thread>
 #include <utility>
 
-namespace tbmpc
+namespace slink
 {
 namespace
 {
@@ -39,13 +39,13 @@ const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEA
 
 const clap_plugin_descriptor descriptor {
     CLAP_VERSION, "com.hdslave.tb-mpc-3-p-0", "hdslave Slink", "hdslave", "https://github.com/hdslave/hdslave-Slink-Synth",
-    "", "", TBMPC_VERSION,
+    "", "", SLINK_VERSION,
     "An acid-style bass voice (saw or square, diode ladder, accent and slide) played by a generative random acid "
     "sequencer, in time with the host",
     features,
 };
 
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
 // The pads as Melodee reads them from a plug-in's library: with this, hdslaveOS plays a plug-in track on Slink as
 // Drums, pads A01 - A16 sending notes 36 - 51 (steps 1 - 16) whatever the track's octave, key or scale, names them
 // on the Keys page, and - / + move the bank (B = 52 - 67: in Mode: Sequence an octave up, params.h, padOf; in Mode:
@@ -88,14 +88,14 @@ struct Plugin
     bool shownRunning = false;
     bool processing = false; // audio lifecycle and flush callbacks are serialized
     bool valuesMoved = false; // the host moved a value in this block (audio thread): the page is painted again
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     bool previewRunning = false; // audio thread only
 #endif
     alignas(32) Engine engine;
 
     // --- Group 2: Audio-written, UI-read atomics (isolated 32 B Cortex-A9 cache line) ---
     alignas(32) std::atomic<uint32_t> publishedRecall {0};
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     std::atomic<unsigned> envelopeLevel { 0 };
     std::atomic<uint32_t> screenQueueHead { 0 };
 #endif
@@ -105,13 +105,13 @@ struct Plugin
     alignas(32) std::atomic<uint32_t> recallSerial {2};
     std::atomic<uint32_t> presses { 0 };
     std::atomic<int> touchedStep { -1 };
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     std::atomic<uint32_t> screenQueueTail { 0 };
 #else
     std::atomic<uint64_t> outgoing { 0 };
 #endif
     std::atomic<bool> mainChanged { false }; // the main thread wrote values (a state, a preset, a flush): look at them
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     std::atomic<bool> panelOpen { false };
     std::atomic<bool> showEnvelope { false };
     std::atomic<bool> previewRequested { false };
@@ -149,7 +149,7 @@ struct Plugin
     bool recallDirty = true; // UI thread
     PatternView recalledPattern {};
     std::array<float,scoreParameters.size()> recalledInputs {};
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
     const melodee_screen_host_t* hostScreen = nullptr;
     PageKeys keys;
     // The screen callbacks are serialized by the host. A background instance only publishes its pattern.
@@ -160,7 +160,7 @@ struct Plugin
         return screen.get();
     }
 #endif
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     const clap_host_remote_controls_t* hostRemote = nullptr;
     const sixteen_host_screen_t* hostScreen16 = nullptr;
     const clap_host_timer_support_t* hostTimer = nullptr;
@@ -215,7 +215,7 @@ TextContext contextOf (const Plugin& p)
     return c;
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 void askRedraw16 (Plugin& p)
 {
     if (p.hostScreen16 == nullptr || p.hostScreen16->request_redraw == nullptr)
@@ -306,7 +306,7 @@ void textMoved (Plugin& p, uint32_t id)
     bool ask = false;
     if (id == ParamId::resonance || id == ParamId::filter || id == ParamId::peakSpread)
         ask |= ! p.textStale.exchange (true, std::memory_order_acq_rel);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (id == ParamId::filter || id == ParamId::glide || id == ParamId::mode)
         ask |= ! p.remoteStale.exchange (true, std::memory_order_acq_rel);
 #endif
@@ -321,7 +321,7 @@ void askToReport (Plugin& p)
     else if (p.hostParams && p.hostParams->request_flush) p.hostParams->request_flush (p.host);
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 // The host set a row's value (process or flush, which never overlap: a load and a store do, and the page only reads).
 inline void countHostSet (Plugin& p, int row)
 {
@@ -346,14 +346,14 @@ __attribute__ ((noinline)) uint64_t hostRows ([[maybe_unused]] Plugin& p, const 
         if (row < 0)
             continue;
         rows |= 1ull << row;
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
         countHostSet (p, row);
 #endif
     }
     return rows;
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 // Whether a panel value may wait, given the queue's end as read: the spill flag is read first, since the main thread
 // moves spilled events into the queue before it clears the flag.
 inline bool panelWaits (Plugin& p, uint32_t& tail)
@@ -370,7 +370,7 @@ inline bool panelWaits (Plugin& p, uint32_t& tail)
 // Only when a report waits (a flush, before it takes the host's values; a block yields in tellHost).
 inline void yieldToHost (Plugin& p, const clap_input_events* in)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     uint32_t tail;
     if (panelWaits (p, tail) && in != nullptr)
         (void) hostRows (p, in);
@@ -381,7 +381,7 @@ inline void yieldToHost (Plugin& p, const clap_input_events* in)
 #endif
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 [[gnu::noinline]] void tellHostSlow (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time, uint32_t tail)
 {
     if (in != nullptr)
@@ -432,7 +432,7 @@ inline void yieldToHost (Plugin& p, const clap_input_events* in)
 // `in`: the host's events still to come in this block, whose values win over the page's (see hostRows).
 inline void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     // Sent only up to the queue's end as read here, before this block's host values are counted: a panel value queued
     // after it is judged by the next call, once handle() has counted them too.
     uint32_t tail;
@@ -541,7 +541,7 @@ uint32_t stepBits (const PatternView& score, sp16::StepLane lane)
 
 const PatternView& panelPattern(Plugin& p);
 const PatternView& editTargetPattern(Plugin& p);
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
 PatternView mpcScreenPattern(Plugin& p, const Screen& screen);
 #endif
 inline bool refreshPattern(Plugin& p);
@@ -790,7 +790,7 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
 // The host's note-on. SP-16: a key that did not play its own pitch is shown at the panel's Sequence | Notes switch.
 inline void playNote (Plugin& p, int key, float velocity, int channel, int32_t noteId)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (! p.engine.isNotesMode() && p.panelOpen.load (std::memory_order_relaxed))
     {
         const int step = p.engine.stepOfKey (key);
@@ -803,7 +803,7 @@ inline void playNote (Plugin& p, int key, float velocity, int channel, int32_t n
 
 // One event: parameter values go to the engine at once; notes play steps or transpose the pattern. A button's
 // release is sent back stamped no later than `lastFrame` (an event stamped past the block is applied at its end).
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
 [[gnu::noinline, gnu::section(".text.hot.handle")]]
 #else
 [[gnu::noinline]]
@@ -825,7 +825,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
             const int index = paramIndex (v->param_id);
             if (index < 0)
                 break;
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
             // Counted again as it lands: a panel value queued while this block ran, before this frame, is older too.
             countHostSet (p, index);
 #endif
@@ -967,7 +967,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
             if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
             {
                 handle (p, e, out, 0, serial);
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
                 if (p.hostScreen != nullptr)
                     p.hostScreen->redraw (p.host, 0);
 #endif
@@ -984,7 +984,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 continue;
             }
             const int index = paramIndex (v->param_id);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
             if (index >= 0) countHostSet (p, index); // as handle() does
 #endif
             if (index >= 0 && paramTable[index].kind == Kind::button)
@@ -1001,7 +1001,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 p.values[index].exchange(clampParam(paramTable[index],(float)v->value),std::memory_order_relaxed);
                 p.mainChanged.store (true, std::memory_order_release);
                 textMoved (p, v->param_id);
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
                 if (p.hostScreen != nullptr)
                     p.hostScreen->redraw (p.host, 0);
 #endif
@@ -1013,7 +1013,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
     if (!p.active) applyPendingValues(p);
     const bool updated = refreshPattern(p);
     p.publishedRecall.store(p.appliedRecall,std::memory_order_release);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if ((updated || count != 0) && p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
 #else
     if (updated && p.hostScreen) p.hostScreen->redraw(p.host,0);
@@ -1115,7 +1115,7 @@ PatternView scoreOf(const Tb3po& seq)
     }
     p.patternState.write(p.shownPattern);
     if (rebuild && p.hostParams
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
         && !p.panelOpen.load(std::memory_order_relaxed)
 #endif
         && !p.stepValuesStale.exchange(true,std::memory_order_acq_rel))
@@ -1149,7 +1149,7 @@ void setAll (Plugin& p, const float* values)
     // publishing any recalled values to the audio thread; a later press stays queued.
     p.presses.store(0,std::memory_order_release);
     p.touchedStep.store(-1,std::memory_order_release);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (p.panel.gesture==sp16::Panel::Gesture::steps) p.panel.release();
 #else
     p.outgoing.store(0,std::memory_order_release);
@@ -1173,7 +1173,7 @@ void setAll (Plugin& p, const float* values)
     p.recallDirty = true;
     p.recallSerial.store(revision);
     p.mainChanged.store(true,std::memory_order_release);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     p.remoteStale.store(true,std::memory_order_release);
     if (p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
 #endif
@@ -1181,7 +1181,7 @@ void setAll (Plugin& p, const float* values)
     p.textStale.store (true, std::memory_order_release);
     if (p.host != nullptr && p.host->request_callback != nullptr)
         p.host->request_callback (p.host);
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
     if (p.hostScreen != nullptr)
         p.hostScreen->redraw (p.host, 0);
 #endif
@@ -1381,15 +1381,15 @@ bool pluginInit (const clap_plugin* plugin)
     p.stepEditsRevision = p.stepEdits.audio().projectRevision;
     const auto pattern = p.engine.sequencer().pattern();
     p.defaultStepBits = {0,pattern.gates,pattern.accents,pattern.slides};
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
     (void) padsJson();
 #endif
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
     p.hostScreen = static_cast<const melodee_screen_host_t*> (screenHostOf (p.host));
     p.keys.find (p.host);
 #endif
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     p.hostRemote = static_cast<const clap_host_remote_controls_t*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS));
     if (p.hostRemote == nullptr)
         p.hostRemote = static_cast<const clap_host_remote_controls_t*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS_COMPAT));
@@ -1407,7 +1407,7 @@ bool pluginInit (const clap_plugin* plugin)
 void pluginDestroy (const clap_plugin* plugin)
 {
     auto* p = &of (plugin);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (p->screenTimerId != CLAP_INVALID_ID && p->hostTimer != nullptr && p->hostTimer->unregister_timer != nullptr)
     {
         p->hostTimer->unregister_timer (p->host, p->screenTimerId);
@@ -1439,7 +1439,7 @@ void pluginDeactivate (const clap_plugin* plugin)
     // the page already set, told at the next flush/process, not actions.
     p.presses.store(0, std::memory_order_release);
     p.touchedStep.store(-1, std::memory_order_release);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     p.previewRequested.store(false, std::memory_order_release);
     p.previewRunning=false;
 #endif
@@ -1460,7 +1460,7 @@ void pluginReset (const clap_plugin* plugin)
     // reset engine at the next block.
     p.presses.store(0, std::memory_order_release);
     p.touchedStep.store(-1, std::memory_order_release);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     p.previewRequested.store(false, std::memory_order_release);
     p.previewRunning=false;
 #endif
@@ -1474,7 +1474,7 @@ struct FlushDenormals
     uint64_t saved;
     FlushDenormals() { asm volatile ("mrs %0, fpcr" : "=r"(saved)); asm volatile ("msr fpcr, %0" ::"r"(saved | (1ull << 24))); }
     ~FlushDenormals() { asm volatile ("msr fpcr, %0" ::"r"(saved)); }
-#elif defined(__arm__) && defined(TBMPC_SP16)
+#elif defined(__arm__) && defined(SLINK_SP16)
     unsigned saved;
     bool neonSafe() const { return (saved & (3u << 22)) == 0; }
     FlushDenormals()
@@ -1510,7 +1510,7 @@ struct FlushDenormals
     if (audition >= 0 && audition < p.engine.sequencer().stepCount() && !p.engine.isNotesMode()
         && pressFresh (p, p.touchedFrame.exchange (-1, std::memory_order_acquire)))
     {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
         p.engine.note(firstStepPad + audition, 0.72f);
 #else
         p.engine.auditionStep(audition);
@@ -1518,7 +1518,7 @@ struct FlushDenormals
     }
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 [[gnu::noinline, gnu::cold]] void handlePreviewTransport(Plugin& p, bool& playing, double& beats, double bpm, double bar, uint32_t frames)
 {
     if (playing || p.engine.isNotesMode())
@@ -1546,7 +1546,7 @@ struct FlushDenormals
 }
 #endif
 
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
 [[gnu::section(".text.hot.process")]]
 #endif
 clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process* process)
@@ -1593,7 +1593,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         const bool placed = (transport->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0;
         if (placed)
         {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
             const int64_t raw = transport->song_pos_beats;
             const int64_t whole = raw >> 31;
             if (whole >= -(1 << 21) && whole < (1 << 21))
@@ -1610,7 +1610,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     const double bpm = transport && (transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && transport->tempo>0
                        ? transport->tempo : 120.0;
     double bar = 4.0;
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     // Local Play uses the same sample clock as the host. A host start ends the
     // preview and relocates immediately, including when both start at beat zero.
     if (__builtin_expect (p.previewRunning || p.previewRequested.load(std::memory_order_relaxed), 0))
@@ -1636,7 +1636,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         uint32_t until = frames;
         if (next < count)
             until = std::min<uint32_t> (frames, std::max<uint32_t> (in->get (in, next)->time, done + 1));
-#if defined(__arm__) && defined(TBMPC_SP16)
+#if defined(__arm__) && defined(SLINK_SP16)
         if (__builtin_expect (flush.neonSafe(), 1))
             p.engine.render (left + done, right ? right + done : nullptr, until - done);
         else
@@ -1654,7 +1654,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     const bool patternChanged = refreshPattern(p);
     if (__builtin_expect (p.publishedRecall.load(std::memory_order_relaxed)!=p.appliedRecall, 0))
         p.publishedRecall.store(p.appliedRecall,std::memory_order_release);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (__builtin_expect (p.showEnvelope.load(std::memory_order_relaxed), 0))
         publishEnvelopeLevel(p);
     if (__builtin_expect ((patternChanged || p.valuesMoved) && p.panelOpen.load(std::memory_order_relaxed), 0))
@@ -1673,7 +1673,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
 }
 
 // Melodee's screen ---------------------------------------------------------------------------------------------
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
 hdui::Host hostOf (const melodee_screen_frame_t* f)
 {
     hdui::Host h;
@@ -1810,7 +1810,7 @@ void screenControls (const void* plugin, uint32_t ids[3])
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
 #endif
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 void syncPanelGestures(Plugin&, const uint32_t[2], int, const hdui::Edits&);
 #endif
 
@@ -1852,7 +1852,7 @@ const PatternView& editTargetPattern(Plugin& p)
     return score;
 }
 
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
 PatternView mpcScreenPattern(Plugin& p, const Screen& screen)
 {
     if (!screen.editingSteps()) return panelPattern(p);
@@ -1885,7 +1885,7 @@ void notifyStepEdit(Plugin& p,uint16_t seed)
         hdui::Edits lock;
         lock.set(ParamId::seed,float(seed));
         lock.set(ParamId::seedMode,1);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
         uint32_t ids[2] = { hdui::noParam, hdui::noParam };
         syncPanelGestures(p, ids, p.panel.activeDragParams(ids), lock);
 #else
@@ -1905,7 +1905,7 @@ void notifyPendingStepEdit (Plugin& p)
     if (seed>=0) notifyStepEdit(p,uint16_t(seed));
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 Plugin& panelPlugin(const void* plugin) { return of(static_cast<const clap_plugin*>(plugin)); }
 void wakePanel(Plugin& p)
 {
@@ -2628,7 +2628,7 @@ const sixteen_plugin_transpose_t transposeExtension { sizeof (sixteen_plugin_tra
 
 const void* pluginExtension (const clap_plugin*, const char* id)
 {
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (std::strcmp(id, SIXTEEN_EXT_SCREEN) == 0) return &panelV2Extension;
     if (std::strcmp(id, SIXTEEN_EXT_SCREEN_V1) == 0) return &panelExtension;
     if (std::strcmp(id, slinkSelectorPointerExt) == 0) return &selectorPointerExtension;
@@ -2655,12 +2655,12 @@ void pluginMainThread (const clap_plugin* plugin)
     auto& p = of (plugin);
     if (p.textStale.exchange (false, std::memory_order_acquire) && p.hostParams != nullptr && p.hostParams->rescan != nullptr)
         p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_TEXT);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     serviceScreenQueue(p);
 #endif
     if (p.stepValuesStale.exchange(false,std::memory_order_acquire)) rescanStepValues(p);
     notifyPendingStepEdit(p);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (p.remoteStale.exchange (false, std::memory_order_acquire) && p.hostRemote != nullptr && p.hostRemote->changed != nullptr)
         p.hostRemote->changed (p.host);
 #endif
@@ -2747,6 +2747,6 @@ const void* entryFactory (const char* id)
     return nullptr;
 }
 } // namespace
-} // namespace tbmpc
+} // namespace slink
 
-extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry { CLAP_VERSION, tbmpc::entryInit, tbmpc::entryDeinit, tbmpc::entryFactory };
+extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry { CLAP_VERSION, slink::entryInit, slink::entryDeinit, slink::entryFactory };

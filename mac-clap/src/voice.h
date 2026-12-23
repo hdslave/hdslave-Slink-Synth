@@ -28,7 +28,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace tbmpc
+namespace slink
 {
 // 2^x to about 3e-6 relative, for x within +-30.
 inline float exp2Fast (float x)
@@ -732,4 +732,4 @@ private:
     bool clipIntegralValid = false;
     bool sharedLfoWave = true;
 };
-} // namespace tbmpc
+} // namespace slink

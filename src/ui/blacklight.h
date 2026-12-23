@@ -3,7 +3,7 @@
 
 #include <array>
 
-namespace tbmpc
+namespace slink
 {
 namespace ticket
 {
@@ -304,4 +304,4 @@ inline void Screen::ticketCards (const Raster& r, const Host& h) const
         }
     }
 }
-} // namespace tbmpc
+} // namespace slink

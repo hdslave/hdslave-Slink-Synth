@@ -963,7 +963,7 @@ bool loadDesktopState (const clap_plugin_t* p, const clap_istream_t* stream)
     if (!dp.innerState) return false;
 
     // HDSD wraps the TB3P records and the desktop MIDI Learn map.
-    constexpr size_t maxStateSize = 12 + 12 + tbmpc::sp16::maxStateRecords * 8 + 128 * sizeof(uint32_t);
+    constexpr size_t maxStateSize = 12 + 12 + slink::sp16::maxStateRecords * 8 + 128 * sizeof(uint32_t);
     std::vector<uint8_t> raw;
     uint8_t chunk[4096];
     for (;;)
@@ -1244,7 +1244,7 @@ bool CLAP_ABI wrapInit (const clap_plugin_t* p)
     dp.innerPresetLoad = static_cast<const clap_plugin_preset_load_t*> (dp.inner->get_extension (dp.inner, CLAP_EXT_PRESET_LOAD));
     if (!dp.innerPresetLoad)
         dp.innerPresetLoad = static_cast<const clap_plugin_preset_load_t*> (dp.inner->get_extension (dp.inner, CLAP_EXT_PRESET_LOAD_COMPAT));
-    dp.panel = static_cast<const tbmpc::DesktopPanelAccess*> (dp.inner->get_extension (dp.inner,tbmpc::desktopPanelAccessId));
+    dp.panel = static_cast<const slink::DesktopPanelAccess*> (dp.inner->get_extension (dp.inner,slink::desktopPanelAccessId));
     if (!dp.panel) return false;
 
     dp.resolveHostExtensions();
@@ -1605,7 +1605,7 @@ void DesktopPlugin::resolveHostExtensions()
 
 int DesktopPlugin::findParamIndex (clap_id id) const
 {
-    const int index = tbmpc::paramIndex(id);
+    const int index = slink::paramIndex(id);
     if (index >= 0 && size_t(index) < params.size() && params[size_t(index)].id == id)
         return index;
     for (size_t i = 0; i < params.size(); ++i)

@@ -1,7 +1,7 @@
 // Blacklight Transfer pitch roll. Included after the shared plot helpers.
 #pragma once
 
-namespace tbmpc::plots
+namespace slink::plots
 {
 using hdui::ticketInk;
 
@@ -156,4 +156,4 @@ inline void pitchRoll (const Raster& r, const PatternView& v, bool playing)
     if (n > 16) rollBank (r, v, axis, 16, n-16, h, h, active);
 }
 
-} // namespace tbmpc::plots
+} // namespace slink::plots

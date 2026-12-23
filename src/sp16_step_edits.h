@@ -11,7 +11,7 @@
 #include <memory>
 #include <new>
 
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 enum class StepLane { number, pitch, gate, accent, slide };
 

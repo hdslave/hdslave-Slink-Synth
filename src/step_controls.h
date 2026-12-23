@@ -2,7 +2,7 @@
 #include "params.h"
 #include "tb3po.h"
 
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 constexpr uint32_t stepParamBase = 0x1600;
 constexpr int stepParamSlots = 4;
@@ -18,7 +18,7 @@ inline void formatStepNote(int cv, char* text, unsigned size)
 {
     const int note = pitchSemitone(cv) + 36;
     const int pitchClass = (note%12+12)%12;
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     if (size == 0) return;
     char* out = text;
     char* const end = text + size - 1;

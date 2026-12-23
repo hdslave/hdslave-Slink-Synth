@@ -48,7 +48,7 @@ namespace
 // Both the knob and the note must remain from the project that owns the block.
 bool testProjectSwitch()
 {
-    using namespace tbmpc;
+    using namespace slink;
     sp16::StepEditProject<1> project;
     Tb3po seq;
     seq.start(1);
@@ -549,8 +549,8 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
             {
                 const int slot=sections[bank].slots[j];
                 if (slot>=int(id::count)) continue;
-                const auto kind=tbmpc::paramTable[tbmpc::paramIndex(slot)].kind;
-                if (kind!=tbmpc::Kind::continuous && kind!=tbmpc::Kind::integer) continue;
+                const auto kind=slink::paramTable[slink::paramIndex(slot)].kind;
+                if (kind!=slink::Kind::continuous && kind!=slink::Kind::integer) continue;
                 const Rect face=layout.controlKey(slot,layout.groups[bank]);
                 const int y=face.y+face.h-5;
                 const auto railPixel=[&](uint32_t px) {
@@ -609,13 +609,13 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     for (int plot : {pitchPlot,cutoffPlot})
     {
         const int param=shapeFor(plot);
-        const char* name=tbmpc::paramTable[tbmpc::paramIndex(param)].name;
+        const char* name=slink::paramTable[slink::paramIndex(param)].name;
         const Rect strip=desk.slots[param], other=desk.slots[shapeFor(plot==pitchPlot ? cutoffPlot : pitchPlot)];
         const auto before=area(strip), otherBefore=area(other);
-        set(name,int(tbmpc::LfoShape::rampDown));
+        set(name,int(slink::LfoShape::rampDown));
         if (!check(area(strip)!=before && area(other)==otherBefore,
                    "host automation updates only the selected LFO's shape buttons")) return false;
-        set(name,int(tbmpc::LfoShape::sine));
+        set(name,int(slink::LfoShape::sine));
         if (!check(area(strip)==before,"automating back to sine restores its original selection")) return false;
     }
     if (!snapDir.empty())
@@ -624,10 +624,10 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         process();
         set("Pitch LFO Amount",.31);
         set("Pitch LFO Speed",4./3.);
-        set("Pitch LFO Shape",int(tbmpc::LfoShape::square));
+        set("Pitch LFO Shape",int(slink::LfoShape::square));
         set("Cutoff LFO Amt",.48);
         set("Cutoff LFO Speed",2.);
-        set("Cutoff LFO Shape",int(tbmpc::LfoShape::rampDown));
+        set("Cutoff LFO Shape",int(slink::LfoShape::rampDown));
         press(desk.play);
         for (int i=0;i<110;++i) process();
         snap("console");
@@ -689,7 +689,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         {
             const Rect r=desk.ribbon[j];
             const int param=ribbonParams[bank][j], x=r.x+r.w/2, y=r.y+r.h/2;
-            const auto& spec=tbmpc::paramTable[tbmpc::paramIndex(param)];
+            const auto& spec=slink::paramTable[slink::paramIndex(param)];
             ctx.edited.clear();
             drag(x,y,x,y+(value(spec.name)>(spec.min+spec.max)/2?22:-22));
             process();
@@ -715,7 +715,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     for (int i=0;i<int(id::count);++i)
     {
         if (i==int(id::regen) || i==int(id::seedBack)) continue;
-        const auto& spec=tbmpc::paramTable[tbmpc::paramIndex(i)];
+        const auto& spec=slink::paramTable[slink::paramIndex(i)];
         const double before=value(spec.name);
         const int dy=before>(spec.min+spec.max)/2?24:-24;
         ctx.edited.clear();
@@ -742,11 +742,11 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         process();
     };
     set("Peak Spread",2.25);
-    for (auto filter : {tbmpc::filter303,tbmpc::filter18dB,tbmpc::filterTwinPeak})
+    for (auto filter : {slink::filter303,slink::filter18dB,slink::filterTwinPeak})
     {
         set("Filter",filter);
         const Rect spread=desk.slots[id::peakSpread];
-        const bool active=filter==tbmpc::filterTwinPeak;
+        const bool active=filter==slink::filterTwinPeak;
         if (!check(brightText(spread)==active,"Peak Spread follows the filter model")) return false;
         ctx.edited.clear();
         if (active) { dragSlot(id::peakSpread,0,-12); process(); }
@@ -826,7 +826,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         contact(1,17,b,.5,.25);
         contact(1,93,b,.3,.9);
         process();
-        auto read=[&](int param) { return value(tbmpc::paramTable[tbmpc::paramIndex(param)].name); };
+        auto read=[&](int param) { return value(slink::paramTable[slink::paramIndex(param)].name); };
         if (!check(std::abs(read(aAxes.y)-.75)<.001 && std::abs(read(bAxes.y)-.1)<.001,
                    "crossing fingers stay assigned to the original pads")) return false;
         contact(0,62,b,.2,.2);
@@ -929,12 +929,12 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         if (!check(ctx.openGestures==std::set<clap_id>{clap_id(pitch.x)},"locking a held pad's axis ends its gesture")) return false;
         press(desk.axisLock(pitchPlot,1));
         process();
-        const double held=value(tbmpc::paramTable[tbmpc::paramIndex(pitch.y)].name);
+        const double held=value(slink::paramTable[slink::paramIndex(pitch.y)].name);
         const Rect area=desk.plotArea(pitchPlot);
         drag(area.x+2,area.y+2,area.x+3,area.y+3);
         process();
         if (!check(ctx.openGestures==std::set<clap_id>{clap_id(pitch.x),clap_id(pitch.y)} &&
-                   value(tbmpc::paramTable[tbmpc::paramIndex(pitch.y)].name)==held,
+                   value(slink::paramTable[slink::paramIndex(pitch.y)].name)==held,
                    "unlocking resumes the axis and the mouse leaves a finger's pad alone")) return false;
         contact(2,17,pitchPlot,.4,.4);
         process();
@@ -1046,9 +1046,9 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     for (int slot : {pitchPlot, cutoffPlot})
     {
         const int shapeParam=shapeFor(slot);
-        const char* shapeName=tbmpc::paramTable[tbmpc::paramIndex(shapeParam)].name;
+        const char* shapeName=slink::paramTable[slink::paramIndex(shapeParam)].name;
         std::vector<uint32_t> lastTrace;
-        for (int shape=0;shape<int(tbmpc::LfoShape::count);++shape)
+        for (int shape=0;shape<int(slink::LfoShape::count);++shape)
         {
             press(desk.shapeCell(shapeParam,shape));
             process();
@@ -1059,7 +1059,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         const auto axes=axesFor(slot);
         for (int axis=0;axis<2;++axis)
         {
-            const char* name=tbmpc::paramTable[tbmpc::paramIndex(axis ? axes.y : axes.x)].name;
+            const char* name=slink::paramTable[slink::paramIndex(axis ? axes.y : axes.x)].name;
             const double before=value(name);
             const Rect lock=desk.axisLock(slot,axis);
             const Rect icon{lock.x+(lock.w-16)/2,lock.y+(lock.h-7)/2,7,7};
@@ -1084,8 +1084,8 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         sweepPlot(slot);
         process();
         if (!check(ctx.edited.count(axes.x) && ctx.edited.count(axes.y) &&
-                   value(tbmpc::paramTable[tbmpc::paramIndex(axes.x)].name)==1 &&
-                   value(tbmpc::paramTable[tbmpc::paramIndex(axes.y)].name)==1,"Perform pad reaches both endpoints")) return false;
+                   value(slink::paramTable[slink::paramIndex(axes.x)].name)==1 &&
+                   value(slink::paramTable[slink::paramIndex(axes.y)].name)==1,"Perform pad reaches both endpoints")) return false;
     }
 
     for (int mode : {1,0})
@@ -1676,7 +1676,7 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         ok = params.get_value (plug, seed, &before);
         hdslave_desktop::ConsoleLayout desk;
         desk.arrange(960,540);
-        const auto r=desk.slots[tbmpc::ParamId::regen];
+        const auto r=desk.slots[slink::ParamId::regen];
         const auto point=MAKELPARAM(r.x+r.w/2,r.y+r.h/2);
         SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, point);
         SendMessageW (child, WM_LBUTTONUP, 0, point);
@@ -1687,7 +1687,7 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         if (!ok) std::fprintf (stderr, "FAIL: Win32 child creation, physical resize or Regen hit test\n");
 
         // A host may take keyboard focus back mid-drag. The drag holds mouse capture and must carry on.
-        const clap_id accent = tbmpc::ParamId::accent;
+        const clap_id accent = slink::ParamId::accent;
         const auto knob = desk.slots[accent];
         const int x = knob.x + knob.w / 2, y = knob.y + knob.h / 2;
         double start = 0, end = 0;
@@ -1774,19 +1774,19 @@ bool testWin32Window (const clap_plugin_t* plug, const clap_plugin_gui_t& gui,
         if (!notSteered) std::fprintf (stderr, "FAIL: a finger moving over a Win32 pad steered a mouse drag\n");
 
         // Tapping the envelope pad, then the Env mod knob just below it, is not a double-click reset.
-        const auto envKnob = desk.slots[tbmpc::ParamId::envMod];
+        const auto envKnob = desk.slots[slink::ParamId::envMod];
         const int ex = envKnob.x + envKnob.w / 2, ey = envKnob.y + envKnob.h / 2;
         SendMessageW (child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (ex, ey));
         SendMessageW (child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (ex, ey + 25));
         SendMessageW (child, WM_LBUTTONUP, 0, MAKELPARAM (ex, ey + 25));
         pump();
-        const double envSet = valueOf (tbmpc::ParamId::envMod);
+        const double envSet = valueOf (slink::ParamId::envMod);
         finger (WM_LBUTTONDOWN, MK_LBUTTON, px, py);
         finger (WM_LBUTTONUP, 0, px, py);
         finger (WM_LBUTTONDBLCLK, MK_LBUTTON, ex, ey);
         finger (WM_LBUTTONUP, 0, ex, ey);
         pump();
-        const bool noReset = valueOf (tbmpc::ParamId::envMod) == envSet;
+        const bool noReset = valueOf (slink::ParamId::envMod) == envSet;
         if (!noReset) std::fprintf (stderr, "FAIL: a pad tap then a Win32 knob tap reset the knob as a double-click\n");
 
         // Mouse capture. The second press of a double-click can start a pad drag, so it takes the mouse as the first
@@ -1963,7 +1963,7 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir,bool
     };
     for (const auto& [version, choice, name] : scaleCases)
     {
-        constexpr clap_id scaleId = tbmpc::ParamId::scale;
+        constexpr clap_id scaleId = slink::ParamId::scale;
         const struct { char tag[4]; uint32_t version, count, id; float value; }
             data {{'T', 'B', '3', 'P'}, version, 1, scaleId, choice};
         MemStream scaleState;

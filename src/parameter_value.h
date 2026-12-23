@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace tbmpc
+namespace slink
 {
 // A project recall replaces the entire parameter table. Tag each value so an
 // older audio callback cannot overwrite a recalled value, even between its
@@ -55,4 +55,4 @@ private:
     static_assert(std::atomic<uint64_t>::is_always_lock_free);
     std::atomic<uint64_t> word {0};
 };
-} // namespace tbmpc
+} // namespace slink

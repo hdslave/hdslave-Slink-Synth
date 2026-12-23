@@ -49,18 +49,18 @@ public:
     {
         quantizer = {};
         quantizer.init();
-        quantizer.configure (tbmpc::scaleTable[tbmpc::appletDefaultScale]);
-        quantizer.configure (tbmpc::scaleTable[scale]);
+        quantizer.configure (slink::scaleTable[slink::appletDefaultScale]);
+        quantizer.configure (slink::scaleTable[scale]);
         mix.reset();
     }
     // This project opened in the plug-in that `before` was the state of: no mix, and that one's scales went before.
     void openIn (const Model& before)
     {
         quantizer = before.quantizer;
-        quantizer.configure (tbmpc::scaleTable[scale]);
+        quantizer.configure (slink::scaleTable[scale]);
         mix.reset();
     }
-    void setScale (int index) { scale = index, quantizer.configure (tbmpc::scaleTable[index]); }
+    void setScale (int index) { scale = index, quantizer.configure (slink::scaleTable[index]); }
     bool mixed() const { return mix && mix->seed == seed && mix->density == density && mix->notes == notes(); }
     bool mixHidden() const { return mix && ! mixed(); }
 
@@ -77,7 +77,7 @@ public:
         seed = drawn;
         if (mutate <= 0) return;
         Mix next { shown(), seed, density, notes() };
-        tbmpc::TeensyRandom pick;
+        slink::TeensyRandom pick;
         pick.randomSeed ((uint32_t) seed + 5u);
         bool kept = false;
         for (size_t s = 0; s < 32; ++s)
@@ -140,9 +140,9 @@ public:
 private:
     struct Mix { Line line; int seed, density, notes; };
     std::optional<Mix> mix;
-    tbmpc::Quantizer quantizer; // configured as the plug-in's was: a short scale reads what a longer one left (lookup)
+    slink::Quantizer quantizer; // configured as the plug-in's was: a short scale reads what a longer one left (lookup)
 
-    int notes() const { return tbmpc::scaleTable[scale].count; }
+    int notes() const { return slink::scaleTable[scale].count; }
     static bool plays (const Line& line, size_t s, int lane)
     {
         const int set = line.edits[s].set[(size_t) lane];
@@ -150,7 +150,7 @@ private:
     }
     Steps<Made> seedsOwn() const
     {
-        tbmpc::Tb3po t;
+        slink::Tb3po t;
         t.start (1);
         t.setScale (scale), t.setDensity (density + 7), t.setSeed ((uint16_t) seed);
         t.regenerate();

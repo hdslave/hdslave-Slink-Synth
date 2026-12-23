@@ -1,7 +1,7 @@
 // Slink instrument screen. See docs/screen.md for its score and controls.
 #pragma once
 
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
 #include "mpc_host.h"
 #endif
 #include "params.h"
@@ -10,7 +10,7 @@
 
 #include <atomic>
 
-namespace tbmpc
+namespace slink
 {
 // The pattern as the screen shows it, written by the audio thread when it changes and read by the screen's thread:
 // a sequence lock (the version is odd while it is being written, and a read that saw it change is read again), the
@@ -78,17 +78,17 @@ private:
     std::atomic<uint64_t> data[words64] {};
 };
 
-} // namespace tbmpc
+} // namespace slink
 
 #include "step_controls.h"
 
 // The rest is the MPC Sample's page. The SP-16 build has its own panel (sp16_panel.h) and leaves it out.
-#ifndef TBMPC_SP16
+#ifndef SLINK_SP16
 #include "ui/groups.h"
 #include "ui/plots.h"
 #include "ui/pitch_roll.h"
 
-namespace tbmpc
+namespace slink
 {
 class Screen final
 {
@@ -746,7 +746,7 @@ private:
     static void ticketCardBase (const Raster& r);
     void ticketCards (const Raster& r, const Host& h) const;
 };
-} // namespace tbmpc
+} // namespace slink
 
 #include "ui/blacklight.h"
 #endif

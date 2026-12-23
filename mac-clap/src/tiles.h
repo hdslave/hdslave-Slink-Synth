@@ -3,7 +3,7 @@
 #include "hdslave_tiles.h"
 #include "screen.h"
 
-namespace tbmpc
+namespace slink
 {
 
 struct TilesAccess
@@ -251,4 +251,4 @@ const clap_plugin_hdslave_tiles_t tilesExtension {
     TilesAccess::paint<true>,
 };
 
-} // namespace tbmpc
+} // namespace slink

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace tbmpc
+namespace slink
 {
 struct PatternView
 {

@@ -1,7 +1,7 @@
 // Blacklight Transfer drawing for the shared instrument screen.
 #pragma once
 
-namespace tbmpc
+namespace slink
 {
 inline bool Screen::paintBlacklight (uint32_t* pixels, int stride, bool whole, const Host& h, int slip, const Changes& d)
 {
@@ -257,4 +257,4 @@ inline void Screen::ticketCards (const Raster& r, const Host& h) const
         }
     }
 }
-} // namespace tbmpc
+} // namespace slink

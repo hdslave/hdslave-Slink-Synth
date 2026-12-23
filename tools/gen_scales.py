@@ -85,7 +85,7 @@ def main():
     out.append("#include <cstddef>")
     out.append("#include <cstdint>")
     out.append("")
-    out.append("namespace tbmpc")
+    out.append("namespace slink")
     out.append("{")
     out.append("struct ScaleDef")
     out.append("{")
@@ -148,7 +148,7 @@ def main():
     gunakri = long_names.index("Gunakri")
     out.append("// The applet's own first scale (its Start() picks the firmware's scale 29, Gunakri).")
     out.append("constexpr int appletDefaultScale = %d;" % gunakri)
-    out.append("} // namespace tbmpc")
+    out.append("} // namespace slink")
     for output in OUTPUTS:
         with open(os.path.join(ROOT, output), "w", encoding="utf-8") as stream:
             stream.write("\n".join(out) + "\n")

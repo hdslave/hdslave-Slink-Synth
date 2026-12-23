@@ -37,16 +37,16 @@ struct Hardware
 };
 
 // OC::Scales::GetScale: the four user scales (Semitone until edited), Off, then the firmware's table.
-inline const tbmpc::ScaleDef& getScale (int index)
+inline const slink::ScaleDef& getScale (int index)
 {
-    static const tbmpc::ScaleDef off { 0, 0, {} };
+    static const slink::ScaleDef off { 0, 0, {} };
     if (index < 4)
-        return tbmpc::scaleTable[0];
+        return slink::scaleTable[0];
     if (index == 4)
         return off;
-    return tbmpc::scaleTable[tbmpc::scaleFromVersion2 (index - 5)];
+    return slink::scaleTable[slink::scaleFromVersion2 (index - 5)];
 }
-constexpr int NUM_SCALES = 5 + tbmpc::scaleCount;
+constexpr int NUM_SCALES = 5 + slink::scaleCount;
 
 class TB_3PO
 {
@@ -80,7 +80,7 @@ public:
     void randomSeed (uint32_t s) { rng().randomSeed (s); }
     int32_t random (int32_t lo, int32_t hi) { return rng().between (lo, hi); }
     uint32_t micros() { return hw.microsNow; }
-    static tbmpc::TeensyRandom& rng() { static tbmpc::TeensyRandom r; return r; } // one random() for the module
+    static slink::TeensyRandom& rng() { static slink::TeensyRandom r; return r; } // one random() for the module
     void ResetCursor() {}
 
     // --- The applet (HEM_TB3PO.ino) ---
@@ -252,7 +252,7 @@ public:
 
 private:
     Hardware& hw;
-    tbmpc::Quantizer quantizer;
+    slink::Quantizer quantizer;
     int cycle_ticks[2] {};
     uint32_t last_clock[2] {};
     int adc_lag_countdown[2] {};
@@ -404,7 +404,7 @@ private:
     int rand_bit (int prob) { return (random (1, 100) <= prob) ? 1 : 0; }
     void set_quantizer_scale (int new_scale)
     {
-        const tbmpc::ScaleDef& quant_scale = getScale (new_scale);
+        const slink::ScaleDef& quant_scale = getScale (new_scale);
         quantizer.configure (quant_scale);
         scale_size = (uint8_t) quant_scale.count;
     }

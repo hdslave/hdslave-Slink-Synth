@@ -40,7 +40,7 @@ void plate(Canvas& c, Rect r, uint32_t fill = glass, uint32_t outline = edge)
     faceplate(c, r, fill, mix(fill, ground, .45f), outline);
 }
 // Use the same antialiased Barlow lettering as the panel for desktop control cards.
-namespace font = tbmpc::rave;
+namespace font = slink::rave;
 
 unsigned glyphIndex(char ch)
 {
@@ -166,13 +166,13 @@ const char* fieldName(int slot)
     case id::cutoffLfoSpeed:
         return "Rate";
     default:
-        return tbmpc::paramTable[tbmpc::paramIndex(slot)].name;
+        return slink::paramTable[slink::paramIndex(slot)].name;
     }
 }
 std::string noteName(int pitch)
 {
-    const int midi = tbmpc::noteAtZeroVolts + int(std::lround(pitch / 128.0));
-    return std::string(tbmpc::rootChoices[(midi % 12 + 12) % 12]) +
+    const int midi = slink::noteAtZeroVolts + int(std::lround(pitch / 128.0));
+    return std::string(slink::rootChoices[(midi % 12 + 12) % 12]) +
            std::to_string(int(std::floor(midi / 12.0)) - 1);
 }
 void mark(Canvas& c, int lane, int x, int y, int size, uint32_t color)
@@ -233,7 +233,7 @@ void PanelUI::paintToolbar()
         else if (hover_ == int(id::regen)) status = "Roll a new pattern seed";
         else if (hover_ == int(id::seedBack)) status = "Click the seed number to recall a previously played seed";
         else if (hover_ == int(id::seed)) status = "Drag the barcode to set the pattern seed";
-        else status = std::string(tbmpc::paramTable[tbmpc::paramIndex(hover_)].name) + "   /   " + readings_[hover_].text;
+        else status = std::string(slink::paramTable[slink::paramIndex(hover_)].name) + "   /   " + readings_[hover_].text;
         if (readings_[hover_].cc >= 0) status += "   /   CC " + std::to_string(readings_[hover_].cc);
     }
     else if (hover_ >= slotCount)
@@ -253,7 +253,7 @@ void PanelUI::paintToolbar()
         status = tips[hoverLane_];
     }
     else
-        status = "Slink " TBMPC_VERSION;
+        status = "Slink " SLINK_VERSION;
     controlText(c_, layout_.status, status, font::normal, muted, .9f);
 }
 
@@ -609,9 +609,9 @@ void PanelUI::paintSlot(int slot, size_t bank)
     }
 
     const Reading& reading = readings_[slot];
-    const auto& param = tbmpc::paramTable[tbmpc::paramIndex(slot)];
+    const auto& param = slink::paramTable[slink::paramIndex(slot)];
     const int pad = std::clamp(key.w / 15, 6, 11), left = key.x + pad;
-    const bool choice = param.kind == tbmpc::Kind::choice;
+    const bool choice = param.kind == slink::Kind::choice;
     const bool compact = key.h < 40;
     const bool shallow = key.h < 34;
     const int labelH = shallow ? std::clamp(key.h / 3, 9, 11) : std::clamp(key.h * 38 / 100, 12, 24);
@@ -638,7 +638,7 @@ void PanelUI::paintSlot(int slot, size_t bank)
             const Rect option{left + i * usable / 2, valueY + 1, usable / 2 - 2, valueH - 1};
             const bool chosen = int(reading.value) == i;
             drawKey(c_, option, chosen ? Face::lit : Face::control);
-            controlText(c_, option, tbmpc::glideChoices[i], font::normal, chosen ? light : muted,
+            controlText(c_, option, slink::glideChoices[i], font::normal, chosen ? light : muted,
                         std::min(.92f, float(option.h + 2) / font::normal.height), 1);
         }
         return;
@@ -670,7 +670,7 @@ void PanelUI::paintShapes(int param)
 {
     const int selected = int(readings_[param].value);
     const bool pitch = param == int(id::pitchLfoShape);
-    constexpr int count = int(tbmpc::LfoShape::count);
+    constexpr int count = int(slink::LfoShape::count);
     for (int shape = 0; shape < count; ++shape)
     {
         const Rect r = layout_.shapeCell(param, shape);
@@ -685,7 +685,7 @@ void PanelUI::paintShapes(int param)
         {
             // Draw the final phase just inside the cycle so ramps retain their open end.
             const double phase = std::min(.999999, double(j) / width);
-            const float y = mid - amplitude * tbmpc::ToneLfo::waveValue(phase, tbmpc::LfoShape(shape));
+            const float y = mid - amplitude * slink::ToneLfo::waveValue(phase, slink::LfoShape(shape));
             if (j)
             {
                 c_.line(left + j - 1, previous + 1, left + j, y + 1, 2.f, on ? 0xff5d53a4 : 0xff3c3156);
@@ -723,7 +723,7 @@ Rect PanelUI::paintEnvelope()
 
 void PanelUI::paintPlot(int slot, uint32_t groupInk)
 {
-    using namespace tbmpc;
+    using namespace slink;
     const bool filter = slot == performFilterPlot, pitch = slot == pitchPlot;
     const Rect r = layout_.slots[slot], plot = layout_.plotArea(slot);
     const auto value = [&](int param) { return float(readings_[param].value); };

@@ -7,7 +7,7 @@
 
 namespace hdslave_desktop
 {
-namespace id = tbmpc::ParamId;
+namespace id = slink::ParamId;
 enum class Item
 {
     PresetPrev,
@@ -320,7 +320,7 @@ struct ConsoleLayout
     Rect shapeCell(int shapeParam, int shape) const
     {
         const Rect r = slots[shapeParam];
-        constexpr int n = int(tbmpc::LfoShape::count);
+        constexpr int n = int(slink::LfoShape::count);
         const int left = r.w * shape / n;
         return {r.x + left, r.y, r.w * (shape + 1) / n - left, r.h};
     }

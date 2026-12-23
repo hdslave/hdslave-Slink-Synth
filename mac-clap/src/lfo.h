@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace tbmpc
+namespace slink
 {
 constexpr float lfoMinRate = 0.25f, lfoMaxRate = 8.0f, lfoDefaultRate = 1.0f;
 constexpr float pitchLfoOctaves = 2.0f / 12.0f, cutoffLfoOctaves = 3.0f;
@@ -125,4 +125,4 @@ public:
 private:
     LfoShape shape = LfoShape::sine;
 };
-} // namespace tbmpc
+} // namespace slink

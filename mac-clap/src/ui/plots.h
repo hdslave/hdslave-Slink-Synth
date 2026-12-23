@@ -1,7 +1,7 @@
 // Included after PatternView in screen.h. Plot coordinates are native pixels.
 #pragma once
 
-namespace tbmpc::plots
+namespace slink::plots
 {
 using hdui::Raster;
 namespace ink = hdui::ink;
@@ -188,4 +188,4 @@ inline void response (const Raster& r, const TextContext& ctx, float cutoff, con
     r.text (left, bottom + (detailed ? 8 : 5), "20 Hz", palette.muted);
     r.right (right, bottom + (detailed ? 8 : 5), "20 kHz", palette.muted);
 }
-} // namespace tbmpc::plots
+} // namespace slink::plots

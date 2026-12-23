@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace tbmpc
+namespace slink
 {
 struct ScaleDef
 {
@@ -449,4 +449,4 @@ constexpr int scaleForVersion2 (int choice)
 
 // The applet's own first scale (its Start() picks the firmware's scale 29, Gunakri).
 constexpr int appletDefaultScale = 24;
-} // namespace tbmpc
+} // namespace slink

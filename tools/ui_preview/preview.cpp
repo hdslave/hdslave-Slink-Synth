@@ -25,7 +25,7 @@ void operator delete[] (void* p, size_t) noexcept { std::free (p); }
 
 namespace
 {
-using namespace tbmpc;
+using namespace slink;
 using hdui::Key;
 using Frame = std::array<uint32_t, hdui::width * hdui::height>;
 namespace P = ParamId;
@@ -218,7 +218,7 @@ void silverText()
         for (bool compact : { false, true })
         {
             pixels.fill (ink::metal);
-            tbmpc::plots::pitchLabel (r, 20, 0, pitch, 16, compact);
+            slink::plots::pitchLabel (r, 20, 0, pitch, 16, compact);
             bool drawn = false;
             for (int y = 0; y < r.h; ++y)
                 for (int x = 0; x < r.w; ++x)
@@ -304,7 +304,7 @@ void controls()
     check (!r.screen.animating (r.h), "stopped sleeps");
     r.go (4);
     check (r.screen.input(Key::nudge,1,false,e), "Clock opens Step Edit");
-    bindings(r,tbmpc::sp16::stepParamBase,tbmpc::sp16::stepParamBase+2,tbmpc::sp16::stepParamBase+3);
+    bindings(r,slink::sp16::stepParamBase,slink::sp16::stepParamBase+2,slink::sp16::stepParamBase+3);
     check (r.screen.input(Key::nudge,1,false,e), "Step Edit returns to Pattern");
     check (before == allocations, "allocation-free input, update, paint and knobs");
 }

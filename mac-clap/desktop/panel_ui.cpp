@@ -5,14 +5,14 @@
 
 namespace hdslave_desktop
 {
-using Lane = tbmpc::sp16::StepLane;
+using Lane = slink::sp16::StepLane;
 bool PanelUI::canEdit(int param) const
 {
     if (param < 0 || param >= int(p_->params.size())) return false;
     switch (p_->params[param].id)
     {
     case id::peakSpread:
-        return int(p_->displayValue(paramIndex_[id::filter])) == tbmpc::filterTwinPeak;
+        return int(p_->displayValue(paramIndex_[id::filter])) == slink::filterTwinPeak;
     case id::slideTime:
         // Legato keys in Notes mode always use the timed glide.
         return p_->displayValue(paramIndex_[id::glide]) >= .5 || p_->displayValue(paramIndex_[id::mode]) >= .5;
@@ -93,7 +93,7 @@ std::string PanelUI::valueText (int param) const
     {
         char text[24];
         const bool pitch=pr.id==id::pitchLfoAmount;
-        std::snprintf(text,sizeof(text),pitch?"%.2f st":"%.2f oct",value*(pitch?12*tbmpc::pitchLfoOctaves:tbmpc::cutoffLfoOctaves));
+        std::snprintf(text,sizeof(text),pitch?"%.2f st":"%.2f oct",value*(pitch?12*slink::pitchLfoOctaves:slink::cutoffLfoOctaves));
         return text;
     }
     return p_->formatParamValue(pr.id,value);
@@ -122,7 +122,7 @@ void PanelUI::openChoices (int param, const Rect &anchor)
     if (param < 0 || param >= int (p_->params.size ())) return;
     const auto &pr = p_->params[(size_t)param];
     const int count = int (std::round (pr.range ())) + 1;
-    if (count < 2 || count > tbmpc::scaleCount) return;
+    if (count < 2 || count > slink::scaleCount) return;
 
     popup_ = PopupKind::Choices;
     popupParam_ = param;
@@ -163,7 +163,7 @@ void PanelUI::openMenu (int param, float x, float y)
     popupItems_.push_back ("Learn MIDI CC for " + pr.name);
     popupValues_.push_back (1);
 
-    if (tbmpc::paramTable[tbmpc::paramIndex (pr.id)].kind == tbmpc::Kind::choice)
+    if (slink::paramTable[slink::paramIndex (pr.id)].kind == slink::Kind::choice)
     {
         popupItems_.push_back ("Choose from list...");
         popupValues_.push_back (3);
@@ -595,7 +595,7 @@ void PanelUI::movePlot(int slot, float x, float y)
     const bool editX = !axisLocked(slot, 0), editY = !axisLocked(slot, 1);
     if (editX)
     {
-        const double rate = isLfoPlot(slot) ? tbmpc::lfoMinRate * std::pow(tbmpc::lfoMaxRate / tbmpc::lfoMinRate, u) : u;
+        const double rate = isLfoPlot(slot) ? slink::lfoMinRate * std::pow(slink::lfoMaxRate / slink::lfoMinRate, u) : u;
         p_->setEdit(paramIndex_[axes.x], rate);
         lastTouched_ = paramIndex_[axes.x];
     }
@@ -716,7 +716,7 @@ void PanelUI::mouseDown(float x, float y, int buttonId, uint32_t mods, int click
             p_->midiLearnTarget.load() != DesktopPlugin::kLearnArmedNoParam &&
             (hover_ == int(id::pitchLfoShape) || hover_ == int(id::cutoffLfoShape)))
         {
-            for (int shape = 0; shape < int(tbmpc::LfoShape::count); ++shape)
+            for (int shape = 0; shape < int(slink::LfoShape::count); ++shape)
                 if (layout_.shapeCell(hover_, shape).contains(x, y))
                 {
                     lastTouched_ = paramIndex_[hover_];
@@ -825,7 +825,7 @@ void PanelUI::mouseUp(float x, float y, int, uint32_t mods)
         const auto& pr = p_->params[size_t(dragParam_)];
         if (pr.id == id::glide && layout_.slots[id::glide].contains(downX_, downY_) && dragRect_.contains(x, y))
             p_->setValueOnce(dragParam_, x < dragRect_.x + dragRect_.w / 2 ? 0 : 1);
-        else if (tbmpc::paramTable[tbmpc::paramIndex(pr.id)].kind == tbmpc::Kind::choice)
+        else if (slink::paramTable[slink::paramIndex(pr.id)].kind == slink::Kind::choice)
             openChoices(dragParam_, dragRect_);
     }
     finishDrag();

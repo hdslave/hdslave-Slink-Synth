@@ -14,11 +14,11 @@
 
 #include "lfo.h"
 
-#ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.9.31"
+#ifndef SLINK_VERSION
+#define SLINK_VERSION "0.9.31"
 #endif
 
-namespace tbmpc
+namespace slink
 {
 namespace ParamId
 {
@@ -426,4 +426,4 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
     v = clampParam (p, v);
     return true;
 }
-} // namespace tbmpc
+} // namespace slink

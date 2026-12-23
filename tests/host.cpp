@@ -388,7 +388,7 @@ std::vector<long> expectedNotes (uint16_t seed, int density, int scale, int step
 {
     // Swung, each odd clock comes at its pair's start plus Swing's share of the pair.
     auto frameOf = [&] (int k) { return (k & 1) && swing != 0.5 ? (k - 1) * stepFrames + 2.0 * stepFrames * (double) (float) swing : k * stepFrames; };
-    tbmpc::Tb3po t;
+    slink::Tb3po t;
     t.start (1);
     t.setScale (scale);
     t.setDensity (density + 7);
@@ -463,13 +463,13 @@ void testParameters()
         CHECK (a.ids.count (name) == 1);
     for (const char* name : { "Pitch LFO Speed", "Cutoff LFO Speed" })
     {
-        for (const auto& d : tbmpc::lfoDetents)
+        for (const auto& d : slink::lfoDetents)
         {
             const double value = a.valueOf (name, d.label);
             CHECK (std::fabs (value - d.cyclesPerBeat) < 1.0e-6);
             // The nearest position on a real 7-bit pot also locks to this ratio.
-            const double steps = std::round ((value - tbmpc::lfoMinRate) * 127.0 / (tbmpc::lfoMaxRate - tbmpc::lfoMinRate));
-            const double potValue = tbmpc::lfoMinRate + steps * (tbmpc::lfoMaxRate - tbmpc::lfoMinRate) / 127.0;
+            const double steps = std::round ((value - slink::lfoMinRate) * 127.0 / (slink::lfoMaxRate - slink::lfoMinRate));
+            const double potValue = slink::lfoMinRate + steps * (slink::lfoMaxRate - slink::lfoMinRate) / 127.0;
             char label[32];
             CHECK (a.params->value_to_text (a.plugin, a.id (name), potValue, label, sizeof (label)));
             CHECK (std::string (label) == d.label);
@@ -656,7 +656,7 @@ void testTiming()
     // rates; a note lasts half a step and then its release.
     struct Case { uint16_t seed; int density; int scale; int steps; double bpm; double rate; const char* div; double beats; };
     const Case cases[] = {
-        { 0x303, 5, tbmpc::appletDefaultScale, 16, 120.0, 48000.0, "1/16", 0.25 },
+        { 0x303, 5, slink::appletDefaultScale, 16, 120.0, 48000.0, "1/16", 0.25 },
         { 0xbeef, -7, 0, 16, 120.0, 48000.0, "1/16", 0.25 },
         { 0x1d0b, 2, 6, 13, 90.0, 48000.0, "1/8", 0.5 },
         { 0x5a17, 6, 1, 32, 128.0, 44100.0, "1/16", 0.25 },
@@ -677,7 +677,7 @@ void testTiming()
         const double stepFrames = c.beats * 60.0 / c.bpm * c.rate;
         auto expect = expectedNotes (c.seed, c.density, c.scale, c.steps, stepFrames, (int) std::ceil (frames / stepFrames - 1e-9));
         auto found = onsets (l, 1e-3f, 1e-4f, (long) (c.rate / 500));
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
         {
             std::printf ("debug seed %04x: expected %zu, found %zu:", c.seed, expect.size(), found.size());
             for (size_t i = 0; i < found.size(); ++i) std::printf (" %ld/%ld", found[i], i < expect.size() ? expect[i] : -1);
@@ -699,7 +699,7 @@ void testTiming()
                { "Accent", 0.0 } });
     std::vector<float> l, r;
     b.render (48000 * 4, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); });
-    tbmpc::Tb3po t;
+    slink::Tb3po t;
     t.start (1);
     t.setDensity (0);
     t.setSeed (0x303);
@@ -740,7 +740,7 @@ void testStopRestartJump()
     std::vector<long> first, again;
     for (long h : hits)
         (h < 96000 ? first : again).push_back (h < 96000 ? h : h - 144000);
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
     {
         std::printf ("debug restart: first");
         for (long h : first) std::printf (" %ld", h);
@@ -770,7 +770,7 @@ void testStopRestartJump()
 // clock that changes pace (a tempo or a Clock Div change) or runs on through a loop.
 std::vector<long> expectedNotesAt (uint16_t seed, int density, int scale, int steps, int clocks, const std::function<double (int)>& frameOf)
 {
-    tbmpc::Tb3po t;
+    slink::Tb3po t;
     t.start (1);
     t.setScale (scale);
     t.setDensity (density + 7);
@@ -795,7 +795,7 @@ std::vector<long> expectedNotesAt (uint16_t seed, int density, int scale, int st
 // Each note found where expected: its onset within a millisecond after.
 bool notesAt (const std::vector<long>& found, const std::vector<long>& expect, double rate)
 {
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
     {
         std::printf ("debug notes: expected %zu, found %zu:", expect.size(), found.size());
         for (size_t i = 0; i < found.size() || i < expect.size(); ++i)
@@ -845,7 +845,7 @@ void testLoopsAndClockChanges()
             a.render (frames, part, l, r, told);
             CHECK (l == lb);
             if (std::string (reset) == "Play")
-                CHECK (notesAt (onsets (l, 1e-3f, 1e-4f, 96), expectedNotesAt (0x5a17, 5, tbmpc::appletDefaultScale, 13, (int) std::ceil (frames / step - 1e-9),
+                CHECK (notesAt (onsets (l, 1e-3f, 1e-4f, 96), expectedNotesAt (0x5a17, 5, slink::appletDefaultScale, 13, (int) std::ceil (frames / step - 1e-9),
                                                                             [=] (int k) { return k * step; }), rate48));
         }
     }
@@ -861,7 +861,7 @@ void testLoopsAndClockChanges()
             if (at < 24064) return playingFrom (0.0, 120.0, rate48, at);
             return Transport { true, 125.0, 1.0 + (double) (at - 24000) * 125.0 / 60.0 / rate48 };
         });
-        CHECK (notesAt (onsets (l, 1e-3f, 1e-4f, 96), expectedNotesAt (0x5a17, 5, tbmpc::appletDefaultScale, 16, 4 + (int) ((96000 - 24000) / 5760.0 + 1),
+        CHECK (notesAt (onsets (l, 1e-3f, 1e-4f, 96), expectedNotesAt (0x5a17, 5, slink::appletDefaultScale, 16, 4 + (int) ((96000 - 24000) / 5760.0 + 1),
                                                                     [] (int k) { return k <= 4 ? k * 6000.0 : 24000.0 + (k - 4) * 5760.0; }), rate48));
     }
     // Clock Div changed on a downbeat while playing (1/16 to 1/8 at beat 2): that downbeat's clock still comes.
@@ -873,7 +873,7 @@ void testLoopsAndClockChanges()
         a.render (96000, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); }, [&] (uint64_t at, uint32_t, Events& e) {
             if (at == 48000) a.set (e, "Clock Div", a.valueOf ("Clock Div", "1/8"));
         });
-        CHECK (notesAt (onsets (l, 1e-3f, 1e-4f, 96), expectedNotesAt (0x5a17, 5, tbmpc::appletDefaultScale, 16, 12,
+        CHECK (notesAt (onsets (l, 1e-3f, 1e-4f, 96), expectedNotesAt (0x5a17, 5, slink::appletDefaultScale, 16, 12,
                                                                     [] (int k) { return k < 8 ? k * 6000.0 : 48000.0 + (k - 8) * 12000.0; }), rate48));
     }
     // A flush while active (the host's way between process calls) takes a button too: Regen acts and returns to 0. A
@@ -1041,7 +1041,7 @@ bool notesNear (const std::vector<long>& found, const std::vector<long>& expect,
         ok = found[i] >= expect[i] - before && found[i] < expect[i] + (long) (rate / 1000) + after;
         worst = std::max (worst, std::labs (found[i] - expect[i]));
     }
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
     {
         size_t same = 0; // notes where expected, from the start
         while (same < found.size() && same < expect.size() && found[same] >= expect[same] - before
@@ -1083,7 +1083,7 @@ void testPositionJitter()
             return before (noteStarts (playCalls (a, calls, bpm)));
         };
         auto expect = [&] (const std::function<double (int)>& frameOf) {
-            return before (expectedNotesAt (seed, 5, tbmpc::appletDefaultScale, 16, clocks + 1, frameOf));
+            return before (expectedNotesAt (seed, 5, slink::appletDefaultScale, 16, clocks + 1, frameOf));
         };
         char name[64];
         auto named = [&] (const char* what) { std::snprintf (name, sizeof (name), "%.0f BPM %s", bpm, what); return name; };
@@ -1130,7 +1130,7 @@ void testPositionJitter()
             a.setup (p);
             const auto found = noteStarts (playCalls (a, hostCalls (blocks, bpm, rate, [&] (uint64_t f) { return (double) f * perFrame - (f >= at ? by : 0.0); }), bpm));
             const bool again = by >= 1.0 / 16.0;
-            const auto expect = expectedNotesAt (seed, 5, tbmpc::appletDefaultScale, 16, again ? 33 : 32, [&] (int k) {
+            const auto expect = expectedNotesAt (seed, 5, slink::appletDefaultScale, 16, again ? 33 : 32, [&] (int k) {
                 if (k <= 4)
                     return k * step;
                 return ((k - (again ? 1 : 0)) * 0.25 + by) / perFrame; // clock 4 again, then 5 on; or 5 on, later
@@ -1153,7 +1153,7 @@ void testJumpEdges()
         a.setup (p);
     };
     auto notes = [&] (int clocks, const std::function<double (int)>& frameOf) {
-        return expectedNotesAt (seed, 5, tbmpc::appletDefaultScale, 16, clocks, frameOf);
+        return expectedNotesAt (seed, 5, slink::appletDefaultScale, 16, clocks, frameOf);
     };
     auto before7 = [&] (std::vector<long> v) { // the notes before beat 7, well inside each song here
         v.erase (std::lower_bound (v.begin(), v.end(), (long) (7.0 / perFrame)), v.end());
@@ -1202,7 +1202,7 @@ void testJumpEdges()
             return f < at ? (double) f * perSlow : landed + (double) (f - at) * perSlow; }), slow));
         // Clocks 0-16 where they fall, then 18 at the jump, then 19 on after it.
         auto song = [&] (int k) { return k <= 16 ? clockAt (k) / perSlow : k == 17 ? (double) at : (double) at + (clockAt (k + 1) - landed) / perSlow; };
-        auto expect = expectedNotesAt (seed, 5, tbmpc::appletDefaultScale, 16, 70, song);
+        auto expect = expectedNotesAt (seed, 5, slink::appletDefaultScale, 16, 70, song);
         expect.erase (std::lower_bound (expect.begin(), expect.end(), (long) ((double) blocks * 128.0 - 6000.0)), expect.end());
         auto got = found;
         got.erase (std::lower_bound (got.begin(), got.end(), (long) ((double) blocks * 128.0 - 6000.0)), got.end());
@@ -1348,7 +1348,7 @@ void testTranspose()
         a.render (48000 * 2, 128, byKnob, r, t);
     }
     // Each plain step's note an octave up: twice the zero crossings over the gate's first part.
-    tbmpc::Tb3po s;
+    slink::Tb3po s;
     s.start (1);
     s.setScale (0);
     s.setDensity (0);
@@ -1368,7 +1368,7 @@ void testTranspose()
             continue;
         const size_t from = (size_t) k * 6000 + 300, to = (size_t) k * 6000 + 2700;
         const long a = crossings (plain, from, to), b = crossings (byKnob, from, to);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug transpose step %d: %ld %ld\n", k, a, b);
         CHECK (a >= 6 && std::labs (b - 2 * a) <= 2);
         ++compared;
@@ -1392,7 +1392,7 @@ void testVoice()
     // Accent: accented notes louder (the rest as they were); Cutoff opens the sound; the two waveforms and the two
     // slides differ.
     const auto noAccent = render ({ { "Accent", 0.0 } }), fullAccent = render ({ { "Accent", 1.0 } });
-    tbmpc::Tb3po p;
+    slink::Tb3po p;
     p.start (1);
     p.setDensity (13);
     p.setSeed (0x5a17);
@@ -1410,7 +1410,7 @@ void testVoice()
         if (! note)
             continue;
         const double a = stepRms (noAccent, k), b = stepRms (fullAccent, k);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug accent step %d %s: %.4f -> %.4f\n", k, p.accented (p.currentStep()) ? "accented" : "plain", a, b);
         if (p.accented (p.currentStep()))
         {
@@ -1432,7 +1432,7 @@ void testVoice()
         return std::sqrt (d / (e + 1e-30));
     };
     const auto dark = render ({ { "Cutoff", 0.1 }, { "Env Mod", 0.0 } }), bright = render ({ { "Cutoff", 0.8 }, { "Env Mod", 0.0 } });
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
         std::printf ("debug brightness dark %.4f bright %.4f\n", brightness (dark), brightness (bright));
     CHECK (brightness (bright) > 2.0 * brightness (dark));
     CHECK (render ({ { "Waveform", 1.0 } }) != render ({ { "Waveform", 0.0 } }));
@@ -1456,9 +1456,9 @@ void testSwing()
         a.setup (patch);
         std::vector<float> l, r;
         a.render (48000 * 6, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); });
-        const auto expect = expectedNotes (0x303, 4, tbmpc::appletDefaultScale, 16, 6000.0, 48, swing);
+        const auto expect = expectedNotes (0x303, 4, slink::appletDefaultScale, 16, 6000.0, 48, swing);
         const auto found = onsets (l, 1e-3f, 1e-4f, 96);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             for (size_t i = 0; i < std::max (found.size(), expect.size()); ++i)
                 std::printf ("debug swing %.2f: %ld expected %ld\n", swing, i < found.size() ? found[i] : -1L, i < expect.size() ? (long) expect[i] : -1L);
         CHECK (expect.size() > 8 && found.size() == expect.size());
@@ -1472,7 +1472,7 @@ void testSwing()
                { "Accent", 0.0 }, { "Swing", 0.75 } });
     std::vector<float> l, r;
     b.render (48000 * 4, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); });
-    tbmpc::Tb3po t;
+    slink::Tb3po t;
     t.start (1);
     t.setDensity (0);
     t.setSeed (0x303);
@@ -1595,7 +1595,7 @@ void testNotes()
         if (in (64000)) e.note ((uint32_t) (64000 - at), CLAP_EVENT_NOTE_OFF, 48, 0.0);
     });
     const auto hits = onsets (l, 1e-3f, 1e-4f, 96);
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
     {
         std::printf ("debug notes:");
         for (long h : hits) std::printf (" %ld", h);
@@ -1652,7 +1652,7 @@ void testGateAndMutate()
                    { "Accent", 0.0 }, { "Gate", gate } });
         std::vector<float> l, r;
         b.render (48000 * 4, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); });
-        tbmpc::Tb3po t;
+        slink::Tb3po t;
         t.start (1);
         t.setDensity (0);
         t.setSeed (0x303);
@@ -1676,7 +1676,7 @@ void testGateAndMutate()
     }
     // Mutate on the sequencer itself: a Random reset with Mutate takes each step from the new seed's pattern or keeps
     // the old one's, as the new seed's own pick says; 0 % and 100 % are the new pattern whole; Locked changes nothing.
-    auto same = [] (const tbmpc::Tb3po& a, int sa, const tbmpc::Tb3po& b, int sb) {
+    auto same = [] (const slink::Tb3po& a, int sa, const slink::Tb3po& b, int sb) {
         return a.note (sa) == b.note (sb) && a.gated (sa) == b.gated (sb) && a.slid (sa) == b.slid (sb) && a.accented (sa) == b.accented (sb)
                && a.octaveUp (sa) == b.octaveUp (sb) && a.octaveDown (sa) == b.octaveDown (sb);
     };
@@ -1686,20 +1686,20 @@ void testGateAndMutate()
     for (uint32_t trial = 0; trial < 200; ++trial)
     {
         const float mutate = trial < 100 ? 0.25f : 0.6f;
-        tbmpc::Tb3po m;
+        slink::Tb3po m;
         m.start (1);
         m.setSeed ((uint16_t) (trial * 977 + 3));
         m.setLocked (true);
         m.reset (0);
-        tbmpc::Tb3po old = m;
+        slink::Tb3po old = m;
         m.setLocked (false);
         m.reset (trial * 7919 + 11, mutate);
-        tbmpc::Tb3po fresh;
+        slink::Tb3po fresh;
         fresh.start (1);
         fresh.setSeed (m.currentSeed());
         fresh.setLocked (true);
         fresh.reset (0);
-        tbmpc::TeensyRandom pick;
+        slink::TeensyRandom pick;
         pick.randomSeed ((uint32_t) m.currentSeed() + 5u);
         int fromNew = 0;
         for (int s = 0; s < 32; ++s)
@@ -1713,9 +1713,9 @@ void testGateAndMutate()
         // 0 % and 100 %: the new seed's pattern, whole.
         for (float all : { 0.0f, 1.0f })
         {
-            tbmpc::Tb3po w = old;
+            slink::Tb3po w = old;
             w.reset (trial * 7919 + 11, all);
-            tbmpc::Tb3po f;
+            slink::Tb3po f;
             f.start (1);
             f.setSeed (w.currentSeed());
             f.setLocked (true);
@@ -1724,7 +1724,7 @@ void testGateAndMutate()
                 whole &= same (w, s, f, s);
         }
         // Locked: the same pattern again, whatever Mutate says.
-        tbmpc::Tb3po k = old;
+        slink::Tb3po k = old;
         k.setLocked (true);
         k.reset (trial * 31 + 1, 0.5f);
         for (int s = 0; s < 32; ++s)
@@ -1760,7 +1760,7 @@ void testBendAndWheel()
         for (size_t i = 0; i < a.size(); ++i) d += (double) (a[i] - b[i]) * (a[i] - b[i]), e += (double) b[i] * b[i];
         return std::sqrt (d / (e + 1e-30));
     };
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
         std::printf ("debug bend/wheel: %.6f %.6f against plain %.3f %.3f\n", rmsDiff (bent, tuned), rmsDiff (wheeled, opened), rmsDiff (bent, plain), rmsDiff (wheeled, plain));
     CHECK (rmsDiff (bent, tuned) < 1e-4 && rmsDiff (wheeled, opened) < 1e-4);
     CHECK (rmsDiff (bent, plain) > 0.1 && rmsDiff (wheeled, plain) > 0.1);
@@ -1926,7 +1926,7 @@ void testDriveSlideAccentDecay()
             const double level = rms (wet, 0, wet.size()) / rms (dry, 0, dry.size()), bright = brightness (wet, 0, wet.size());
             float peak = 0.0f;
             for (float v : wet) peak = std::max (peak, std::fabs (v));
-            if (std::getenv ("TBMPC_DEBUG"))
+            if (std::getenv ("SLINK_DEBUG"))
                 std::printf ("debug drive %.2f: level %+.2f dB, brightness %.4f, peak %.3f\n", drive, 20.0 * std::log10 (level), bright, peak);
             CHECK (level > 0.71 && level < 2.0); // -3 .. +6 dB
             CHECK (bright > lastBright);
@@ -1951,7 +1951,7 @@ void testDriveSlideAccentDecay()
     Instance k;
     CHECK ((slideKnob = k.valueOf ("Slide Time", "15 ms")) >= 0.0 && (fast = glide (slideKnob)) > 0);
     CHECK ((slideKnob = k.valueOf ("Slide Time", "600 ms")) >= 0.0 && (slow = glide (slideKnob)) > 0);
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
         std::printf ("debug slide: 15 ms %.1f Hz, 600 ms %.1f Hz (130.8 -> 261.6)\n", fast, slow);
     CHECK (std::fabs (fast - 261.6) < 6.0 && slow < 190.0);
     char text[64] = {};
@@ -1969,7 +1969,7 @@ void testDriveSlideAccentDecay()
         return brightness (l, 24000, 33600); // 500 to 700 ms in
     };
     const double shortest = accented (0.0), longest = accented (1.0);
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
         std::printf ("debug accent decay: brightness 500-700 ms %.4f (200 ms) %.4f (2 s)\n", shortest, longest);
     CHECK (longest > 1.5 * shortest);
 }
@@ -2061,7 +2061,7 @@ void testFilters()
     {
         patch.push_back ({ "Cutoff", 0.5 });
         const double at = strongest (held (patch));
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug filter %.0f: strongest at %.0f Hz\n", patch[0].second, at);
         CHECK (at > 450.0 && at < 550.0);
     }
@@ -2089,7 +2089,7 @@ void testFilters()
     for (double filter : { 1.0, 2.0 })
     {
         const double dB = 20.0 * std::log10 (pattern (filter) / level303);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug filter %.0f level against the 303's: %+.2f dB\n", filter, dB);
         CHECK (std::fabs (dB) < 4.0);
     }
@@ -2109,7 +2109,7 @@ void testFilters()
     const double some = cutoffText();
     a.setup ({ { "Filter", 2.0 }, { "Resonance", 0.0 } });
     const double three = cutoffText();
-    if (std::getenv ("TBMPC_DEBUG"))
+    if (std::getenv ("SLINK_DEBUG"))
         std::printf ("debug cutoff text at the middle: 303 %.0f Hz (Resonance 0), %.0f Hz (60 %%); 18 dB %.0f Hz (0)\n", none, some, three);
     CHECK (none > 45.0 && none < 57.0 && some > 450.0 && some < 520.0 && three > 135.0 && three < 152.0);
     // Moving Resonance asks the host (from its main thread) to read the texts again.
@@ -2486,11 +2486,11 @@ void testMutatedEdit (bool sp16)
     // The sequencer alone, in every scale: what the edits play is the mix, a pitch between two semitones of the seed's
     // to the nearest; and the same once a locked reset makes the pattern again.
     bool pitches = true, flags = true, again = true;
-    for (int scale = 0; scale < tbmpc::scaleCount; ++scale)
+    for (int scale = 0; scale < slink::scaleCount; ++scale)
     {
-        tbmpc::sp16::SeedEdits bank;
+        slink::sp16::SeedEdits bank;
         CHECK (bank.prepare ({}, 0));
-        tbmpc::Tb3po t;
+        slink::Tb3po t;
         t.start (1);
         t.useStepEdits (bank);
         t.setScale (scale);
@@ -2499,7 +2499,7 @@ void testMutatedEdit (bool sp16)
         t.regenerate();
         t.reset ((uint32_t) scale * 7919 + 11, 0.4f);
         CHECK (t.mutated() != 0 && ! bank.kept (t.mutated()));
-        const tbmpc::Tb3po mix = t;
+        const slink::Tb3po mix = t;
         uint16_t cells[32];
         int16_t own[32];
         t.asEdits (cells, own);
@@ -2525,37 +2525,37 @@ void testMutatedEdit (bool sp16)
     bool keeps = true, takes = true, saves = true;
     for (uint32_t trial = 0; trial < 200; ++trial)
     {
-        tbmpc::sp16::SeedEdits bank;
+        slink::sp16::SeedEdits bank;
         CHECK (bank.prepare ({}, 0));
-        tbmpc::Tb3po t;
+        slink::Tb3po t;
         t.start (trial + 1);
         t.useStepEdits (bank);
         t.setScale (6); // Aeolian: whole semitones, so an edit moves no pitch
         t.setSteps (32);
         t.regenerate();
-        auto same = [] (const tbmpc::Tb3po& x, const tbmpc::Tb3po& y, int s) {
+        auto same = [] (const slink::Tb3po& x, const slink::Tb3po& y, int s) {
             return x.pitchOfStep (s) == y.pitchOfStep (s) && x.gated (s) == y.gated (s) && x.accented (s) == y.accented (s) && x.slid (s) == y.slid (s);
         };
         for (uint32_t k = 0; k < 6; ++k)
         {
             const uint32_t entropy = trial * 1000 + k * 77 + 5;
             const float mutate = k % 2 ? 0.05f : 0.3f;
-            tbmpc::Tb3po next = t;
+            slink::Tb3po next = t;
             next.reset (entropy, mutate);
             const uint16_t seed = next.playingSeed();
             for (int s = (int) k; k != 3 && s < 32; s += 3) // edits the next seed already has (k == 3: the mix goes on)
-                bank.set (seed, s, tbmpc::sp16::StepLane::gate, s & 1), bank.set (seed, s, tbmpc::sp16::StepLane::pitch, s % 5);
+                bank.set (seed, s, slink::sp16::StepLane::gate, s & 1), bank.set (seed, s, slink::sp16::StepLane::pitch, s % 5);
             t.refreshStepEdits();
-            const tbmpc::Tb3po before = t;
+            const slink::Tb3po before = t;
             t.reset (entropy, mutate);
-            tbmpc::Tb3po own = t;
+            slink::Tb3po own = t;
             own.regenerate();
-            tbmpc::TeensyRandom pick;
+            slink::TeensyRandom pick;
             pick.randomSeed (seed + 5u);
             for (int s = 0; s < 32; ++s)
                 if (pick.between (0, 1000) >= (int) std::lround (mutate * 1000.0f)) keeps &= same (t, before, s);
                 else takes &= same (t, own, s);
-            const tbmpc::Tb3po mix = t;
+            const slink::Tb3po mix = t;
             uint16_t cells[32];
             int16_t pitches32[32];
             t.asEdits (cells, pitches32);
@@ -2774,7 +2774,7 @@ struct SongPlayer final : pattern_model::Player
             same &= a->params->get_value (a->plugin, id + lane, &v) && (int) v == wanted.value[lane];
         char note[32] {}, name[32] {};
         a->params->value_to_text (a->plugin, id, wanted.value[pattern_model::pitch], note, sizeof (note));
-        tbmpc::sp16::formatStepNote (wanted.savedPitch, name, sizeof (name));
+        slink::sp16::formatStepNote (wanted.savedPitch, name, sizeof (name));
         return same && (! settled || std::strcmp (note, name) == 0);
     }
     // The step struck here (its pad on SP-16, SHIFT + PUSH on the MPC's page, which reaches all 32), and in an instance
@@ -2828,7 +2828,7 @@ void testEditBackToSeed (bool sp16)
     for (int trial = 0; trial < 1500 && met < 12; ++trial)
     {
         start (0.96);
-        tbmpc::Tb3po own;
+        slink::Tb3po own;
         own.start (1);
         own.setScale (6), own.setDensity (3 + 7), own.setSeed ((uint16_t) player.value ("Seed"));
         own.regenerate();
@@ -3047,16 +3047,16 @@ void testReviewFixes()
         double worst = 0.0;
         for (float spread : { 0.5f, 0.75f, 0.9f, 1.5f, 3.0f })
         {
-            float last = tbmpc::cutoffEdgeRatio (tbmpc::filterTwinPeak, 0.05f, spread);
+            float last = slink::cutoffEdgeRatio (slink::filterTwinPeak, 0.05f, spread);
             for (int i = 11; i <= 200; ++i)
             {
-                const float ratio = tbmpc::cutoffEdgeRatio (tbmpc::filterTwinPeak, (float) i / 200.0f, spread);
+                const float ratio = slink::cutoffEdgeRatio (slink::filterTwinPeak, (float) i / 200.0f, spread);
                 worst = std::max (worst, (double) std::fabs (std::log2 (ratio / last)));
                 CHECK (ratio < 1.05f); // at or under the lower peak, never past it into the band
                 last = ratio;
             }
         }
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug twin peak reading: largest jump %.3f octaves a 0.5 %% turn\n", worst);
         CHECK (worst < 0.1);
     }
@@ -3073,7 +3073,7 @@ void testReviewFixes()
             return std::sqrt (s / (double) l.size());
         };
         const double plain = note (0.6), accented = note (1.0);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug twin peak at the top: plain %.4f, accented %.4f\n", plain, accented);
         CHECK (accented > plain);
     }
@@ -3124,7 +3124,7 @@ void testRepeatedNotes()
         const auto repeated = playNotes (patch, { { 0, true, 48, 0.6 }, { again, true, 48, velocity }, { 2 * again, false, 48, 0 } }, 48000);
         const auto struck = playNotes (patch, { { 0, true, 48, 0.6 }, { again, false, 48, 0 }, { again, true, 48, velocity }, { 2 * again, false, 48, 0 } }, 48000);
         const double before = rms (repeated, again - 2400, again), after = rms (repeated, again + 240, again + 2640);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug repeated note (velocity %.1f): rms %.4f before, %.4f after\n", velocity, before, after);
         CHECK (repeated == struck);
         CHECK (after > 1.5 * before);                              // a new attack: both envelopes again
@@ -3140,7 +3140,7 @@ void testRepeatedNotes()
         struckLine.insert (struckLine.end() - 1, Played { 9600, false, 48, 0 });
         const auto repeated = playNotes (clean, line, 24000), struck = playNotes (clean, struckLine, 24000);
         const double hz = crossings (repeated, 9600 + 480, 9600 + 480 + 12000) * 48000.0 / 12000.0;
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug repeated note mid-glide: %.1f Hz (C3 130.8)\n", hz);
         CHECK (repeated == struck);
         CHECK (std::fabs (hz - 130.8) < 3.0);
@@ -3181,7 +3181,7 @@ void testAccentDecayAcrossSlides()
             return brightness (l, 512 + 14400, 512 + 24000);
         };
         const double fromAccent = plainAfter (1.0), fromPlain = plainAfter (0.6);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug legato from an accent: brightness %.4f, from a plain note %.4f\n", fromAccent, fromPlain);
         CHECK (fromAccent > 0.75 * fromPlain);
     }
@@ -3192,9 +3192,9 @@ void testAccentDecayAcrossSlides()
         int slideClock = -1;
         for (uint32_t s = 1; s < 4096 && slideClock < 0; ++s)
         {
-            tbmpc::Tb3po t;
+            slink::Tb3po t;
             t.start (1);
-            t.setScale (tbmpc::appletDefaultScale);
+            t.setScale (slink::appletDefaultScale);
             t.setDensity (5 + 7);
             t.setSteps (16);
             t.setSeed ((uint16_t) s);
@@ -3204,7 +3204,7 @@ void testAccentDecayAcrossSlides()
             for (int k = 0; k < 12 && slideClock < 0; ++k)
             {
                 t.clock();
-                if (gate == tbmpc::Tb3po::gateAccent && t.gateCv == tbmpc::Tb3po::gateNormal)
+                if (gate == slink::Tb3po::gateAccent && t.gateCv == slink::Tb3po::gateNormal)
                     seed = (uint16_t) s, slideClock = k;
                 if (t.opened)
                     t.halfStepPassed();
@@ -3212,7 +3212,7 @@ void testAccentDecayAcrossSlides()
             }
         }
         CHECK (slideClock >= 0);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug accent slide: seed %04x, into a plain step at clock %d\n", seed, slideClock);
         auto pattern = [&] (bool turned) {
             Instance a;
@@ -3348,9 +3348,9 @@ void testNoteAddresses()
 
 
 // The sequencer as the plug-in holds it after these settings and a Regen (its pattern made from the seed).
-tbmpc::Tb3po sequencerOf (uint16_t seed, int density, int scale, int root, int octave, int steps, int transpose = 0)
+slink::Tb3po sequencerOf (uint16_t seed, int density, int scale, int root, int octave, int steps, int transpose = 0)
 {
-    tbmpc::Tb3po t;
+    slink::Tb3po t;
     t.start (1);
     t.setScale (scale);
     t.setRoot (root);
@@ -3431,7 +3431,7 @@ void testLfoSync()
         double worst = 0.0;
         for (size_t k = 0; k < trimmed.size() && k < told.size(); ++k)
             worst = std::max (worst, std::fabs (trimmed[k] - told[k]));
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug LFO under MTC's trim: %zu windows, worst %.3f semitone off\n", trimmed.size(), worst);
         CHECK (trimmed.size() > 100 && trimmed.size() == told.size());
         CHECK (worst < 0.25);
@@ -3458,7 +3458,7 @@ void testLfoSync()
             else if (under && p > mid + 1.0)
                 ++rounds, under = false;
         }
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug LFO run twice: %d rounds in 16 beats of the song\n", rounds);
         CHECK (rounds >= 14 && rounds <= 16);
     }
@@ -3466,7 +3466,7 @@ void testLfoSync()
 
 void testToneLfos()
 {
-    tbmpc::ToneLfo sine;
+    slink::ToneLfo sine;
     for (int i = 0; i <= 32; ++i)
     {
         const double beat = (double) i / 32.0;
@@ -3501,7 +3501,7 @@ void testToneLfos()
         return sum;
     };
     for (double bpm : { 90.0, 120.0 })
-        for (const auto& detent : tbmpc::lfoDetents)
+        for (const auto& detent : slink::lfoDetents)
         {
             const double speed = detent.cyclesPerBeat;
             const double period = rate48 * 60.0 / (bpm * speed);
@@ -3528,11 +3528,11 @@ void testToneLfos()
     CHECK (render (120, 1, 1, 2, 128, true, 3) != render (120, 1, 1, 2, 128, true, 1));
 }
 
-double hzOf (int32_t cv) { return (double) tbmpc::voiceBaseHz * std::exp2 ((double) cv / 1536.0); }
+double hzOf (int32_t cv) { return (double) slink::voiceBaseHz * std::exp2 ((double) cv / 1536.0); }
 
 void testStepPads()
 {
-    const bool debug = std::getenv ("TBMPC_DEBUG") != nullptr;
+    const bool debug = std::getenv ("SLINK_DEBUG") != nullptr;
     auto peak = [] (const std::vector<float>& x, size_t from, size_t to) {
         float m = 0;
         for (size_t i = from; i < to && i < x.size(); ++i) m = std::max (m, std::fabs (x[i]));
@@ -3971,13 +3971,13 @@ void testWholeSaves()
     bool last = true;
     for (int round = 0; round < 10; ++round)
     {
-        tbmpc::sp16::SeedEdits bank;
+        slink::sp16::SeedEdits bank;
         std::atomic<uint32_t> edits { 0 };
         std::atomic<bool> saving { true };
         CHECK (bank.prepare ({}, 0));
         bank.projectEditSeq = &edits;
         const uint32_t saves = 500000;
-        tbmpc::sp16::StepEdits got { 7 };
+        slink::sp16::StepEdits got { 7 };
         std::thread audio ([&] {
             uint32_t version = ~0u, seen = ~0u;
             while (saving || edits.load() != seen)
@@ -4018,7 +4018,7 @@ template <class Ready> void waitFor (Ready ready)
 // still to be written. (A race too: each save meets an edit of its last step.)
 void testEditDuringSave()
 {
-    tbmpc::sp16::SeedEdits bank;
+    slink::sp16::SeedEdits bank;
     CHECK (bank.prepare ({}, 0));
     const uint32_t saves = 1000000;
     std::atomic<uint32_t> asked { 0 }, edited { 0 };
@@ -4027,7 +4027,7 @@ void testEditDuringSave()
         {
             waitFor ([&] { return asked.load (std::memory_order_acquire) >= mix; });
             waitFor ([&] { return bank.kept (mix); });
-            bank.set (7, 31, tbmpc::sp16::StepLane::accent, 1);
+            bank.set (7, 31, slink::sp16::StepLane::accent, 1);
             edited.store (mix, std::memory_order_release);
         }
     });
@@ -4154,10 +4154,10 @@ void testPadMap (const char* path)
     for (int k = 0; k < 16; ++k)
         CHECK (json.find ("{\"name\":\"Step " + std::to_string (k + 1) + "\",\"note\":" + std::to_string (36 + k) + "}") != std::string::npos);
     // the bank rule itself: A - D are 0, +1, +2, +3 octaves; held to -2 .. +3
-    CHECK (tbmpc::padOf (36).slot == 0 && tbmpc::padOf (36).shift == 0 && tbmpc::padOf (51).slot == 15);
-    CHECK (tbmpc::padOf (52).slot == 0 && tbmpc::padOf (52).shift == 12 && tbmpc::padOf (68).shift == 24);
-    CHECK (tbmpc::padOf (84).slot == 0 && tbmpc::padOf (84).shift == 36 && tbmpc::padOf (99).slot == 15 && tbmpc::padOf (127).shift == 36);
-    CHECK (tbmpc::padOf (35).slot == 15 && tbmpc::padOf (35).shift == -12 && tbmpc::padOf (0).shift == -24);
+    CHECK (slink::padOf (36).slot == 0 && slink::padOf (36).shift == 0 && slink::padOf (51).slot == 15);
+    CHECK (slink::padOf (52).slot == 0 && slink::padOf (52).shift == 12 && slink::padOf (68).shift == 24);
+    CHECK (slink::padOf (84).slot == 0 && slink::padOf (84).shift == 36 && slink::padOf (99).slot == 15 && slink::padOf (127).shift == 36);
+    CHECK (slink::padOf (35).slot == 15 && slink::padOf (35).shift == -12 && slink::padOf (0).shift == -24);
 }
 
 void testTempoLimits()
@@ -4190,15 +4190,15 @@ void testTempoLimits()
     // The sequencer at 0.0001 BPM plays as at 1 BPM, to the bit: Play's step (gated, not sliding) sounds for Gate's
     // share of a 1-BPM eighth (720,000 frames), then its gate shuts (the next clock is 1,440,000 frames on at 1 BPM).
     {
-        const auto t = sequencerOf (0x303, -7, tbmpc::appletDefaultScale, 0, 0, 16);
+        const auto t = sequencerOf (0x303, -7, slink::appletDefaultScale, 0, 0, 16);
         CHECK (t.gated (1) && ! t.slid (1));
         Patch eighths = p;
-        CHECK (std::string (tbmpc::clockDivChoices[3]) == "1/8" && tbmpc::clockDivBeats[3] == 0.5);
+        CHECK (std::string (slink::clockDivChoices[3]) == "1/8" && slink::clockDivBeats[3] == 0.5);
         eighths.push_back ({ "Clock Div", 3.0 }); // 1/8
         const uint32_t frames = 720000 + 9600;
         const auto slow = playHits (eighths, {}, frames, told (0.0001, 0.0001)), one = playHits (eighths, {}, frames, told (1.0, 1.0));
         const long shut = (long) padLength (0.5, 1.0, 0.5);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug 0.0001 BPM: last sound at %ld (1 BPM: %ld), the gate due to shut at %ld\n", lastSound (slow), lastSound (one), shut);
         CHECK (slow == one);
         CHECK (peak (slow, 0, 4800) > 0.01f && std::labs (lastSound (slow) - shut) <= 2);
@@ -4550,7 +4550,7 @@ void testMasterFixes()
         Patch penta = base; penta.insert (penta.begin(), { "Scale", 10.0 });
         Patch plain = base; plain[3].second = 0.0; plain.push_back ({ "Scale", 0.0 }); // Transpose 0
         const double changed = padHz (semitone, true), fresh = padHz (penta, false);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug requantize: changed %.2f fresh %.2f semitone %.2f plain %.2f\n", changed, fresh,
                          padHz (semitone, false), padHz (plain, false));
         CHECK (fresh > 10.0 && std::fabs (changed / fresh - 1.0) < 0.01);
@@ -4717,7 +4717,7 @@ void testCleanAttackAndShortNotes()
         float worst = 0.0f;
         for (size_t i = again; i < longNote.size(); ++i)
             worst = std::max (worst, std::fabs (longNote[i] - cleared[i]));
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug filter %.0f: the attack after a long note differs from a clean one by %.4f\n", filter, worst);
         CHECK (peak (longNote, (size_t) release - 4800, (size_t) release) > 0.01f); // the first note sounds to the end
         CHECK (peak (longNote, (size_t) again - 4800, (size_t) again) == 0.0f);    // then silence
@@ -4733,7 +4733,7 @@ void testCleanAttackAndShortNotes()
         const uint64_t at = 1280;
         const auto shortNote = playHits (p, { noteOnAt (at, 48), noteOffAt (at, 48) }, 9600);
         const auto blockLong = playHits (p, { noteOnAt (at, 48), noteOffAt (at + 128, 48) }, 9600);
-        if (std::getenv ("TBMPC_DEBUG"))
+        if (std::getenv ("SLINK_DEBUG"))
             std::printf ("debug on and off in one block: peak %.4f (a block long: %.4f)\n", peak (shortNote, 0, 9600), peak (blockLong, 0, 9600));
         CHECK (peak (shortNote, at, at + 2400) > 0.01f);
         CHECK (shortNote == blockLong);
@@ -5376,21 +5376,21 @@ void testSp16Panel(const std::string& folder)
     }
     openBank(3);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,6,216));
-    CHECK(touch.value("Pitch LFO Amount")==0 && touch.value("Pitch LFO Speed")==tbmpc::lfoMinRate);
+    CHECK(touch.value("Pitch LFO Amount")==0 && touch.value("Pitch LFO Speed")==slink::lfoMinRate);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,388,134));
-    CHECK(touch.value("Pitch LFO Amount")==1 && touch.value("Pitch LFO Speed")==tbmpc::lfoMaxRate);
+    CHECK(touch.value("Pitch LFO Amount")==1 && touch.value("Pitch LFO Speed")==slink::lfoMaxRate);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,388,134));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,389,216));
-    CHECK(touch.value("Cutoff LFO Amt")==0 && touch.value("Cutoff LFO Speed")==tbmpc::lfoMinRate);
+    CHECK(touch.value("Cutoff LFO Amt")==0 && touch.value("Cutoff LFO Speed")==slink::lfoMinRate);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,772,134));
-    CHECK(touch.value("Cutoff LFO Amt")==1 && touch.value("Cutoff LFO Speed")==tbmpc::lfoMaxRate);
+    CHECK(touch.value("Cutoff LFO Amt")==1 && touch.value("Cutoff LFO Speed")==slink::lfoMaxRate);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,772,134));
 
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,5,170));
     CHECK(!ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,773,170));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_DOWN,388,134));
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_MOVE,420,216));
-    CHECK(touch.value("Pitch LFO Speed")==tbmpc::lfoMaxRate && touch.value("Pitch LFO Amount")==0);
+    CHECK(touch.value("Pitch LFO Speed")==slink::lfoMaxRate && touch.value("Pitch LFO Amount")==0);
     CHECK(touch.value("Cutoff LFO Amt")==1);
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,420,216));
 
@@ -5421,7 +5421,7 @@ void testSp16Panel(const std::string& folder)
     CHECK(ui->touch(touch.plugin,SIXTEEN_TOUCH_UP,280,140));
     CHECK(touch.value("Pitch LFO Amount") == depth);
     CHECK(std::abs(touch.value("Pitch LFO Speed") - 2*std::pow(32.0,.25*100/382)) < 1e-6);
-    CHECK(touch.value("Cutoff LFO Amt")==1 && touch.value("Cutoff LFO Speed")==tbmpc::lfoMaxRate);
+    CHECK(touch.value("Cutoff LFO Amt")==1 && touch.value("Cutoff LFO Speed")==slink::lfoMaxRate);
     openBank(4);
     // A host Play takes over a local preview. The screen becomes a sync
     // indicator, and the host Stop must not restart the preview.
@@ -6671,7 +6671,7 @@ void testLfoShapes()
 // two recalls. Each publication owns its knob snapshot and edits together.
 void testStepBankPublication()
 {
-    using namespace tbmpc;
+    using namespace slink;
     sp16::StepEditProject project;
     CHECK(project.initialize(2));
     const int root=paramIndex(ParamId::root);
@@ -6861,7 +6861,7 @@ void testSp16TransposeKey()
         CHECK (moved >= 3 && still >= 6);
     }
     // With a scale that rounds, the Transpose knob's own rounding is as if no key had been played.
-    for (int scale = 0; scale < tbmpc::scaleCount; scale += 7)
+    for (int scale = 0; scale < slink::scaleCount; scale += 7)
         for (int knob = -24; knob <= 24; knob += 5)
             for (const int key : { 43, 59, 61, 76 })
             {
@@ -6994,7 +6994,7 @@ void testSp16GeneratedNotes()
     // (A new seed comes partly from where the engine lies in memory, so two instances have no line in common.)
     auto entropyOf = [] (uint16_t seed) {
         uint32_t entropy = 1;
-        for (tbmpc::TeensyRandom random; random.randomSeed (entropy), random.between (0, 65535) != seed;)
+        for (slink::TeensyRandom random; random.randomSeed (entropy), random.between (0, 65535) != seed;)
             ++entropy;
         return entropy;
     };
@@ -7012,7 +7012,7 @@ void testSp16GeneratedNotes()
             changing = playHits (linePatch ({ { "Seed Mode", 0 }, { "Reset", 1 }, { "Mutate", 0.4 } }), line.keys, 64 * step, from120, 128, &out);
             seeds.clear();
             for (const auto& [id, value] : out.values)
-                if (id == tbmpc::ParamId::seed)
+                if (id == slink::ParamId::seed)
                     seeds.push_back ((uint16_t) value);
         }
         CHECK (seeds.size() == 4);

@@ -16,7 +16,7 @@ CXXFLAGS := -std=c++17 $(OPT) $(WARN) -fno-exceptions -fno-rtti -fvisibility=hid
 # leaves out the symbol table (the code is the same; the exported clap_entry stays).
 LDFLAGS := -shared -s -static-libgcc -static-libstdc++ -Wl,--gc-sections -Wl,-z,now -Wl,-O1 -Wl,--version-script=src/exports.map
 
-SOURCES := src/tbmpc.cpp
+SOURCES := src/slink.cpp
 HEADERS := $(wildcard src/*.h src/ui/*.h third_party/sp16plugins/sixteen/*.h)
 
 .PHONY: all test bench clean scales fingerprint-update sanitize
@@ -82,7 +82,7 @@ SP16_MEDIA := assets/sp16-thorn/panel.bank assets/sp16-thorn/index.h assets/sp16
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_VERSION := 0.9.33
-SP16_FLAGS := -DTBMPC_SP16 -DTBMPC_VERSION='"$(SP16_VERSION)"' -ffunction-sections -fdata-sections
+SP16_FLAGS := -DSLINK_SP16 -DSLINK_VERSION='"$(SP16_VERSION)"' -ffunction-sections -fdata-sections
 .PHONY: sp16 sp16-preview
 sp16: $(OUT)/sp16/Slink.clap
 sp16-preview: $(OUT)/sp16-preview/Slink.clap

@@ -1,12 +1,12 @@
 // Shared Thorn Crown panel artwork. The sequencer owns all musical state.
 #pragma once
 #include "animation_phase.h"
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
 
 extern "C" const unsigned char slink_sp16_thorn_bank[];
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 class ThornPage
 {
@@ -84,7 +84,7 @@ public:
         const auto wallTick=slink::motion::tick(now);
         const auto cameraTick=slink::motion::tick(cameraMs);
         const auto modCount = [](uint64_t t, unsigned n) -> int {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
             if (t <= UINT32_MAX) return int(uint32_t(t) % n);
 #endif
             return int(t % n);
@@ -437,7 +437,7 @@ private:
     // Fast RLE repeat-run fill: 8px/4px NEON + explicit 0..3 scalar tail so GCC never auto-vectorizes the tail.
     [[gnu::always_inline]] static inline Ink* fillRepeat(Ink* __restrict dst, uint32_t len, Ink color)
     {
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         if (len >= 4u)
         {
             const uint32x4_t v = vdupq_n_u32(color);
@@ -476,7 +476,7 @@ private:
         if (len >= 4u)
         {
             uint32_t blocks = len >> 2;
-#if defined(TBMPC_SP16) && defined(__thumb2__)
+#if defined(SLINK_SP16) && defined(__thumb2__)
             uint32_t t0, t1, t2, t3;
             asm volatile (
                 "1:\n\t"
@@ -638,7 +638,7 @@ private:
         // Stream 3 cropped rows at a time (2,988 B in L1D instead of a 119.5 KiB full-frame buffer)
         // and reduce each exact 3x3 block using ((sum + 4) * 3641) >> 15 == (sum + 4) / 9 for 0..2295.
         Ink strip[3][s::crestSourceW];
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         const uint16x8_t vFour = vdupq_n_u16(4);
         const uint32x2_t vAlpha = vdup_n_u32(0xff000000u);
 #endif
@@ -649,7 +649,7 @@ private:
             data = decodeOpaqueRowSlice(data, palette, thorn::crest.w, s::crestSourceX, s::crestSourceW, strip[2]);
             Ink* dest = r.px + (s::crest.y + y) * r.w + s::crest.x;
             int x = 0;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
             for (; x + 2 <= s::crest.w; x += 2)
             {
                 const int sx = 3 * x;
@@ -738,7 +738,7 @@ private:
             img.paletteOffset ? slink_sp16_thorn_bank + img.paletteOffset : data);
         if (!img.paletteOffset) data += 1024;
         Ink strip[2][2 * compactStrip::face.w];
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         const uint32x2_t vAlpha = vdup_n_u32(0xff000000u);
 #endif
         for (int y = 0; y < to.h; ++y)
@@ -747,7 +747,7 @@ private:
             data = decodeOpaqueRowSlice(data, palette, img.w, 0, 2 * to.w, strip[1]);
             Ink* dest = r.px + (to.y + y) * r.w + to.x;
             int x = 0;
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
             for (; x + 2 <= to.w; x += 2)
             {
                 const uint32x2x2_t a0 = vld2_u32(strip[0] + 2 * x);

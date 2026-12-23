@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
 
@@ -86,7 +86,7 @@ struct Raster
                 *row = c;
             return;
         }
-#if defined(TBMPC_SP16) && defined(__ARM_NEON)
+#if defined(SLINK_SP16) && defined(__ARM_NEON)
         if (span >= 4)
         {
             const uint32x4_t vc = vdupq_n_u32 (c);

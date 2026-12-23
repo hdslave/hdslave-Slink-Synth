@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace tbmpc
+namespace slink
 {
 // --- random() and randomSeed() as the module's Teensy 3 core has them ---------------------------------------------
 // Park and Miller's "minimal standard" generator: x = 16807 x mod (2^31 - 1), by Schrage's method so 32-bit integers
@@ -594,4 +594,4 @@ private:
     uint32_t mix = 0, mixes = 0; // the mutated pattern playing (0: a seed's own), and how many there were
     uint16_t mixCells[maxSteps] {};
 };
-} // namespace tbmpc
+} // namespace slink

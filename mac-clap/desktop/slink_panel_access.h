@@ -5,7 +5,7 @@
 #include "../src/sixteen_screen.h"
 #include "../src/seed_edits.h"
 
-namespace tbmpc
+namespace slink
 {
 // Private, main-thread bridge between the desktop editor and its embedded instrument.
 inline constexpr char desktopPanelAccessId[] = "com.hdslave.slink.panel-access/6";
@@ -26,4 +26,4 @@ struct DesktopPanelAccess
     void (*endStep)(const clap_plugin_t*);
     float (*filterEnvelope)(const clap_plugin_t*);
 };
-} // namespace tbmpc
+} // namespace slink

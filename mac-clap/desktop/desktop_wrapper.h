@@ -135,7 +135,7 @@ struct DesktopPlugin
     const clap_plugin_params_t* innerParams = nullptr;
     const clap_plugin_state_t* innerState = nullptr;
     const clap_plugin_preset_load_t* innerPresetLoad = nullptr;
-    const tbmpc::DesktopPanelAccess* panel = nullptr;
+    const slink::DesktopPanelAccess* panel = nullptr;
 
     // The real host's extensions, always called with realHost.
     const clap_host_params_t* hostParams = nullptr;

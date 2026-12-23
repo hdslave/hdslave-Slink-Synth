@@ -54,11 +54,11 @@
 #include <limits>
 
 // tests/reference.cpp sees each step and gate change through this (0: a clock's step, 1: the half-step timer).
-#ifndef TBMPC_TRACE
-#define TBMPC_TRACE(what)
+#ifndef SLINK_TRACE
+#define SLINK_TRACE(what)
 #endif
 
-namespace tbmpc
+namespace slink
 {
 // A clock less than this many frames away is due now. CLAP gives the song's place in steps of 2^-31 beats, which
 // at 48 kHz is about 1e-5 frames: a clock that falls on a block's first frame could otherwise come a frame late, by
@@ -141,7 +141,7 @@ public:
     }
 
     // A parameter's value, from the frame the next render starts.
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
     [[gnu::section(".text.hot.engine_set")]]
 #endif
     void set (uint32_t id, float v)
@@ -400,7 +400,7 @@ public:
     // The host's transport at the start of a process call of `frames`. barBeats: quarter notes in a bar. The tempo is
     // held to 1 - 1000 BPM: a host's absurd tempo (0.0001, or infinite) would otherwise make the gate timers
     // overflow, or every clock due at once, forever.
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
     [[gnu::section(".text.hot.engine_transport")]]
 #endif
     void transport (bool isPlaying, double beats, double bpm, double barBeats, uint32_t frames)
@@ -455,7 +455,7 @@ public:
         renderImpl<false> (left, right, frames);
     }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     [[gnu::noinline, gnu::cold]] void renderScalar (float* left, float* right, uint32_t frames)
     {
         renderImpl<true> (left, right, frames);
@@ -506,7 +506,7 @@ private:
                     seq.halfStepPassed();
                     if (! padHasVoice) // a pad's step has the voice until the next clock
                         voice.gate (seq.gateCv > 0, seq.gateCv == Tb3po::gateAccent);
-                    TBMPC_TRACE (1);
+                    SLINK_TRACE (1);
                     continue;
                 }
                 run = std::min (run, gateOffIn);
@@ -531,7 +531,7 @@ private:
                 }
                 run = std::min (run, shortOffIn);
             }
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
             if constexpr (Scalar)
                 voice.renderScalarFallback (left, right, run, frameCount);
             else
@@ -560,7 +560,7 @@ private:
 
     static double intToDouble (int64_t v)
     {
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
         if (v >= INT32_MIN && v <= INT32_MAX)
             return static_cast<double> (int32_t (v));
 #endif
@@ -657,7 +657,7 @@ private:
             changed |= 1u << 0;
     }
 
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
     [[gnu::noinline, gnu::section(".text.hot.engine_clock")]]
 #else
     [[gnu::noinline]]
@@ -690,7 +690,7 @@ private:
             const double length = swung() ? clockBeat (k + 1) - clockBeat (k) : stepBeats();
             gateOffIn = (uint32_t) std::clamp (std::floor ((double) knob[ParamId::gate] * length / perFrame), 1.0, 4.0e9);
         }
-        TBMPC_TRACE (0);
+        SLINK_TRACE (0);
     }
 
     // A step pad's step, once: its pitch at once, the gate open with its accent (or the pad's) for Gate's share of a
@@ -847,4 +847,4 @@ private:
     uint16_t shownSeed = 0;
     bool shownPlayed = false, goingBack = false;
 };
-} // namespace tbmpc
+} // namespace slink

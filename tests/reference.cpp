@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace tbmpc
+namespace slink
 {
 class Tb3po;
 }
@@ -25,13 +25,13 @@ struct Traced
     int32_t start, end, gate;
 };
 static std::vector<Traced> traced;
-static void trace (int what, uint64_t frame, const tbmpc::Tb3po& seq);
-#define TBMPC_TRACE(what) trace (what, frameCount, seq)
+static void trace (int what, uint64_t frame, const slink::Tb3po& seq);
+#define SLINK_TRACE(what) trace (what, frameCount, seq)
 
 #include "applet.h"
 #include "engine.h"
 
-static void trace (int what, uint64_t frame, const tbmpc::Tb3po& seq)
+static void trace (int what, uint64_t frame, const slink::Tb3po& seq)
 {
     traced.push_back ({ what, frame, seq.currentStep(), seq.slideStart, seq.slideEnd, seq.gateCv });
 }
@@ -41,19 +41,19 @@ namespace
 int failures = 0, checks = 0;
 #define CHECK(c) do { ++checks; if (! (c)) { ++failures; if (failures < 40) std::printf ("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
 
-using tbmpc::Tb3po;
+using slink::Tb3po;
 
 void testRandom()
 {
     // Park and Miller (1988): from 1, the 10,000th value is 1043618065.
-    tbmpc::TeensyRandom r;
+    slink::TeensyRandom r;
     r.randomSeed (1);
     int32_t x = 0;
     for (int i = 0; i < 10000; ++i)
         x = r.next();
     CHECK (x == 1043618065);
     // A state of 0 starts from 123459876; randomSeed(0) changes nothing.
-    tbmpc::TeensyRandom a, b;
+    slink::TeensyRandom a, b;
     b.randomSeed (123459876);
     a.randomSeed (0);
     CHECK (a.next() == b.next());
@@ -70,28 +70,28 @@ void testRandom()
 
 void testQuantizer()
 {
-    tbmpc::Quantizer q;
+    slink::Quantizer q;
     q.init();
-    q.configure (tbmpc::scaleTable[0]); // Semitone
+    q.configure (slink::scaleTable[0]); // Semitone
     CHECK (q.lookup (64) == 0 && q.lookup (76) == 1536 && q.lookup (65) == 128 && q.lookup (53) == -1408);
     // An index exactly an octave below 64 reads past the scale: with nothing there yet, 0, so two octaves down.
     CHECK (q.lookup (52) == -3072);
     // A longer scale first leaves its notes there: 16 notes (16ED), then Semitone; index 52 reads the 16-note
     // scale's 13th note.
     int sixteen = -1;
-    for (int i = 0; i < tbmpc::scaleCount; ++i)
-        if (tbmpc::scaleTable[i].count == 16 && sixteen < 0)
+    for (int i = 0; i < slink::scaleCount; ++i)
+        if (slink::scaleTable[i].count == 16 && sixteen < 0)
             sixteen = i;
     CHECK (sixteen >= 0);
-    tbmpc::Quantizer r;
+    slink::Quantizer r;
     r.init();
-    r.configure (tbmpc::scaleTable[sixteen]);
-    r.configure (tbmpc::scaleTable[0]);
-    CHECK (r.lookup (52) == tbmpc::scaleTable[sixteen].notes[12] - 3072);
+    r.configure (slink::scaleTable[sixteen]);
+    r.configure (slink::scaleTable[0]);
+    CHECK (r.lookup (52) == slink::scaleTable[sixteen].notes[12] - 3072);
     // Process: C# in Ionian goes down to C (a tie keeps the lower note); E stays E; a semitone scale is exact.
-    tbmpc::Quantizer ionian;
+    slink::Quantizer ionian;
     ionian.init();
-    ionian.configure (tbmpc::scaleTable[1]);
+    ionian.configure (slink::scaleTable[1]);
     CHECK (ionian.process (128, 0, 0) == 0);
     CHECK (ionian.process (512, 0, 0) == 512);
     q.init();
@@ -126,17 +126,17 @@ struct Module
 void testPatterns()
 {
     std::vector<uint32_t> seeds { 0, 1, 2, 3, 255, 256, 0x303, 12345, 0x7fff, 0x8000, 65534, 65535 };
-    tbmpc::TeensyRandom pick;
+    slink::TeensyRandom pick;
     pick.randomSeed (99);
     for (int i = 0; i < 120; ++i)
         seeds.push_back (pick.below (65536));
     int sixteen = -1, four = -1;
-    for (int i = 0; i < tbmpc::scaleCount; ++i)
+    for (int i = 0; i < slink::scaleCount; ++i)
     {
-        if (tbmpc::scaleTable[i].count == 16 && sixteen < 0) sixteen = i;
-        if (tbmpc::scaleTable[i].count == 4 && four < 0) four = i;
+        if (slink::scaleTable[i].count == 16 && sixteen < 0) sixteen = i;
+        if (slink::scaleTable[i].count == 4 && four < 0) four = i;
     }
-    const int scales[] = { 0, 1, 6, tbmpc::appletDefaultScale, 13, sixteen, four };
+    const int scales[] = { 0, 1, 6, slink::appletDefaultScale, 13, sixteen, four };
     int compared = 0, same = 0;
     for (uint32_t seed : seeds)
         for (int density = 0; density <= 14; ++density)
@@ -152,7 +152,7 @@ void testPatterns()
                     m.tick();
                 Tb3po port;
                 port.start (7);
-                port.setScale (tbmpc::scaleFromVersion2 (scale));
+                port.setScale (slink::scaleFromVersion2 (scale));
                 port.setDensity (density);
                 port.setSeed ((uint16_t) seed);
                 port.setLocked (true);
@@ -176,7 +176,7 @@ struct Change
 {
     int atStep;
     std::function<void (Module&)> module;
-    std::function<void (tbmpc::Engine&)> engine;
+    std::function<void (slink::Engine&)> engine;
 };
 
 struct Run
@@ -199,7 +199,7 @@ Run run (int clocks, uint16_t seed, int steps, int resetMode, const std::vector<
     m.app.seed = seed;
     m.app.lock_seed = 1;
     m.app.num_steps = (uint8_t) steps;
-    m.scale (tbmpc::appletDefaultScale);
+    m.scale (slink::appletDefaultScale);
     int lastStepTick = -1;
     int32_t gateWas = m.app.curr_gate_cv;
     const int endTick = t0 + clocks * ticksPerStep;
@@ -237,16 +237,16 @@ Run run (int clocks, uint16_t seed, int steps, int resetMode, const std::vector<
     }
 
     // The engine.
-    tbmpc::Engine e;
-    float values[tbmpc::paramCount];
-    for (uint32_t i = 0; i < tbmpc::paramCount; ++i)
-        values[i] = tbmpc::paramTable[i].def;
+    slink::Engine e;
+    float values[slink::paramCount];
+    for (uint32_t i = 0; i < slink::paramCount; ++i)
+        values[i] = slink::paramTable[i].def;
     e.start (values);
     e.prepare (rate, 128);
-    e.set (tbmpc::ParamId::seedMode, 1.0f);
-    e.set (tbmpc::ParamId::seed, (float) (uint16_t) (seed + engineSeedOffset));
-    e.set (tbmpc::ParamId::steps, (float) steps);
-    e.set (tbmpc::ParamId::reset, resetMode > 0 ? 1.0f : 0.0f); // 1 Bar or Play
+    e.set (slink::ParamId::seedMode, 1.0f);
+    e.set (slink::ParamId::seed, (float) (uint16_t) (seed + engineSeedOffset));
+    e.set (slink::ParamId::steps, (float) steps);
+    e.set (slink::ParamId::reset, resetMode > 0 ? 1.0f : 0.0f); // 1 Bar or Play
     traced.clear();
     std::vector<float> l (128), r (128);
     const uint64_t endFrame = (uint64_t) clocks * framesPerStep;
@@ -307,7 +307,7 @@ bool sameSteps (const Run& r, bool print)
 
 void testRuns()
 {
-    using namespace tbmpc;
+    using namespace slink;
     auto encoder = [] (int cursor, int moves) {
         return [cursor, moves] (Module& m) {
             m.app.cursor = cursor;
@@ -330,13 +330,13 @@ void testRuns()
         { 111, [] (Module& m) { m.hw.inputs[0] = -7 * 128; }, [] (Engine& e) { e.set (ParamId::transpose, -7.0f); } },
         { 124, [] (Module& m) { m.scale (1); m.app.density_encoder = 14; }, [] (Engine& e) { e.set (ParamId::scale, 1.0f); e.set (ParamId::density, 7.0f); } },
         { 140, [] (Module& m) { m.app.octave_offset = 2; m.hw.inputs[0] = 0; }, [] (Engine& e) { e.set (ParamId::octave, 2.0f); e.set (ParamId::transpose, 0.0f); } },
-        { 152, [] (Module& m) { m.scale (tbmpc::appletDefaultScale); m.app.root = 0; }, [] (Engine& e) { e.set (ParamId::scale, (float) tbmpc::appletDefaultScale); e.set (ParamId::root, 0.0f); } },
+        { 152, [] (Module& m) { m.scale (slink::appletDefaultScale); m.app.root = 0; }, [] (Engine& e) { e.set (ParamId::scale, (float) slink::appletDefaultScale); e.set (ParamId::root, 0.0f); } },
     };
     int good = 0, total = 0;
     bool slides = true;
     long stepsSeen = 0, slidesSeen = 0, upSlides = 0, gateChanges = 0, accentsSeen = 0;
     std::vector<uint16_t> seeds { 0x303, 1, 12345, 0xbeef, 0x5a17, 0xffff, 0 };
-    tbmpc::TeensyRandom pick;
+    slink::TeensyRandom pick;
     pick.randomSeed (5);
     for (int i = 0; i < 25; ++i)
         seeds.push_back ((uint16_t) pick.below (65536));
@@ -377,7 +377,7 @@ void testRuns()
 // Play landing between bar resets places the pattern as if it had run from the last one.
 void testPlacement()
 {
-    using namespace tbmpc;
+    using namespace slink;
     auto firstSteps = [] (double fromBeats, int resetMode, int steps) {
         Engine e;
         float values[paramCount];
@@ -417,10 +417,10 @@ void testMinorScales()
     constexpr int semitones[][7] = {{0, 2, 3, 5, 7, 8, 11}, {0, 2, 3, 5, 7, 9, 11}};
     for (int i = 0; i < 2; ++i)
     {
-        tbmpc::Quantizer q;
+        slink::Quantizer q;
         q.init();
-        q.configure (tbmpc::scaleTable[0]); // Leave pitches behind from a longer scale.
-        q.configure (tbmpc::scaleTable[12 + i]);
+        q.configure (slink::scaleTable[0]); // Leave pitches behind from a longer scale.
+        q.configure (slink::scaleTable[12 + i]);
         for (int degree = 0; degree < 7; ++degree)
             CHECK (q.lookup (64 + degree) == semitones[i][degree] * 128);
         CHECK (q.lookup (71) == 1536);

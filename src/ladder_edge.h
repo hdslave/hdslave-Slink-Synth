@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace tbmpc
+namespace slink
 {
 inline float softClip (float x);
 
@@ -74,4 +74,4 @@ inline float polyBlep (float t, float dt, float direction, LadderEdge& edge)
     }
     return 0.0f;
 }
-} // namespace tbmpc
+} // namespace slink

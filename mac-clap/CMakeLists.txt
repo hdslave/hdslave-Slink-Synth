@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(tb_mpc_3p0_mac_clap LANGUAGES C CXX)
+project(slink_mac_clap LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -12,11 +12,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CLAP_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/../third_party/clap/include")
 set(DESKTOP_DIR "${CMAKE_SOURCE_DIR}/desktop")
 set(TARGET_NAME "Slink")
-set(SLUG "tb_mpc_3p0")
+set(SLUG "slink")
 
 # Compile inner plugin DSP/screen with clap_entry renamed to hdslave_inner_clap_entry
 add_library(${SLUG}_inner OBJECT
-    "${CMAKE_SOURCE_DIR}/src/tbmpc.cpp"
+    "${CMAKE_SOURCE_DIR}/src/slink.cpp"
 )
 target_compile_definitions(${SLUG}_inner PRIVATE clap_entry=hdslave_inner_clap_entry SLINK_DESKTOP=1 CLAP_EXPORT=)
 target_include_directories(${SLUG}_inner PRIVATE
@@ -90,7 +90,7 @@ list(APPEND SHELL_SRCS "${BANK_SRC}")
 # The bundle, the CLAP descriptor and the VST3 class advertise the same desktop version.
 set(VERSION_HEADER "${CMAKE_SOURCE_DIR}/src/params.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_HEADER}")
-file(STRINGS "${VERSION_HEADER}" VERSION_LINE REGEX "^#define TBMPC_VERSION")
+file(STRINGS "${VERSION_HEADER}" VERSION_LINE REGEX "^#define SLINK_VERSION")
 string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" DESKTOP_VERSION "${VERSION_LINE}")
 
 # One instrument and editor in a plug-in module. Hosts may load the CLAP and the VST3 in one process, so each

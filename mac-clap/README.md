@@ -105,7 +105,7 @@ cd mac-clap
 ./install-macos.sh
 ```
 
-`install-macos.sh` builds, ad-hoc signs, tests, and installs `Slink.clap` to `/Library/Audio/Plug-Ins/CLAP/` (pass `--user` to install to `~/Library/Audio/Plug-Ins/CLAP/`). When upgrading an existing installation, the installer keeps the old bundle filename for project recall. Quit and reopen the host after installing.
+`install-macos.sh` builds, ad-hoc signs, tests, and installs `Slink.clap` to `/Library/Audio/Plug-Ins/CLAP/` (pass `--user` to install to `~/Library/Audio/Plug-Ins/CLAP/`). It replaces a `TB-MPC-3-P-0.clap` from an earlier version, which is the same plug-in under its old file name. The plug-in ID has not changed. Quit and reopen the host after installing.
 
 ## Build CLAP (Windows x64)
 

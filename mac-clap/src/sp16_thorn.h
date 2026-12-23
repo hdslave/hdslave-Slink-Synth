@@ -7,7 +7,7 @@ const unsigned char* desktopThornBank();
 #else
 extern "C" const unsigned char slink_sp16_thorn_bank[];
 #endif
-namespace tbmpc::sp16
+namespace slink::sp16
 {
 class ThornPage
 {

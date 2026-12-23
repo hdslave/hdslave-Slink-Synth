@@ -4,7 +4,7 @@
 #include "page.h"
 #include <iterator>
 
-namespace tbmpc::layout
+namespace slink::layout
 {
 inline constexpr hdui::Field performance[] = {
     { ParamId::cutoff, "CUTOFF" }, { ParamId::resonance, "RESONANCE" }, { ParamId::envMod, "ENV MOD" },
@@ -33,4 +33,4 @@ inline constexpr hdui::Field clock[] = {
 inline constexpr hdui::Group groups[] = {
     { "PATTERN", nullptr, 0 }, { "VOICE", voice, int (std::size (voice)) }, { "TONE", tone, int (std::size (tone)) }, { "SEQUENCER", sequencer, 13 }, { "CLOCK", clock, int (std::size (clock)) },
 };
-} // namespace tbmpc::layout
+} // namespace slink::layout

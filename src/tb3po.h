@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace tbmpc
+namespace slink
 {
 // --- random() and randomSeed() as the module's Teensy 3 core has them ---------------------------------------------
 // Park and Miller's "minimal standard" generator: x = 16807 x mod (2^31 - 1), by Schrage's method so 32-bit integers
@@ -47,7 +47,7 @@ public:
         if (n == 0)
             return 0u;
         const uint32_t x = (uint32_t) next(); // strictly in [1, 2^31 - 2]
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
         // Exact floor(x / n) within 1 for x < 2^31: q = (x * floor((2^32-1)/n)) >> 32, then 1 subtract.
         static constexpr uint32_t recip[33] = {
             0u, 0xffffffffu, 0x7fffffffu, 0x55555555u, 0x3fffffffu, 0x33333333u, 0x2aaaaaaau, 0x24924924u,
@@ -173,7 +173,7 @@ public:
     int32_t lookup (int32_t index) const
     {
         index -= 64;
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
         // count is in 1..16 and |index| <= 64 (|index| * count <= 1024 << 2^32): exact ceil(2^32 / count) LUT.
         static constexpr uint32_t recip[17] = {
             0u, 0u, 0x80000000u, 0x55555556u, 0x40000000u, 0x33333334u, 0x2aaaaaabu, 0x24924925u,
@@ -683,4 +683,4 @@ private:
     TeensyRandom random;
     Quantizer quantizer;
 };
-} // namespace tbmpc
+} // namespace slink

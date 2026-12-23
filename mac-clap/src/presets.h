@@ -7,7 +7,7 @@
 
 #include <cstring>
 
-namespace tbmpc
+namespace slink
 {
 struct PresetValue
 {
@@ -57,18 +57,18 @@ constexpr PresetValue wireSquare[] = {
 };
 } // namespace presetValues
 
-#define TBMPC_PRESET(name, key, list) Preset { name, key, list, (uint32_t) (sizeof (list) / sizeof (list[0])) }
+#define SLINK_PRESET(name, key, list) Preset { name, key, list, (uint32_t) (sizeof (list) / sizeof (list[0])) }
 inline const Preset presetTable[] = {
     Preset { "Default", "default", nullptr, 0 },
-    TBMPC_PRESET ("Acid Line", "acid-line", presetValues::acidLine),
-    TBMPC_PRESET ("Root Pulse", "root-pulse", presetValues::rootPulse),
-    TBMPC_PRESET ("Square Lead", "square-lead", presetValues::squareLead),
-    TBMPC_PRESET ("Dub Steps", "dub-steps", presetValues::dubSteps),
-    TBMPC_PRESET ("Note Bass", "note-bass", presetValues::noteBass),
-    TBMPC_PRESET ("Velvet Saw Alt", "velvet-saw", presetValues::velvetSaw),
-    TBMPC_PRESET ("Wire Square Alt", "wire-square", presetValues::wireSquare),
+    SLINK_PRESET ("Acid Line", "acid-line", presetValues::acidLine),
+    SLINK_PRESET ("Root Pulse", "root-pulse", presetValues::rootPulse),
+    SLINK_PRESET ("Square Lead", "square-lead", presetValues::squareLead),
+    SLINK_PRESET ("Dub Steps", "dub-steps", presetValues::dubSteps),
+    SLINK_PRESET ("Note Bass", "note-bass", presetValues::noteBass),
+    SLINK_PRESET ("Velvet Saw Alt", "velvet-saw", presetValues::velvetSaw),
+    SLINK_PRESET ("Wire Square Alt", "wire-square", presetValues::wireSquare),
 };
-#undef TBMPC_PRESET
+#undef SLINK_PRESET
 constexpr uint32_t presetCount = sizeof (presetTable) / sizeof (presetTable[0]);
 
 inline const Preset* findPreset (const char* key)
@@ -93,4 +93,4 @@ inline void presetValuesOf (const Preset& preset, float* out)
             out[index] = clampParam (paramTable[index], preset.values[n].value);
     }
 }
-} // namespace tbmpc
+} // namespace slink

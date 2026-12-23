@@ -20,7 +20,7 @@
 #include <cstring>
 #include <new>
 
-namespace tbmpc
+namespace slink
 {
 namespace
 {
@@ -28,7 +28,7 @@ const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEA
 
 const clap_plugin_descriptor descriptor {
     CLAP_VERSION, "com.hdslave.tb-mpc-3-p-0", "hdslave Slink", "hdslave", "https://github.com/hdslave/hdslave-Slink-Synth",
-    "", "", TBMPC_VERSION,
+    "", "", SLINK_VERSION,
     "A 303-style bass voice (saw or square, diode ladder, accent and slide) played by a port of the TB-3PO random acid "
     "sequencer, in time with the host",
     features,
@@ -983,11 +983,11 @@ void screenControls (const void* plugin, uint32_t ids[3])
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
 
 } // namespace
-} // namespace tbmpc
+} // namespace slink
 
 #include "tiles.h"
 
-namespace tbmpc
+namespace slink
 {
 namespace
 {
@@ -1161,6 +1161,6 @@ const void* entryFactory (const char* id)
     return nullptr;
 }
 } // namespace
-} // namespace tbmpc
+} // namespace slink
 
-extern "C" const clap_plugin_entry clap_entry { CLAP_VERSION, tbmpc::entryInit, tbmpc::entryDeinit, tbmpc::entryFactory };
+extern "C" const clap_plugin_entry clap_entry { CLAP_VERSION, slink::entryInit, slink::entryDeinit, slink::entryFactory };

@@ -15,11 +15,11 @@
 
 #include "lfo.h"
 
-#ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.9.33"
+#ifndef SLINK_VERSION
+#define SLINK_VERSION "0.9.33"
 #endif
 
-namespace tbmpc
+namespace slink
 {
 namespace ParamId
 {
@@ -226,7 +226,7 @@ inline float cutoffEdgeRatio (int filter, float resonance, float spreadOctaves)
     const double half = best * 0.5;
     if (i + step < 0 || i + step >= points)
         return remember ((float) at (i));
-#if defined(TBMPC_SP16) && defined(__arm__)
+#if defined(SLINK_SP16) && defined(__arm__)
     // Geometric-mean bisection uses hardware vsqrt.f64 instead of 41 soft-float libm exp() calls.
     double insideW = at (i), outsideW = at (i + step);
     for (int n = 0; n < 40; ++n)
@@ -307,7 +307,7 @@ constexpr float accentVelocity = 100.0f / 127.0f;
 // 0 V is C2: in Mode: Notes, MIDI note 36 (C2) plays the pitch the sequencer's 0 V does.
 constexpr int noteAtZeroVolts = 36;
 // Mode: Sequence: the step pads.
-//   hdslaveOS (the drum map in tbmpc.cpp: pads A01 - A16 send 36 - 51 whatever the track's octave, key or scale, and
+//   hdslaveOS (the drum map in slink.cpp: pads A01 - A16 send 36 - 51 whatever the track's octave, key or scale, and
 //   - / + move the bank, B = 52 - 67, C = 68 - 83, D = 84 - 99): every key is a pad. Its slot, (key - 36) mod 16,
 //   is the step it plays (steps 1 - 16), and its bank, floor ((key - 36) / 16) held to -2 .. +3, an octave up or down
 //   a bank (padOf): A - D are 0, +1, +2, +3 octaves. No key transposes: the Transpose knob does. Steps 17 - 32 are the
@@ -315,7 +315,7 @@ constexpr int noteAtZeroVolts = 36;
 //   SP-16 (a track's pitch 0 is 60): notes 60 .. 60 + max (16, Steps) - 1 play steps 1 .. (its panel auditions any of
 //   the 32 steps so), any other key transposes the pattern by its distance from 60 while it is held, and Mode: Notes is
 //   chromatic.
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 constexpr int firstStepPad = 60;
 constexpr bool padBanks = false;
 #else
@@ -421,7 +421,7 @@ inline float clampParam (const Param& p, float v)
     return p.kind == Kind::continuous ? v : std::round (v);
 }
 
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
 namespace fmt
 {
 inline void writeText (char* dst, uint32_t size, const char* src)
@@ -534,7 +534,7 @@ inline void writeHex4 (char* dst, uint32_t size, unsigned v)
 inline void formatParam (const Param& p, float v, char* text, uint32_t size, const TextContext& context = {})
 {
     v = clampParam (p, v);
-#ifdef TBMPC_SP16
+#ifdef SLINK_SP16
     switch (p.unit)
     {
         case Unit::semitones: fmt::writeFixed (text, size, (double) v, 2, true, " st"); break;
@@ -677,4 +677,4 @@ inline bool parseParam (const Param& p, const char* text, float& v, const TextCo
     v = clampParam (p, v);
     return true;
 }
-} // namespace tbmpc
+} // namespace slink

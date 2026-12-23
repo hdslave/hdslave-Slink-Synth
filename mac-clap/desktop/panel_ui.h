@@ -68,7 +68,7 @@ class PanelUI
     };
     std::array<Reading, id::count> readings_{};
     std::array<int, id::count> paramIndex_{};
-    tbmpc::PatternView pattern_{};
+    slink::PatternView pattern_{};
     uint32_t lastLearn_ = CLAP_INVALID_ID;
     int w_ = kDefaultGuiWidth, h_ = kDefaultGuiHeight, scale_ = 1;
     bool visible_ = false, dirty_ = true, fine_ = false, motion_ = true, localPlay_ = false;
@@ -91,7 +91,7 @@ class PanelUI
     Rect glowBounds_{};
     Rect paintEnvelope();
     bool axisLocked(int plot, int axis) const { return isLfoPlot(plot) && locked_[plot - pitchPlot][axis]; }
-    tbmpc::sp16::StepLane dragLane_ = tbmpc::sp16::StepLane::number;
+    slink::sp16::StepLane dragLane_ = slink::sp16::StepLane::number;
     bool moved_ = false;
     float downX_ = 0, downY_ = 0;
     double start_ = 0, wheelAccum_ = 0;
