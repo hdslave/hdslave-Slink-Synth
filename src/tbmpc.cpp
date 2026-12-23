@@ -601,7 +601,7 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
     if (fromAudio)
     {
         playing.seed=seed;
-        playing.mix=seed==seq.playingSeed() ? seq.mutated() : 0;
+        playing.mix=seq.mutated();
         if (!bank.kept(playing.mix)) seq.asEdits(playing.mixCells,playing.seedPitch);
     }
     const auto& score=fromAudio ? playing : editTargetPattern(p);
@@ -610,7 +610,7 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
     {
         if (sp16::StepEdits::pitch(cell)==next) return;
     }
-    else if (!fromAudio || seed==seq.playingSeed())
+    else
     {
         uint32_t flags;
         if (fromAudio)

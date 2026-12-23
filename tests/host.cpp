@@ -2599,6 +2599,35 @@ void testEditWhileWaiting()
     CHECK (ignored == 0);
     CHECK (made == 0);
     if (ignored || made) std::printf ("  Density turned while stopped, then a step switch: %d of %d ignored, %d edits of nothing\n", ignored, tried / 2, made);
+
+    // A project just loaded waits so too: the values its steps have, sent back before a block has run, are no edits.
+    Instance from;
+    from.setup ({ { "Seed Mode", 0 }, { "Seed", 777 }, { "Steps", 32 } });
+    const auto project = writeState (from);
+    int locks = 0;
+    for (clap_id k = 1; k < 128; k += 5)
+    {
+        if (k % 4 == 0) continue;
+        struct Reader { const std::vector<uint8_t>& bytes; size_t pos; } reader { project, 0 };
+        clap_istream in { &reader, [] (const clap_istream* s, void* to, uint64_t n) -> int64_t {
+            auto& data = *static_cast<Reader*> (s->ctx);
+            const size_t size = std::min<size_t> (n, data.bytes.size() - data.pos);
+            std::memcpy (to, data.bytes.data() + data.pos, size);
+            data.pos += size;
+            return (int64_t) size;
+        } };
+        Instance a;
+        CHECK (a.state->load (a.plugin, &in));
+        double v = 0;
+        CHECK (a.params->get_value (a.plugin, 0x1600 + k, &v));
+        Events e;
+        OutEvents out;
+        e.param (0, 0x1600 + k, v);
+        a.params->flush (a.plugin, &e.in, &out.out);
+        a.plugin->on_main_thread (a.plugin);
+        locks += a.value ("Seed Mode") != 0.0;
+    }
+    CHECK (locks == 0);
 }
 
 void testMpcStepPage(const std::string& folder)
