@@ -2668,6 +2668,16 @@ void testNoteAddresses()
         CHECK (peak (played, 4096, 8192) > 0.01f);
         CHECK (peak (played, 14000, 16000) < 1e-4f);
     }
+    // A key sent again under a new id strikes as one sent again without: both envelopes start over (testRepeatedNotes).
+    // The older note's off is heard by nobody, the newer one's ends the sound. Before 0.9.33 the two ran together.
+    {
+        const Patch envelopes { { "Mode", 1.0 }, { "Cutoff", 0.2 }, { "Resonance", 0.3 }, { "Env Mod", 0.9 }, { "Decay", 0.5 } };
+        const Hit first { 0, CLAP_EVENT_NOTE_ON, 48, 0.6, 1 }, again { 19200, CLAP_EVENT_NOTE_ON, 48, 1.0, 2 };
+        const Hit firstOff { 25000, CLAP_EVENT_NOTE_OFF, 48, 0.0, 1 }, againOff { 38400, CLAP_EVENT_NOTE_OFF, 48, 0.0, 2 };
+        const auto repeated = playHits (envelopes, { first, again, firstOff, againOff }, 48000);
+        CHECK (repeated == playHits (envelopes, { noteOnAt (0, 48), noteOnAt (19200, 48, 1.0), noteOffAt (38400, 48) }, 48000));
+        CHECK (peak (repeated, 19200, 24000) > 1.5f * peak (repeated, 14400, 19200) && peak (repeated, 46000, 48000) < 1e-4f);
+    }
     // Raw MIDI and CLAP address the same voice. Only an off or choke on its channel releases it.
     const Hit midiOn = midiAt (0, 0x92, 60, 100);
     const Hit otherOff = midiAt (2048, 0x83, 60, 0);
@@ -6031,6 +6041,85 @@ void testSp16TransposeKey()
             }
 }
 
+// Mode: Notes, driven as a host's sequencer drives it: what is sent is what sounds.
+void testSp16NoteStreams()
+{
+    constexpr uint32_t step = 6000;
+    const auto patch = linePatch ({ { "Mode", 1 }, { "Slide Time", 1.0 } });
+    // Notes that meet (the off on the next one's frame, before it): each strikes at its own pitch, with no slide.
+    const int line[] { 48, 60, 55, 55, 72, 43, 52, 64, 36, 67 };
+    for (const bool ids : { false, true })
+    {
+        std::vector<Hit> hits;
+        int n = 0;
+        for (const int key : line)
+        {
+            hits.push_back (onId (uint64_t (n) * step, key, ids ? 100 + n : -1));
+            hits.push_back (offId (uint64_t (n + 1) * step, key, ids ? 100 + n : -1));
+            ++n;
+        }
+        std::stable_sort (hits.begin(), hits.end(), [] (const Hit& a, const Hit& b) {
+            return a.frame != b.frame ? a.frame < b.frame : a.type == CLAP_EVENT_NOTE_OFF && b.type == CLAP_EVENT_NOTE_ON;
+        });
+        const auto played = playHits (patch, hits, uint32_t (n + 1) * step, from120);
+        for (int i = 0; i < n; ++i)
+            CHECK (pitched (played, size_t (i) * step + 100, size_t (i + 1) * step - 100, keyHz (line[i]), "line note", i));
+        CHECK (loudest (played, size_t (n) * step + 3000, played.size()) < 1e-4f);
+    }
+    // An arpeggio of half-length notes over three octaves, each under an id of its own.
+    {
+        const int chord[] { 48, 52, 55, 59 };
+        std::vector<Hit> hits;
+        for (int i = 0; i < 16; ++i)
+        {
+            const int key = chord[(i * 3) % 4] + 12 * (i % 3);
+            hits.push_back (onId (uint64_t (i) * step, key, i)), hits.push_back (offId (uint64_t (i) * step + step / 2, key, i));
+        }
+        const auto played = playHits (patch, hits, 16 * step, from120);
+        for (int i = 0; i < 16; ++i)
+        {
+            CHECK (pitched (played, size_t (i) * step + 100, size_t (i) * step + 2900, keyHz (chord[(i * 3) % 4] + 12 * (i % 3)), "arpeggio note", i));
+            CHECK (loudest (played, size_t (i) * step + 5000, size_t (i + 1) * step) < 1e-3f);
+        }
+    }
+    // A chord on one frame: one voice, struck once at the last note's pitch, without a slide from the others. Before
+    // 0.9.33 it was heard as a glide up through the chord.
+    for (const auto& chord : { std::vector<int> { 48, 52, 55 }, std::vector<int> { 67, 48 }, std::vector<int> { 60, 48, 72, 55 } })
+    {
+        std::vector<Hit> hits, last { onId (0, chord.back(), 40), offId (step, chord.back(), 40) };
+        for (size_t i = 0; i < chord.size(); ++i)
+            hits.push_back (onId (0, chord[i], int32_t (50 + i)));
+        for (size_t i = 0; i < chord.size(); ++i)
+            hits.push_back (offId (step, chord[i], int32_t (50 + i)));
+        const auto played = playHits (patch, hits, 2 * step, from120), alone = playHits (patch, last, 2 * step, from120);
+        CHECK (std::equal (played.begin(), played.begin() + step, alone.begin()));
+        CHECK (pitched (played, 100, step - 100, keyHz (chord.back()), "chord of", int (chord.size())));
+        CHECK (loudest (played, step + 3000, 2 * step) < 1e-4f);
+        // A key played later, over the chord, slides as ever.
+        hits.insert (hits.begin() + long (chord.size()), onId (3000, 41, 60));
+        const auto over = playHits (patch, hits, 2 * step, from120);
+        CHECK (std::fabs (frequency (over, 3000, 3700) / keyHz (41) - 1.0) > 0.012);
+    }
+    // The same key again under a new id while the first is held (SPEC 4.4): it strikes, and each ends with its own off.
+    for (const int other : { -1, 43 })
+    {
+        std::vector<Hit> hits { onId (0, 48, 1) }, struck { onId (0, 48, 1) };
+        if (other >= 0)
+            hits.push_back (onId (2000, other, 9)), struck.push_back (onId (2000, other, 9)), struck.push_back (offId (step, other, 9));
+        struck.push_back (offId (step, 48, 1));
+        for (auto* list : { &hits, &struck })
+            list->push_back (onId (step, 48, 2));
+        hits.push_back (offId (step + 1500, 48, 1));
+        const auto played = playHits (patch, hits, 3 * step, from120), expected = playHits (patch, struck, 3 * step, from120);
+        CHECK (played == expected);
+        hits.push_back (offId (2 * step, 48, 2));
+        const auto ended = playHits (patch, hits, 3 * step, from120);
+        CHECK (pitched (ended, step + 100, 2 * step - 100, keyHz (48), "repeat over", other));
+        if (other < 0)
+            CHECK (loudest (ended, 2 * step + 3000, 3 * step) < 1e-4f);
+    }
+}
+
 // What a host's own pattern generator sends lands on step pads and transposing keys alike. The pattern is itself again
 // after the last off, and a pattern that Mutate changes at every bar goes on doing so with keys played over it.
 void testSp16GeneratedNotes()
@@ -6162,6 +6251,7 @@ int main (int argc, char** argv)
         testCleanAttackAndShortNotes();
         testSp16Keys();
         testSp16TransposeKey();
+        testSp16NoteStreams();
         testSp16GeneratedNotes();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);

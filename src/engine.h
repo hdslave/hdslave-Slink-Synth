@@ -19,7 +19,9 @@
 //   Mode: Notes: MIDI notes play the voice instead of TB-3PO (whose count goes on, unheard, so switching back lands
 //     in time): a note over a held one glides to it with the 303's glide and keeps the gate open, a velocity of 100
 //     or more accents, and letting go of the newest note goes back to the one still held. A key played again while
-//     held is a new note, as if let go first (it strikes again, or glides over another key still held). The note
+//     held is a new note, as if let go first (it strikes again, or glides over another key still held); played again
+//     with a note id of its own it always strikes, and each of the two ends with its own off. SP-16: the notes of a
+//     chord, all on one frame, are one strike at the last one's pitch, with no glide between them. The note
 //     sounding let go on the frame it was played (struck, or glided to), before a sample of it sounded, keeps the
 //     voice for shortGateFrames, as if its off came then: keys let go in that time leave it alone, and at its end the
 //     voice goes to the newest key still held, or the gate shuts. A choke of it ends it at once; All Notes Off, All
@@ -121,6 +123,7 @@ public:
         clockedReset = false;
         held = 0;
         followHeldKey();
+        struckAt = -1;
         padWanted = padHasVoice = padOffPending = false;
         shortOffPending = false;
     }
@@ -239,7 +242,13 @@ public:
         // the mono voice's last-note priority stack so either can be released independently.
         release (address, true);
         shortOffPending = false;
-        const bool legato = held > 0;
+        // It strikes unless another note is held. The same key still held under another id is no reason to glide: the
+        // host played it again. Nor, on SP-16, is a note of the same chord that struck on this very frame.
+        const bool again = std::any_of (heldNotes, heldNotes + held, [&] (const HeldNote& n) {
+            return n.address.key == key && n.address.channel == channel;
+        });
+        const bool sameChord = ! padBanks && struckAt == (int64_t) frameCount;
+        const bool legato = held > 0 && ! again && ! sameChord;
         hold ({ address, velocity >= accentVelocity - 1.0e-6f, (int64_t) frameCount });
         const int32_t cv = (key - noteAtZeroVolts) * 128;
         if (legato)
@@ -248,6 +257,7 @@ public:
         {
             voice.pitch (cv, cv);
             voice.gate (false, false); // still open (the key played again): shut on this frame, so both envelopes start over
+            struckAt = (int64_t) frameCount;
         }
         voice.gate (true, heldNotes[held - 1].accent);
     }
@@ -810,6 +820,7 @@ private:
     static constexpr int maxHeld = 16;
     HeldNote heldNotes[maxHeld];
     int held = 0;
+    int64_t struckAt = -1; // Mode: Notes: the frame the voice was last struck on by a key
     NoteAddress shortAddress;
     // Step pads (TB-3PO): the one asked for on this frame (the loudest; it plays at the next sound), and the one that
     // has the voice until the next clock (its gate open until padOffIn runs out).
