@@ -278,8 +278,8 @@ public:
     //
     // Mutate (not the applet's; 0 is the applet): with a new seed, only this share of the steps take the new seed's
     // pattern and the rest keep the one playing, so a line changes a little at each reset. Which steps change comes
-    // from the new seed, so the same seeds give the same result. The mix is no seed's own pattern: its first edit saves
-    // it as its seed's step edits (asEdits).
+    // from the new seed, so the same seeds give the same result. A step kept keeps its edit too. The mix is no seed's own
+    // pattern: its first edit saves it as its seed's step edits (asEdits).
     void reset (uint32_t entropy, float mutate = 0.0f)
     {
         if (locked || mutate <= 0.0f)
@@ -290,12 +290,15 @@ public:
             step = 0;
             return;
         }
+        if (patternDensity == 255) // a project loaded over a mix: its own pattern is the one to go on from
+            regenerate();
         const Pattern before = pattern();
         reseed (entropy);
         regenerate();
         TeensyRandom pick;
         pick.randomSeed ((uint32_t) seed + 5u); // the applet seeds passes 1 to 4: this one is its own
         const int threshold = (int) std::lround (mutate * 1000.0f);
+        kept = 0;
         for (int s = 0; s < maxSteps; ++s)
             if (pick.between (0, 1000) >= threshold)
                 restoreStep (before, s), mix = mixes + 1;
@@ -308,11 +311,14 @@ public:
     {
         uint32_t gates, slides, accents, octUps, octDowns;
         uint8_t notes[maxSteps];
+        uint16_t cells[maxSteps]; // their edits
     };
     Pattern pattern() const
     {
-        Pattern p { gates, slides, accents, octUps, octDowns, {} };
+        Pattern p { gates, slides, accents, octUps, octDowns, {}, {} };
         std::copy (notes, notes + maxSteps, p.notes);
+        for (int s = 0; s < maxSteps; ++s)
+            p.cells[s] = cellEdit (s);
         return p;
     }
 
@@ -414,13 +420,17 @@ public:
                 if (plays != seeds)
                     cell |= (2u + unsigned (plays)) << sp16::StepEdits::flagShift (lane);
             };
-            keep (sp16::StepLane::gate, gated (s), own.gated (s));
-            keep (sp16::StepLane::accent, accented (s), own.accented (s));
-            keep (sp16::StepLane::slide, slid (s), own.slid (s));
+            keep (sp16::StepLane::gate, gated (s), (own.gates >> s) & 1u);
+            keep (sp16::StepLane::accent, accented (s), (own.accents >> s) & 1u);
+            keep (sp16::StepLane::slide, slid (s), (own.slides >> s) & 1u);
             cells[s] = (uint16_t) cell;
         }
     }
-    uint16_t cellEdit(int s) const { return manual.seed == patternSeed ? manual.cells[s] : 0; }
+    uint16_t cellEdit(int s) const
+    {
+        if (mix != 0 && ((kept >> s) & 1u)) return carried[s];
+        return manual.seed == patternSeed ? manual.cells[s] : 0;
+    }
     bool gated (int s) const { return sp16::StepEdits::flag(cellEdit(s),sp16::StepLane::gate,(gates >> s) & 1u); }
     bool slid (int s) const { return sp16::StepEdits::flag(cellEdit(s),sp16::StepLane::slide,(slides >> s) & 1u); }
     bool accented (int s) const { return sp16::StepEdits::flag(cellEdit(s),sp16::StepLane::accent,(accents >> s) & 1u); }
@@ -481,6 +491,7 @@ private:
         gates = keep (gates, p.gates), slides = keep (slides, p.slides), accents = keep (accents, p.accents);
         octUps = keep (octUps, p.octUps), octDowns = keep (octDowns, p.octDowns);
         notes[s] = p.notes[s];
+        carried[s] = p.cells[s], kept |= bit;
     }
 
     void advance()
@@ -621,5 +632,8 @@ private:
     int8_t octaveOffset = 0;
     TeensyRandom random;
     Quantizer quantizer;
+    // While a mix plays: the steps it kept from the pattern before it, and their edits.
+    uint32_t kept = 0;
+    uint16_t carried[maxSteps] {};
 };
 } // namespace tbmpc

@@ -2431,6 +2431,50 @@ void testMutatedEdit (bool sp16)
         CHECK (readings (opened) == after);
         play (opened, 1.0);
         CHECK (readings (opened) == after);
+        // Back in Random, Mutate goes on from the edited pattern: a step or two of it change, in the saved project too.
+        for (Instance* one : { &a, &opened })
+        {
+            stop (*one);
+            one->setup ({ { "Seed Mode", 0 }, { "Mutate", 0.05 } });
+            CHECK (readings (*one) == after);
+            play (*one, 1.0);
+            const int moved = others (after, readings (*one), -1);
+            CHECK (moved <= 8);
+            if (moved > 8) std::printf ("  Mutate 5 %% after an edit: %d of 32 steps changed\n", moved);
+        }
+        // The project loaded over a mix of the same seed: the pads and the page have its steps, and Mutate goes on from them.
+        Instance over;
+        over.setup ({ { "Seed Mode", 0 }, { "Mutate", 0.3 }, { "Steps", 32 }, { "Density", 3 } });
+        for (int k = 0; k < 4; ++k) stop (over), play (over, 1.0);
+        stop (over);
+        const auto held = writeState (over); // its seed, no step edited
+        Instance locked;
+        load (locked, held);
+        locked.setup ({ { "Seed Mode", 1 } });
+        for (clap_id k = 0; k < 32; k += 5)
+        {
+            Events e;
+            OutEvents out;
+            e.param (0, base + 4 * k, 3.0), e.param (0, base + 4 * k + 2, 1.0);
+            locked.params->flush (locked.plugin, &e.in, &out.out);
+        }
+        locked.plugin->on_main_thread (locked.plugin);
+        const auto project = writeState (locked);
+        Instance alone;
+        load (alone, project), load (over, project);
+        stop (alone), stop (over);
+        const Steps its = readings (alone);
+        CHECK (readings (over) == its);
+        const int16_t pad = (int16_t) (36 + trial % 16);
+        auto strike = [&] (Instance& one) {
+            one.plugin->reset (one.plugin);
+            one.render (4800, 128, l, r, stoppedTransport, [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) e.note (0, CLAP_EVENT_NOTE_ON, pad, 1.0); });
+            return l;
+        };
+        CHECK (strike (over) == strike (alone));
+        over.setup ({ { "Seed Mode", 0 }, { "Mutate", 0.05 } });
+        play (over, 1.0);
+        CHECK (others (its, readings (over), -1) <= 8);
     }
     CHECK (mixed >= 20);
     mpcHost = false, pageKeys = 0;
@@ -2471,6 +2515,55 @@ void testMutatedEdit (bool sp16)
         }
     }
     CHECK (pitches && flags && again);
+
+    // Reset after reset with edits between: each step is the one that played or the new seed's own with that seed's edits,
+    // and saving such a mix changes nothing.
+    bool keeps = true, takes = true, saves = true;
+    for (uint32_t trial = 0; trial < 200; ++trial)
+    {
+        tbmpc::sp16::SeedEdits bank;
+        CHECK (bank.prepare ({}, 0));
+        tbmpc::Tb3po t;
+        t.start (trial + 1);
+        t.useStepEdits (bank);
+        t.setScale (6); // Aeolian: whole semitones, so an edit moves no pitch
+        t.setSteps (32);
+        auto same = [] (const tbmpc::Tb3po& x, const tbmpc::Tb3po& y, int s) {
+            return x.pitchOfStep (s) == y.pitchOfStep (s) && x.gated (s) == y.gated (s) && x.accented (s) == y.accented (s) && x.slid (s) == y.slid (s);
+        };
+        for (uint32_t k = 0; k < 6; ++k)
+        {
+            const uint32_t entropy = trial * 1000 + k * 77 + 5;
+            const float mutate = k % 2 ? 0.05f : 0.3f;
+            tbmpc::Tb3po next = t;
+            next.reset (entropy, mutate);
+            const uint16_t seed = next.playingSeed();
+            for (int s = (int) k; s < 32; s += 3) // edits the next seed already has
+                bank.set (seed, s, tbmpc::sp16::StepLane::gate, s & 1), bank.set (seed, s, tbmpc::sp16::StepLane::pitch, s % 5);
+            t.refreshStepEdits();
+            const tbmpc::Tb3po before = t;
+            t.reset (entropy, mutate);
+            tbmpc::Tb3po own = t;
+            own.regenerate();
+            tbmpc::TeensyRandom pick;
+            pick.randomSeed (seed + 5u);
+            for (int s = 0; s < 32; ++s)
+                if (pick.between (0, 1000) >= (int) std::lround (mutate * 1000.0f)) keeps &= same (t, before, s);
+                else takes &= same (t, own, s);
+            const tbmpc::Tb3po mix = t;
+            uint16_t cells[32];
+            int16_t pitches32[32];
+            t.asEdits (cells, pitches32);
+            if (k == 2) continue; // two resets running with no edit between
+            bank.keep (t.mutated(), seed, cells);
+            t.refreshStepEdits();
+            CHECK (t.mutated() == 0);
+            for (int s = 0; s < 32; ++s) saves &= same (t, mix, s);
+        }
+    }
+    CHECK (keeps);
+    CHECK (takes);
+    CHECK (saves);
 }
 
 void testMpcStepPage(const std::string& folder)
