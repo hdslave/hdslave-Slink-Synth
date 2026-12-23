@@ -21,7 +21,7 @@ On the five pages shown below in both themes, two narrow slices through the smil
 
 The [Null Port wordmarks](../tools/sp16_thorn/media/null-port-words.png) and [supplemental glyphs](../tools/sp16_thorn/media/null-port-glyphs.png) are the original lettering masters. The [native control sheet](../tools/sp16_thorn/media/null-port.png) contains the finished control states at the SP-16’s pixel size. After editing the sheet, run `python3 tools/sp16_thorn/pack_controls.py` with Pillow installed to rebuild the linked artwork.
 
-These six captures show the Linux ARM64 preview build of Slink 0.9.20 playing the same 16-step pattern at its native 780 × 285 resolution. Tap an image to see the lettering at full size. [Watch all six pages during playback](slink-sp16.webp)
+These six captures show the Linux ARM64 preview build of Slink 0.9.33 playing the same 16-step pattern at its native 780 × 285 resolution. Tap an image to see the lettering at full size. [Watch all six pages during playback](slink-sp16.webp), recorded with 0.9.20, before the footer had its **Sequence | Notes** switch.
 
 | Pattern | Voice |
 | --- | --- |
@@ -37,11 +37,19 @@ These six captures show the Linux ARM64 preview build of Slink 0.9.20 playing th
 
 **LFO** offers five waveforms for each of the pitch and cutoff modulators. Touch the waveform itself to select it. Touch X or Y to lock an axis for finer movement on the other. **Voice** shows the selected filter’s response, **Slide** shows gate lengths and pitch transitions, and **Clock** shows each swing offset against the straight timing grid.
 
+**Sequence | Notes** in the footer of every page says what plays the voice. Tap either key to change it. The lightning keeps the left end of its window. When the host sends a note in Sequence mode, the lit key says for a second and a half what it did: the step it played, or the semitones it moves the pattern by while it is held.
+
+| Notes mode | A key that transposes |
+| --- | --- |
+| [![Pattern in Notes mode, with the seed, Regen and scale asleep and a plate saying that the pattern is off](control-guides/sp16/notes.webp)](control-guides/sp16/notes.webp) | [![The lit Sequence key reads Key -12](slink-sp16-key.webp)](slink-sp16-key.webp) |
+
+A control that cannot be heard looks asleep and still turns. In Notes that is everything that only shapes the pattern. With a locked seed it is Mutate, which the Pattern page says while Edit has it on an encoder.
+
 On any page, **Edit** below **Regen** switches the encoders to Pattern Generation. Turn Density while stopped to preview the score, or during playback to apply the change on the next clock. Tap Edit again to resume the page’s assignments. [Complete controls and encoder assignments](../README.md#driftos)
 
 ### Compact view
 
-Slink 0.9.25 folds the artwork away when the smiley is tapped. These six captures are the same 16-step pattern as above, at 780 × 285, with the header as one strip: the SLINK wordmark and seed on one key, the crown filling its plate, then the step counter, Play, Regen, Edit and a half-size smiley.
+Slink folds the artwork away when the smiley is tapped. These six captures are the same 16-step pattern as above, at 780 × 285, with the header as one strip: the SLINK wordmark and seed on one key, the crown filling its plate, then the step counter, Play, Regen, Edit and a half-size smiley.
 
 | Pattern | Voice |
 | --- | --- |
