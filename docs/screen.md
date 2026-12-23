@@ -109,7 +109,7 @@ Voice and Tone draw the filter response in lime on a plain charcoal field. The 1
 | TONE | Slide (TB-3PO or 303), 303 Time, Filter, Peak Spread, Drive, Pitch LFO Amount, Pitch LFO Speed, Pitch LFO Shape |
 | TB-3PO | Mode, Seed Mode, Seed, Regen, Seed Back, Mutate, Density, Scale, Root, Octave, Steps, Gate, Transpose |
 | CLOCK | Clock Div, Swing, Reset, Theme |
-| STEP EDIT | Wheel selects the step. K1 sets pitch, K2 accent and K3 slide. Push toggles the gate. Shift + wheel tunes by one semitone. In Sequence mode the pads play steps 1–16. |
+| STEP EDIT | Wheel selects the step. K1 sets pitch, K2 accent and K3 slide. Push toggles the gate. Shift + wheel tunes by one semitone. In Sequence mode the pads play steps 1–16; while stopped, each of steps 17–32 plays as the wheel reaches it. |
 
 Minus from Pattern opens Step Edit directly. Plus returns to Pattern. The grid fills one row for up to 16 steps and uses two rows for longer patterns. Each step shows its note and octave. A framed cell marks the selection and the lit bar shows an enabled gate. The first edit locks the displayed seed. Each seed keeps its own edits when you switch away or reopen the project.
 

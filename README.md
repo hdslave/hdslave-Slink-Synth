@@ -175,7 +175,7 @@ for Diode and 18 dB, the band's lower edge for Twin Peak. So with Resonance at 0
 | Scale | 128 scales | Harmonic Minor and Melodic Minor Asc follow the pentatonics in 0.9.28. Starts on Gunakri, as the applet does. |
 | Root | C – B | The root, a step of the scale (a scale with fewer than 12 notes has that many roots). |
 | Octave | -3 – +3 | The octave offset (one span of the scale). |
-| Steps | 1 – 32 | The pattern's length. The pads reach steps 1 – 16; steps 17 – 32 are the sequencer's (before 0.9.0, notes 52 on played them). |
+| Steps | 1 – 32 | The pattern's length. The pads reach steps 1 – 16; steps 17 – 32 are the sequencer's and Step Edit's wheel's (before 0.9.0, notes 52 on played them). |
 | Gate | 10 – 95 % | — (new): how long a step's gate stays open, as a share of the step (50 %: the applet's half clock). A pad's step lasts as long. |
 | Transpose | ±36 semitones | CV 1, quantized to the scale from C, as the applet does with its transpose CV. Since 0.9.0 no MIDI note transposes on the MPC: every key is a step pad, and the pads leave the transposition as it is. (On SP-16, notes outside its step pads still add to it, C4 as it is.) |
 
@@ -239,8 +239,9 @@ octave above A, C two, D three.
   envelopes from the start). Two pads at once (in one block): the louder plays, once; on a tie, the later. A host's
   choke of the pad, or All Sound Off (CC 120), stops it; all notes off (CC 123) does not. All Sound Off (and a choke
   of every key) also stops a sequencer gate still sounding, slid steps included, until the next step.
-- **Steps over 16**: steps 17 – 32 play from the sequencer only. The pads stay on steps 1 – 16 in every bank, so that
-  an unnoticed − / + never moves a pad to another step.
+- **Steps over 16** have no pad: the pads stay on steps 1 – 16 in every bank, so that an unnoticed − / + never moves a
+  pad to another step. To hear steps 17 – 32 on their own, turn Step Edit's wheel while stopped: each plays as the wheel
+  reaches it.
 - **No note transposes.** The Transpose knob does.
 
 What the bank rule replaced (0.8.2 and before): in Mode: Sequence, notes 36 – 51 were the step pads, notes 52 on
@@ -330,7 +331,7 @@ instance on every page, in Edit and Stage, until Melodee restarts; projects and 
   filled block; a rest is hollow), accent (a diamond) and outgoing slide (an arrow), the playing column lit. A
   32-step pattern stacks two banks of 16. The wheel dials the seed and locks it, so the pattern you dial is kept; a stopped edit updates the score immediately. During playback the window reads PENDING until the next clock; Push is Regen;
   Seed Back is a row of SEQUENCER. K1-K3: Cutoff, Resonance, Env Mod. [docs/screen.md](docs/screen.md) has the details.
-- **STEP EDIT** opens with Minus from Pattern. Turn the wheel to select any active step, including steps 17–32. K1 sets pitch, K2 sets accent and K3 sets slide. Shift + wheel changes pitch by one semitone. Push toggles the gate. In Sequence mode the pads play steps 1–16; steps 17–32 have no pad. Plus returns to Pattern. The first edit locks a random pattern to its seed, and keeps a mutated one as it plays. Projects save these edits, and the physical pads keep their bank and octave assignments. hdslaveOS and Melodee keep Shift + Push (Back) and Shift + Minus or Plus (undo, redo) for themselves; from a host that sends them, Shift + Push is Seed Back on PATTERN and plays the selected step here while stopped, and Shift + Minus or Plus changes pitch.
+- **STEP EDIT** opens with Minus from Pattern. Turn the wheel to select any active step, including steps 17–32. K1 sets pitch, K2 sets accent and K3 sets slide. Shift + wheel changes pitch by one semitone. Push toggles the gate. In Sequence mode the pads play steps 1–16; steps 17–32 have no pad, so while stopped each plays as the wheel reaches it. Plus returns to Pattern. The first edit locks a random pattern to its seed, and keeps a mutated one as it plays. Projects save these edits, and the physical pads keep their bank and octave assignments. hdslaveOS and Melodee keep Shift + Push (Back) and Shift + Minus or Plus (undo, redo) for themselves; from a host that sends them, Shift + Push is Seed Back on PATTERN and plays the selected step here while stopped, and Shift + Minus or Plus changes pitch.
   Since 0.9.32 the MPC's **MUTE** key also toggles the gate and **ERASE** clears the step (pitch, gate, accent and slide). Slink takes the two keys on this page alone, on a host that offers them (hdslaveOS, Melodee 1.1). Not yet run on the MPC.
 - **VOICE** and **TONE**: the voice's knobs, beside the filter's response (Cutoff's reading marked). VOICE ends with the cutoff LFO. TONE ends with the pitch LFO.
 - **SEQUENCER** and **CLOCK**: SEQUENCER pairs its settings with the score. On the silver CLOCK page, Clock Div, Swing, Reset and Theme sit above a full-width score.

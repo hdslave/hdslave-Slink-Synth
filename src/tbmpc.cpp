@@ -26,6 +26,8 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <thread>
+#include <utility>
 
 namespace tbmpc
 {
@@ -137,6 +139,8 @@ struct Plugin
     std::atomic<uint64_t> framesDone { 0 };
     double sampleRate = 44100.0; // activate's rate: half a second of frames for the freshness window
     std::array<uint32_t,sp16::stepParamSlots> defaultStepBits {};
+    // Step edits that came while the page saved a mutated pattern, a bit a parameter [audio thread] (makeStepsLater).
+    struct { uint64_t rows[2] {}; uint16_t seed = 0; int16_t value[sp16::stepParamCount] {}; } stepsLater;
     PatternView uiPattern {};
     uint32_t uiPatternVersion = 1; // published versions are even
     bool recallDirty = true; // UI thread
@@ -545,10 +549,16 @@ uint16_t stepCell (const sp16::SeedEdits& bank, const PatternView& score, int st
     return bank.kept(score.mix) ? bank.cell(uint16_t(score.seed),step) : score.mixCells[step];
 }
 
-// Before a step is edited: a mutated pattern is saved whole, so the edit leaves the other steps as they play.
+// Before a step is edited: a mutated pattern is saved whole, so the edit leaves the other steps as they play. False: the
+// other thread is saving one now, every step of it.
+bool tryKeepMix (sp16::SeedEdits& bank, const PatternView& score)
+{
+    return bank.kept(score.mix) || bank.keep(score.mix,uint16_t(score.seed),score.mixCells);
+}
+// [main thread] The audio thread's save is 32 stores long: waited for.
 void keepMix (sp16::SeedEdits& bank, const PatternView& score)
 {
-    if (!bank.kept(score.mix)) bank.keep(score.mix,uint16_t(score.seed),score.mixCells);
+    while (!tryKeepMix(bank,score)) std::this_thread::yield();
 }
 
 int stepParamValue (Plugin& p, int index)
@@ -574,6 +584,9 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
     const auto lane=sp16::StepLane(int(sp16::StepLane::pitch)+stepLane(index));
     const bool pitch=lane==sp16::StepLane::pitch;
     const int next=int(std::round(std::clamp(value,pitch ? -127. : 0.,pitch ? 127. : 1.)));
+    auto& later = p.stepsLater;
+    const uint64_t row=1ull << (index&63);
+    if (fromAudio) later.rows[index>>6] &= ~row; // this one is the newer
     PatternView playing {};
     if (fromAudio)
     {
@@ -600,11 +613,33 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
             flags=stepBits(score,lane);
         if (sp16::StepEdits::flag(cell,lane,(flags>>step)&1u)==(next!=0)) return;
     }
-    keepMix(bank,score);
+    if (!fromAudio) keepMix(bank,score);
+    else if (!tryKeepMix(bank,score))
+    {
+        // The page is saving this pattern: made at the next block (applyPendingValues), or its save could cover it.
+        if (later.seed!=seed) later.rows[0]=later.rows[1]=0, later.seed=seed;
+        later.rows[index>>6] |= row;
+        later.value[index]=int16_t(next);
+        if (p.host->request_process) p.host->request_process(p.host);
+        return;
+    }
     if (!bank.set(seed,step,lane,next)) return;
     if (fromAudio) p.engine.useStepEdits(bank);
     if (bank.notification.exchange(seed,std::memory_order_acq_rel)<0)
         p.host->request_callback(p.host);
+}
+
+// [audio thread] The edits put off while the page saved a mutated pattern.
+[[gnu::noinline, gnu::cold]] void makeStepsLater (Plugin& p)
+{
+    auto& later = p.stepsLater;
+    const bool stands = p.engine.sequencer().currentSeed()==later.seed;
+    for (int word=0; word<2; ++word)
+        for (uint64_t rows=std::exchange(later.rows[word],0); stands && rows!=0; rows&=rows-1)
+        {
+            const int index=word*64+__builtin_ctzll(rows);
+            setStepParam(p,index,later.value[index],p.stepEditsRevision,true);
+        }
 }
 
 void notifyPendingStepEdit (Plugin& p);
@@ -872,12 +907,14 @@ inline void applyPendingValues(Plugin& p)
         p.engine.useStepEdits(bank);
         p.stepEditsRevision = bank.projectRevision;
         p.seenStepEditSeq = editSeq;
+        p.stepsLater.rows[0] = p.stepsLater.rows[1] = 0; // of the project before
     }
     else if (__builtin_expect (editSeq != p.seenStepEditSeq, 0))
     {
         std::atomic_thread_fence(std::memory_order_acquire); // with the count, the edits it counted
         p.seenStepEditSeq = editSeq;
         p.engine.refreshStepEdits();
+        if ((p.stepsLater.rows[0] | p.stepsLater.rows[1]) != 0) makeStepsLater(p); // the save they waited for was counted
     }
     const bool moved = p.mainChanged.load(std::memory_order_relaxed)
                     && p.mainChanged.exchange(false,std::memory_order_acquire);
@@ -1100,6 +1137,7 @@ void setAll (Plugin& p, const float* values)
         const auto& bank = p.stepEdits.audio();
         p.engine.useStepEdits(bank);
         p.stepEditsRevision = bank.projectRevision;
+        p.stepsLater.rows[0] = p.stepsLater.rows[1] = 0;
         for (uint32_t i = 0; i < paramCount; ++i)
             p.applied[i] = values[i], p.engine.set (paramTable[i].id, values[i]);
         p.engine.settle();

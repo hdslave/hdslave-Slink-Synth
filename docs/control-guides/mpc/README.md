@@ -4,7 +4,7 @@ Program acid lines with seeded patterns, individual step edits and independent p
 
 Interface version **0.9.25**. From Pattern, Plus opens Voice and Minus opens Step Edit. On a list, turn the wheel to a row. K1–K3 follow that row and the two below.
 
-The pictures and their text show 0.9.25. Its Shift + Push and Shift + Minus or Plus don't reach the page: Melodee and hdslaveOS use them for Back, undo and redo. Seed Back is a row of the Sequencer list, Shift + wheel or K1 changes a step's pitch, and the pads play steps 1–16.
+The pictures and their text show 0.9.25. Its Shift + Push and Shift + Minus or Plus don't reach the page: Melodee and hdslaveOS use them for Back, undo and redo. Seed Back is a row of the Sequencer list, Shift + wheel or K1 changes a step's pitch, the pads play steps 1–16, and while stopped each of steps 17–32 plays as Step Edit's wheel reaches it.
 
 [![Slink on MPC Sample with labeled controls](overview.webp)](overview.webp)
 

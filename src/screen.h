@@ -146,7 +146,12 @@ public:
         if (group == stepPage)
         {
             if (key == Key::wheel)
-                step = int(std::clamp<int64_t>(int64_t(selectedStep()) + amount, 0, activeSteps() - 1));
+            {
+                const int before = selectedStep();
+                step = int(std::clamp<int64_t>(int64_t(before) + amount, 0, activeSteps() - 1));
+                // Steps 17 - 32 have no pad: stopped, each is heard as the wheel reaches it.
+                if (step != before && step >= 16) out.audition = step;
+            }
             else if (key == Key::push)
             {
                 if (shift) out.audition = selectedStep();

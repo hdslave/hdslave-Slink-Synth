@@ -83,21 +83,23 @@ public:
         return true;
     }
     // A mutated pattern (Tb3po::reset; `mix` counts them) saved whole as its seed's edits, once: whichever thread edits
-    // it first writes all 32 cells as one change. While the page writes them the audio thread takes nothing.
-    void keep(uint32_t mix,uint16_t seed,const uint16_t* cells)
+    // it first writes all 32 cells as one change, and only then counts it as kept. While the page writes them the audio
+    // thread takes nothing. False: the other thread is writing one now, and an edit made meanwhile could be lost under it.
+    bool keep(uint32_t mix,uint16_t seed,const uint16_t* cells)
     {
-        writing.fetch_add(1,std::memory_order_relaxed);
+        uint32_t none=0;
+        if (!writing.compare_exchange_strong(none,1,std::memory_order_acquire,std::memory_order_relaxed)) return false;
         std::atomic_thread_fence(std::memory_order_release);
-        uint32_t last=keptMix.load(std::memory_order_relaxed);
-        while (last<mix && !keptMix.compare_exchange_weak(last,mix,std::memory_order_acq_rel,std::memory_order_relaxed)) {}
-        if (last<mix)
+        if (keptMix.load(std::memory_order_relaxed)<mix)
         {
             for (unsigned i=0;i<32;++i) __atomic_store_n(words.get()+32u*seed+i,cells[i],__ATOMIC_RELAXED);
             markSeed(seed);
+            keptMix.store(mix,std::memory_order_release);
             version.fetch_add(1,std::memory_order_release);
         }
-        writing.fetch_sub(1,std::memory_order_release);
+        writing.store(0,std::memory_order_release);
         if (projectEditSeq) projectEditSeq->fetch_add(1,std::memory_order_release);
+        return true;
     }
     bool kept(uint32_t mix) const { return keptMix.load(std::memory_order_acquire)>=mix; } // 0, no mix: always
     StepEdits forSeed(uint16_t seed) const

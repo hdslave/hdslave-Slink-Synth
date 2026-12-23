@@ -3513,6 +3513,46 @@ void testStepPads()
     }
 }
 
+// Steps 17 - 32 have no pad, and hdslaveOS keeps Shift + Push: stopped, STEP EDIT's wheel plays each as it reaches it,
+// as Shift + Push would from a host that sends it. Steps 1 - 16 stay the pads', and the song's playing is left alone.
+void testWheelAudition()
+{
+    mpcHost = true;
+    const Patch p { { "Seed Mode", 1 }, { "Seed", 0x1234 }, { "Steps", 32 }, { "Density", 7 } };
+    auto silent = [] (const std::vector<float>& x) { return std::all_of (x.begin(), x.end(), [] (float v) { return std::fabs (v) < 1e-4f; }); };
+    auto page = [&p] (const std::vector<std::array<int, 3>>& keys, const std::function<Transport (uint64_t)>& transport, double notes) {
+        Instance a;
+        a.setup (p);
+        a.setup ({ { "Mode", notes } });
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        std::vector<float> l, r;
+        a.render (64, 64, l, r, transport);
+        for (const auto& [kind, amount, shift] : keys)
+        {
+            const melodee_screen_input_t e { (uint32_t) kind, amount, (uint32_t) shift };
+            CHECK (screen->input (a.plugin, &e));
+        }
+        a.render (4800, 64, l, r, [&] (uint64_t at) { return transport (at + 64); });
+        return l;
+    };
+    using Keys = std::vector<std::array<int, 3>>;
+    const std::array<int, 3> open { SAMPLE_SCREEN_STEP, -1, 0 }, hear { SAMPLE_SCREEN_PUSH, 0, 1 };
+    auto wheel = [] (int n) { return std::array<int, 3> { SAMPLE_SCREEN_WHEEL, n, 0 }; };
+    auto playing = [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); };
+    for (int s : { 16, 17, 31 })
+    {
+        const auto heard = page (Keys { open, wheel (s) }, stoppedTransport, 0);
+        CHECK (! silent (heard));
+        CHECK (heard == page (Keys { open, wheel (s), hear }, stoppedTransport, 0));
+        CHECK (heard != page (Keys { open, wheel (s), wheel (-1), hear }, stoppedTransport, 0)); // its own pitch or accent
+        CHECK (silent (page (Keys { open, wheel (s) }, stoppedTransport, 1))); // Mode: Notes has no steps
+        CHECK (page (Keys { open, wheel (s) }, playing, 0) == page (Keys { open }, playing, 0));
+    }
+    CHECK (silent (page (Keys { open, wheel (15) }, stoppedTransport, 0)));
+    CHECK (silent (page (Keys { open, wheel (15), wheel (-3), wheel (2) }, stoppedTransport, 0)));
+    mpcHost = false, pageKeys = 0;
+}
+
 #ifndef __arm__ // not in the SP-16 suite, which runs under emulation
 // The page saves a mutated pattern while the audio thread reads it: each read is one whole save, never parts of two, and
 // the last save arrives. (A race: a few million saves, their ends meeting reads at many offsets.)
@@ -3556,6 +3596,106 @@ void testWholeSaves()
     CHECK (reads > 0);
     CHECK (torn == 0);
     CHECK (last);
+}
+
+// Waits for the other thread of a race, and lets it run where the two share a processor.
+template <class Ready> void waitFor (Ready ready)
+{
+    for (unsigned n = 0; ! ready(); ++n)
+        if (n > 10000) std::this_thread::yield();
+}
+
+// An edit the host makes while the page saves a mutated pattern stands: once a save is told as made, nothing of it is
+// still to be written. (A race too: each save meets an edit of its last step.)
+void testEditDuringSave()
+{
+    tbmpc::sp16::SeedEdits bank;
+    CHECK (bank.prepare ({}, 0));
+    const uint32_t saves = 1000000;
+    std::atomic<uint32_t> asked { 0 }, edited { 0 };
+    std::thread audio ([&] {
+        for (uint32_t mix = 1; mix <= saves; ++mix)
+        {
+            waitFor ([&] { return asked.load (std::memory_order_acquire) >= mix; });
+            waitFor ([&] { return bank.kept (mix); });
+            bank.set (7, 31, tbmpc::sp16::StepLane::accent, 1);
+            edited.store (mix, std::memory_order_release);
+        }
+    });
+    uint32_t lost = 0;
+    uint16_t cells[32];
+    std::fill (std::begin (cells), std::end (cells), (uint16_t) 5);
+    for (uint32_t mix = 1; mix <= saves; ++mix)
+    {
+        asked.store (mix, std::memory_order_release);
+        bank.keep (mix, 7, cells);
+        waitFor ([&] { return edited.load (std::memory_order_acquire) >= mix; });
+        lost += bank.cell (7, 31) == 5;
+    }
+    audio.join();
+    CHECK (lost == 0);
+}
+
+// The same in the plug-in: a pot's edit in the block that runs while the page's own edit saves the mutated pattern.
+// Both edits stand, on either side of the save, and the other steps play on as they did. (A save takes some tens of
+// nanoseconds, so few of these meet one. With keep() slowed by hand to microseconds most do: a keep() that both threads
+// may enter then lost two edits of three.)
+void testEditsAtOnce()
+{
+    constexpr clap_id base = 0x1600;
+    mpcHost = true;
+    Instance a;
+    const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+    CHECK (screen != nullptr);
+    std::vector<float> l, r, blockL, blockR;
+    auto stop = [&] { a.render (128, 128, l, r, stoppedTransport); a.plugin->on_main_thread (a.plugin); };
+    auto readings = [&] {
+        std::array<double, 128> v {};
+        for (clap_id k = 0; k < 128; ++k) a.params->get_value (a.plugin, base + k, &v[k]);
+        return v;
+    };
+    a.setup ({ { "Mutate", 0.3 }, { "Steps", 32 }, { "Density", 3 } });
+    melodee_screen_input_t e { SAMPLE_SCREEN_STEP, -1, 0 };
+    CHECK (screen->input (a.plugin, &e));
+    e = { SAMPLE_SCREEN_WHEEL, 3, 0 };
+    CHECK (screen->input (a.plugin, &e)); // the page's edits: step 4's gate
+    const int trials = 1000;
+    std::atomic<int> go { 0 }, done { 0 };
+    std::thread audio ([&] {
+        for (int trial = 1; trial <= trials; ++trial)
+        {
+            waitFor ([&] { return go.load (std::memory_order_acquire) >= trial; });
+            for (volatile int k = 0; k < trial % 31; k = k + 1) {}
+            a.render (32, 32, blockL, blockR, stoppedTransport, [&] (uint64_t, uint32_t, Events& in) { in.param (0, base + 4 * 31, trial % 2 ? 24 : -24); });
+            done.store (trial, std::memory_order_release);
+        }
+    });
+    int pots = 0, pages = 0, rest = 0, mixes = 0;
+    for (int trial = 1; trial <= trials; ++trial)
+    {
+        a.setup ({ { "Seed Mode", 0 } });
+        stop();
+        a.render (256, 256, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); }); // Play: another mix
+        stop();
+        mixes += a.value ("Seed Mode") == 0.0;
+        const auto before = readings();
+        e = { SAMPLE_SCREEN_PUSH, 0, 0 };
+        go.store (trial, std::memory_order_release);
+        for (volatile int k = 0; k < trial % 37; k = k + 1) {}
+        screen->input (a.plugin, &e);
+        waitFor ([&] { return done.load (std::memory_order_acquire) >= trial; });
+        stop();
+        const auto after = readings();
+        pots += after[4 * 31] != (trial % 2 ? 24 : -24);
+        pages += after[4 * 3 + 1] == before[4 * 3 + 1];
+        for (size_t k = 0; k < 128; ++k) rest += k != 4 * 31 && k != 4 * 3 + 1 && after[k] != before[k];
+    }
+    audio.join();
+    CHECK (mixes == trials);
+    CHECK (pots == 0);
+    CHECK (pages == 0);
+    CHECK (rest == 0);
+    mpcHost = false, pageKeys = 0;
 }
 #endif
 
@@ -6237,10 +6377,13 @@ int main (int argc, char** argv)
     testNoteAddresses();
     testAccentDecayAcrossSlides();
     testStepPads();
+    testWheelAudition();
     testPadMap (argv[1]);
     testPageHints (argv[1]);
 #ifndef __arm__
     testWholeSaves();
+    testEditDuringSave();
+    testEditsAtOnce();
 #endif
     testToneLfos();
     testTempoLimits();
