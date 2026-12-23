@@ -110,7 +110,8 @@ clap_host host {
 // Input events for one process call, in time order.
 struct Events
 {
-    struct Any { union { clap_event_header header; clap_event_param_value param; clap_event_note note; clap_event_midi midi; }; };
+    struct Any { union { clap_event_header header; clap_event_param_value param; clap_event_note note; clap_event_midi midi;
+                         clap_event_note_expression expression; }; };
     void midiMessage (uint32_t time, uint8_t status, uint8_t data1, uint8_t data2)
     {
         Any a {};
@@ -133,6 +134,13 @@ struct Events
     {
         Any a {};
         a.note = { { sizeof (clap_event_note), time, CLAP_CORE_EVENT_SPACE_ID, type, 0 }, id, port, channel, key, velocity };
+        list.push_back (a);
+    }
+    void tuning (uint32_t time, double semitones, int16_t key = -1)
+    {
+        Any a {};
+        a.expression = { { sizeof (clap_event_note_expression), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0 },
+                         CLAP_NOTE_EXPRESSION_TUNING, -1, 0, 0, key, semitones };
         list.push_back (a);
     }
     void sort() { std::stable_sort (list.begin(), list.end(), [] (const Any& a, const Any& b) { return a.header.time < b.header.time; }); }
@@ -7035,6 +7043,54 @@ void testSp16GeneratedNotes()
     }
 }
 
+// The host's own steps on the pattern's clocks: each rounds down to a frame, so half of them come a frame before the clock.
+// The pattern's step is the one heard, rests and slides too. A step key between two clocks still plays.
+void testSp16StepsOnClocks()
+{
+    const auto at44 = [] (uint64_t at) { return playingFrom (0.0, 120.0, 44100.0, at); };
+    for (const int density : { 0, 7 })
+    {
+        auto play = [&] (double late) {
+            Instance a (44100);
+            a.setup (linePatch ({ { "Density", density } }));
+            std::vector<float> l, r;
+            a.render (33 * 5512, 64, l, r, at44, [&] (uint64_t at, uint32_t n, Events& e) {
+                for (int s = 0; late >= 0.0 && s < 32; ++s)
+                    if (const auto f = uint64_t ((s + late) * 5512.5); f >= at && f < at + n)
+                        e.note (uint32_t (f - at), CLAP_EVENT_NOTE_ON, 63, 0.6, s);
+            });
+            return l;
+        };
+        CHECK (play (0.0) == play (-1.0));
+        CHECK (play (0.5) != play (-1.0));
+    }
+}
+
+// A host's pitch wheel as a CLAP note expression (SPEC 4.8): the MIDI one's sound, in either mode.
+void testSp16HostBend()
+{
+    for (const int mode : { 0, 1 })
+    {
+        enum { none, midi, clap, one };
+        auto play = [&] (int how) {
+            Instance a;
+            a.setup (linePatch ({ { "Mode", mode } }));
+            std::vector<float> l, r;
+            a.render (40000, 100, l, r, from120, [&] (uint64_t at, uint32_t, Events& e) {
+                if (at == 0 && mode == 1) e.note (0, CLAP_EVENT_NOTE_ON, 48, 0.6);
+                if (at != 3000 && at != 20000) return;
+                const int down = at == 3000 ? 4096 : 0; // a semitone down, then straight again
+                if (how == midi) e.midiMessage (0, 0xe0, (8192 - down) & 127, uint8_t ((8192 - down) >> 7));
+                if (how == clap) e.tuning (0, -down / 4096.0), e.tuning (0, NAN);
+                if (how == one) e.tuning (0, -down / 4096.0, 55); // another key's own
+            });
+            return l;
+        };
+        CHECK (play (clap) == play (midi) && play (clap) != play (none));
+        CHECK (play (one) == play (none));
+    }
+}
+
 // org.sixteen.transpose/1 (SPEC 4.10).
 void testSp16HostTranspose()
 {
@@ -7460,6 +7516,8 @@ int main (int argc, char** argv)
         testSp16TransposeKey();
         testSp16NoteStreams();
         testSp16GeneratedNotes();
+        testSp16StepsOnClocks();
+        testSp16HostBend();
         testSp16HostTranspose();
         testSp16DormantControls();
         testSp16PlayMode (argv[2]);

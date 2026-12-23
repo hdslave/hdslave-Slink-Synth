@@ -43,6 +43,8 @@ Middle C is 60. With the pads in **Scale** mode, a chromatic scale, the centre w
 - The same key sent again strikes again, even while the first one is held.
 - **Velocity 100 or more accents a note**, as the pattern's accents do. **Accent** sets how much. For a line without accents keep velocities at 99 or below. A step pad hit at 100 or more is accented too.
 
+**Pitch bend** moves the voice in both modes.
+
 **Track transpose.** On a host that hands its track transpose to the plug-in, it moves the pattern, the step pads and your notes alike by that many semitones. Keys keep picking the same steps.
 
 ## Encoders

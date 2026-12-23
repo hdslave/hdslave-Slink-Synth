@@ -459,6 +459,8 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 - **A transposing key ends with its note.** Before, a key played outside the step pads moved the pattern until another such key came or the plug-in was loaded again, and nothing on the page said so. Now its note off, a choke, All Notes Off, a reset or a change of Mode ends it, and the pattern plays as if the key had never been sent.
 - **Mode in sight.** The **Sequence | Notes** switch on every page, the word on what a key did, and controls that look asleep when they cannot be heard.
 - **Notes as they are sent.** A chord is one strike at its last note. A repeat of a held key under a new note id strikes again, and each ends with its own note off.
+- **A host's steps on the pattern's own.** A step key sent with a step of the running pattern could reach Slink one frame before it: it ticked through the pattern's rests and struck its slides again. The pattern's step is now the only one heard.
+- **Pitch bend.** The wheel or strip of a host that sends CLAP notes (channel-wide Tuning, as DriftOS does) bends the voice, as MIDI pitch bend does.
 - **Track transpose** (`org.sixteen.transpose/1`): a host that supports it hands Slink its track transpose. The value moves the pattern, the step pads and Mode: Notes alike by semitones, on top of Scale and Transpose, and the keys go on picking the same steps. Notes already sounding keep their pitch. At 0 the sound is the same to the bit.
 - Each tap on a tab suggests that page to the host's encoders again, the page already shown included.
 - The file is `Plugins/Slink.clap`, the ZIP carries an SP-16 guide, and the code of the MPC's page is no longer compiled into this build.
