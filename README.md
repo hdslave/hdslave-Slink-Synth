@@ -362,16 +362,16 @@ Use **Note Bass** for the original MIDI sound. Choose **Velvet Saw Alt** or **Wi
 
 ## Cost
 
-The benchmark recorded at `8baf361` used the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
+The benchmark recorded at `d03ba80` used the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
 
 | Case | Instructions | Share of a block on one A55 core |
 |---|---|---|
-| Worst: every step gated at 1/64, full resonance, accent and decay, sliding | 32,219 | 0.67 % |
-| The same through Twin Peak (two ladders), Drive full | 41,612 | 0.87 % |
-| The same through 18 dB, Drive full | 31,950 | 0.67 % |
-| Twin Peak, full Drive, both LFOs at full depth | 57,584 | 1.20 % |
-| Typical: the default patch | 20,671 | 0.43 % |
-| Stopped | 733 | 0.02 % |
+| Worst: every step gated at 1/64, full resonance, accent and decay, sliding | 33,711 | 0.70 % |
+| The same through Twin Peak (two ladders), Drive full | 41,853 | 0.87 % |
+| The same through 18 dB, Drive full | 32,548 | 0.68 % |
+| Twin Peak, full Drive, both LFOs at full depth | 57,719 | 1.20 % |
+| Typical: the default patch | 20,548 | 0.43 % |
+| Stopped | 619 | 0.01 % |
 
 The voice runs at the host's rate. A sounding sample costs one exp2 for the cutoff and one division: the diode
 ladder's zero-delay solve has five denominators that are polynomials in the cutoff, so their reciprocals come from
