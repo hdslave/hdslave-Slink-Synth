@@ -46,7 +46,7 @@ Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on eve
 
 On MPC, open **Step Edit** to select and edit steps; the pads play steps 1–16. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. Desktop 0.9.22 lets a touch screen play two XY pads at once, one finger each. [Desktop controls and installation](mac-clap/README.md)
 
-Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.28).
+Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.32).
 
 On hdslaveOS 0.11.0, select **Stage → PANEL** to open Slink’s custom screen. Edit opens the host parameter list. On hdslaveOS 0.7.1, the custom screen also opens directly in Edit. Both use the `melodee.screen/1` extension. An MPC instance that has never received a screen callback uses 413,832 fewer bytes than in 0.5.3. It creates the page on first use.
 
