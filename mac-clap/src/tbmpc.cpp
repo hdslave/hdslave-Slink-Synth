@@ -381,6 +381,9 @@ bool publishPattern (Plugin& p)
             v.accents|=uint32_t(seq->accented(i))<<i;
             v.slides|=uint32_t(seq->slid(i))<<i;
         }
+        v.mix=seq->mutated();
+        std::fill_n(v.mixCells,32,uint16_t(0));
+        if (v.mix) seq->asEdits(v.mixCells);
     }
     if (v == p.shownPattern) return false;
     p.shownPattern = v;
@@ -535,7 +538,7 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
 void setAll (Plugin& p, const float* values, sp16::SeedEdits::Records seeds, bool preset=false)
 {
     const uint32_t revision = p.bulkRevision.load() + 2;
-    p.projects.stage(std::move(seeds),revision,values,preset);
+    p.projects.stage(std::move(seeds),revision,values,preset,p.patternState.read().mix);
     p.bulkRevision.store(revision-1);
     p.presses.store(0,std::memory_order_release);
     p.touchedStep.store(-1,std::memory_order_release);

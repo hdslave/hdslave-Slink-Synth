@@ -220,7 +220,8 @@ public:
     //
     // Mutate (not the applet's; 0 is the applet): with a new seed, only this share of the steps take the new seed's
     // pattern and the rest keep the one playing, so a line changes a little at each reset. Which steps change comes
-    // from the new seed, so the same seeds give the same result.
+    // from the new seed, so the same seeds give the same result. The mix is no seed's own pattern: its first edit saves
+    // it as its seed's step edits (asEdits).
     void reset (uint32_t entropy, float mutate = 0.0f)
     {
         if (locked || mutate <= 0.0f)
@@ -239,7 +240,8 @@ public:
         const int threshold = (int) std::lround (mutate * 1000.0f);
         for (int s = 0; s < maxSteps; ++s)
             if (pick.between (0, 1000) >= threshold)
-                restoreStep (before, s);
+                restoreStep (before, s), mix = mixes + 1;
+        mixes = std::max (mixes, mix);
         step = 0;
     }
 
@@ -310,13 +312,42 @@ public:
             editBank = &bank;
             manual = {patternSeed};
             editVersion = ~bank.revision();
+            // A recall holds no mix, only edits of the seeds' own patterns: the next clock makes the seed's again.
+            if (mix != 0) mix = 0, patternDensity = 255;
             ++rev;
         }
         refreshStepEdits();
     }
     void refreshStepEdits()
     {
-        if (editBank && editBank->readIfChanged(patternSeed,editVersion,manual)) ++rev;
+        // The first edit of a mutated pattern saved all of it as edits of its seed's own, so that plays from here. (One
+        // that is about to be made again waits for its clock.)
+        if (takeStepEdits() && mix != 0 && editBank->kept (mix) && ! patternWaiting())
+            regenerate();
+    }
+    // The mutated pattern playing, by its number; 0: a seed's own (or one the next clock makes again).
+    uint32_t mutated() const { return patternWaiting() ? 0 : mix; }
+    // A mutated pattern as its seed's: the cells that make the seed's own steps play what the mix plays now. A cell
+    // counts semitones, so in a scale with notes between them a kept note goes to the nearest.
+    void asEdits (uint16_t* cells) const
+    {
+        Tb3po own = *this;
+        own.regenerate();
+        for (int s = 0; s < maxSteps; ++s)
+        {
+            int32_t generated;
+            own.pitchFor (s, &generated);
+            const int offset = std::clamp ((int) std::lround ((pitchFor (s) - generated) / 128.0), -127, 127);
+            unsigned cell = (cellEdit (s) & ~255u) | (unsigned (offset) & 255u);
+            auto keep = [&cell] (sp16::StepLane lane, bool plays, bool seeds) {
+                if (plays != seeds)
+                    cell |= (2u + unsigned (plays)) << sp16::StepEdits::flagShift (lane);
+            };
+            keep (sp16::StepLane::gate, gated (s), own.gated (s));
+            keep (sp16::StepLane::accent, accented (s), own.accented (s));
+            keep (sp16::StepLane::slide, slid (s), own.slid (s));
+            cells[s] = (uint16_t) cell;
+        }
     }
     uint16_t cellEdit(int s) const { return manual.seed == patternSeed ? manual.cells[s] : 0; }
     bool gated (int s) const { return sp16::StepEdits::flag(cellEdit(s),sp16::StepLane::gate,(gates >> s) & 1u); }
@@ -346,11 +377,20 @@ public:
                 applyDensity (phase);
         }
         patternSeed = seed;
-        refreshStepEdits();
+        mix = 0;
+        takeStepEdits();
         ++rev;
     }
 
 private:
+    bool takeStepEdits()
+    {
+        if (! editBank || ! editBank->readIfChanged (patternSeed, editVersion, manual))
+            return false;
+        ++rev;
+        return true;
+    }
+
     void reseed (uint32_t entropy)
     {
         random.randomSeed (entropy); // the module: micros()
@@ -394,7 +434,7 @@ private:
         }
     }
 
-    int32_t pitchFor (int s) const
+    int32_t pitchFor (int s, int32_t* generated = nullptr) const // `generated`: before the step's edit
     {
         int quantNote = 64 + int (notes[s]) + effectiveRoot();
         quantNote += int (octaveOffset) * int (scaleSize);
@@ -405,6 +445,7 @@ private:
             quantNote -= scaleSize;
         const int outNote = quantNote < 0 ? 0 : (quantNote > 127 ? 127 : quantNote);
         const int cv = quantizer.lookup (outNote) + transposeCv;
+        if (generated) *generated = cv;
         const int offset = sp16::StepEdits::pitch(cellEdit(s));
         return offset ? std::clamp(cv+128*offset,-32768,32767) : cv;
     }
@@ -514,5 +555,6 @@ private:
     uint32_t gates = 0, slides = 0, accents = 0, octUps = 0, octDowns = 0;
     uint8_t notes[maxSteps] {};
     uint8_t scaleSize = 0, patternScaleSize = 0;
+    uint32_t mix = 0, mixes = 0; // the mutated pattern playing (0: a seed's own), and how many there were
 };
 } // namespace tbmpc
