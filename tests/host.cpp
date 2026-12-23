@@ -10,6 +10,7 @@
 #include "melodee_screen.h"
 #include <sixteen/screen.h>
 #include <sixteen/screen-v1.h>
+#include <sixteen/transpose.h>
 #include "sp16_selector_pointer.h"
 #include "params.h"
 #include "tb3po.h"
@@ -6196,6 +6197,96 @@ void testSp16GeneratedNotes()
     }
 }
 
+// org.sixteen.transpose/1 (SPEC 4.10).
+void testSp16HostTranspose()
+{
+    constexpr uint32_t step = 6000, frames = 18 * step;
+    using Moves = std::vector<std::pair<uint64_t, int32_t>>;
+    // The value is set between blocks of 100 frames, before the first block it applies to, as a host does.
+    auto play = [&] (const Patch& patch, const std::vector<Hit>& hits, const Moves& moves, std::vector<uint8_t>* saved = nullptr, OutEvents* out = nullptr) {
+        Instance a;
+        const auto* transpose = static_cast<const sixteen_plugin_transpose_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_TRANSPOSE));
+        CHECK (transpose != nullptr && transpose->version == SIXTEEN_TRANSPOSE_VERSION && transpose->set_transpose != nullptr
+               && transpose->struct_size >= sizeof (sixteen_plugin_transpose_t));
+        a.setup (patch);
+        std::vector<float> l, r;
+        a.render (frames, 100, l, r, from120, [&] (uint64_t at, uint32_t n, Events& e) {
+            for (const auto& [frame, semitones] : moves)
+                if (transpose && frame == at)
+                    transpose->set_transpose (a.plugin, semitones);
+            for (const auto& h : hits)
+                if (h.frame >= at && h.frame < at + n)
+                    e.note (uint32_t (h.frame - at), h.type, int16_t (h.key), h.velocity, h.id, h.channel);
+        }, out);
+        if (saved)
+            *saved = writeState (a);
+        return l;
+    };
+    const auto sequence = linePatch(), notes = linePatch ({ { "Mode", 1 }, { "Slide Time", 0.7 } });
+    const std::vector<Hit> line { onId (0, 48, 1), offId (step, 48, 1), onId (step, 55, 2), onId (step + 3000, 60, 3), offId (2 * step, 60, 3),
+                                  offId (3 * step, 55, 2) };
+    auto up = [] (std::vector<Hit> hits, int by) { for (auto& h : hits) h.key += by; return hits; };
+    // 0 is not there at all, set or set back.
+    std::vector<uint8_t> plainState, movedState;
+    OutEvents plainOut, movedOut;
+    const auto plain = play (sequence, {}, {}, &plainState, &plainOut);
+    CHECK (play (sequence, {}, { { 0, 0 } }) == plain);
+    CHECK (play (sequence, {}, { { 100, 9 }, { 300, 0 } }) == plain);
+    CHECK (play (notes, line, { { 0, 0 } }) == play (notes, line, {}));
+    // Notes: the key plus the value; the off names the key.
+    for (const int by : { 12, -5, 1 })
+        CHECK (play (notes, line, { { 0, by } }) == play (notes, up (line, by), {}));
+    // A note already sounding keeps its pitch, ends with its own off, and is gone back to at the pitch it had.
+    CHECK (play (notes, line, { { 300, 7 }, { 5000, 0 } }) == play (notes, line, {}));
+    {
+        auto moved = line;
+        moved[3].key += 7, moved[4].key += 7;
+        CHECK (play (notes, line, { { step + 1000, 7 } }) == play (notes, moved, {}));
+    }
+    // Its own sequence and step pads, both ends of a slide with them, on top of scale and Transpose.
+    const auto higher = play (sequence, {}, { { 0, 12 } }, &movedState, &movedOut);
+    CHECK (higher == play (linePatch ({ { "Octave", lineOctave + 1 } }), {}, {}));
+    auto score = sequencerOf (lineSeed, 7, 0, 0, lineOctave, 16);
+    int compared = 0, slides = 0;
+    for (int clock = 0; clock < 18; ++clock)
+    {
+        const int before = score.currentStep();
+        score.clock();
+        slides += score.slideStart != score.slideEnd;
+        const bool own = score.opened && ! score.slid (before);
+        if (score.opened) score.halfStepPassed();
+        if (! own) continue;
+        CHECK (pitched (higher, size_t (clock) * step + 200, size_t (clock) * step + 2900, hzOf (score.slideEnd + 1536), "transposed clock", clock));
+        ++compared;
+    }
+    CHECK (compared >= 6 && slides >= 2);
+    {
+        // In a scale without a semitone's freedom the value still moves by semitones: it is the host's, not the scale's.
+        const auto dorian = linePatch ({ { "Scale", 6 }, { "Gate", 0.95 } });
+        auto pad = sequencerOf (lineSeed, 7, 6, 0, lineOctave, 16);
+        Instance a;
+        const auto* transpose = static_cast<const sixteen_plugin_transpose_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_TRANSPOSE));
+        if (transpose) transpose->set_transpose (a.plugin, 1);
+        a.setup (dorian);
+        std::vector<float> l, r;
+        a.render (16 * 9000, 100, l, r, [] (uint64_t) { return Transport { false, 60.0, 0.0 }; }, [&] (uint64_t at, uint32_t, Events& e) {
+            if (at % 9000 == 0) e.note (0, CLAP_EVENT_NOTE_ON, int16_t (60 + at / 9000), 0.6);
+        });
+        for (int s = 0; s < 16; ++s)
+            CHECK (pitched (l, size_t (s) * 9000 + 400, size_t (s) * 9000 + 8000, hzOf (pad.pitchOfStep (s) + 128), "transposed step pad", s));
+    }
+    // Not saved, not an edit.
+    CHECK (movedState == plainState);
+    CHECK (movedOut.values == plainOut.values);
+    // Any value is allowed.
+    for (const int32_t by : { 200, -200, std::numeric_limits<int32_t>::max(), std::numeric_limits<int32_t>::min() })
+        for (const auto* patch : { &sequence, &notes })
+        {
+            const auto far = play (*patch, line, { { 0, by } });
+            CHECK (std::all_of (far.begin(), far.end(), [] (float v) { return std::isfinite (v) && std::fabs (v) <= 2.0f; }));
+        }
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -6253,6 +6344,7 @@ int main (int argc, char** argv)
         testSp16TransposeKey();
         testSp16NoteStreams();
         testSp16GeneratedNotes();
+        testSp16HostTranspose();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;

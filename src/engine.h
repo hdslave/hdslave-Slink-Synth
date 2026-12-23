@@ -40,6 +40,8 @@
 //     a reset and a Mode switch end it, and the pattern plays as if the key had never been sent); on hdslaveOS no key
 //     does (the Transpose knob does). Mode: Notes is chromatic on both: every key plays its own pitch, as before 0.9
 //     (52 plays 52).
+//   The host's track transpose (transposeBy; SP-16's org.sixteen.transpose/1): semitones added to every step, pad and
+//     note that starts from then on, on top of the scale and the Transpose knob. What sounds keeps its pitch.
 #pragma once
 
 #include "params.h"
@@ -94,6 +96,7 @@ struct HeldNote
 {
     NoteAddress address;
     bool accent = false;
+    int8_t sounds = 0; // the key it plays: its own, with the host's track transpose when it was struck
     int64_t frame = 0;
 };
 
@@ -208,6 +211,9 @@ public:
         wantedVelocity = .72f;
     }
 
+    // SP-16: the host's track transpose in semitones, for the steps, pads and notes that start from now on.
+    void transposeBy (int semitones) { hostTranspose = std::clamp (semitones, -127, 127); }
+
     // Mode: Sequence: the step an SP-16 key plays (0 ..), or -1 for a key that transposes.
     int stepOfKey (int key) const
     {
@@ -234,7 +240,7 @@ public:
                 return;
             }
             release (address, true);
-            hold ({ address, false, 0 });
+            hold ({ address, false, 0, 0 });
             followHeldKey();
             return;
         }
@@ -249,8 +255,9 @@ public:
         });
         const bool sameChord = ! padBanks && struckAt == (int64_t) frameCount;
         const bool legato = held > 0 && ! again && ! sameChord;
-        hold ({ address, velocity >= accentVelocity - 1.0e-6f, (int64_t) frameCount });
-        const int32_t cv = (key - noteAtZeroVolts) * 128;
+        const int sounds = hostTranspose == 0 ? key : std::clamp (key + hostTranspose, 0, 127);
+        hold ({ address, velocity >= accentVelocity - 1.0e-6f, (int8_t) sounds, (int64_t) frameCount });
+        const int32_t cv = (sounds - noteAtZeroVolts) * 128;
         if (legato)
             voice.glide (cv); // the gate stays open: no new envelope
         else
@@ -363,7 +370,7 @@ public:
             voice.gate (false, false);
             return;
         }
-        voice.glide ((heldNotes[held - 1].address.key - noteAtZeroVolts) * 128);
+        voice.glide ((heldNotes[held - 1].sounds - noteAtZeroVolts) * 128);
         voice.gate (true, heldNotes[held - 1].accent);
     }
 
@@ -674,7 +681,7 @@ private:
             padHasVoice = padOffPending = false;
             voice.gate (gateBefore > 0, gateBefore == Tb3po::gateAccent);
         }
-        voice.pitch (seq.slideStart, seq.slideEnd);
+        voice.pitch (transposed (seq.slideStart), transposed (seq.slideEnd));
         voice.gate (seq.gateCv > 0, seq.gateCv == Tb3po::gateAccent);
         if (seq.opened)
         {
@@ -702,7 +709,7 @@ private:
             next.regenerate();
             from = &next;
         }
-        const int32_t cv = from->pitchOfStep (wantedStep) + wantedShift * 128; // its bank's octave
+        const int32_t cv = transposed (from->pitchOfStep (wantedStep) + wantedShift * 128); // its bank's octave
         const bool accent = from->accented (wantedStep) || wantedVelocity >= accentVelocity - 1.0e-6f;
         voice.pitch (cv, cv);
         voice.gate (false, false);
@@ -782,6 +789,12 @@ private:
         seq.holdTranspose (semitones * 128);
     }
 
+    // A sequencer pitch with the host's track transpose on it.
+    int32_t transposed (int32_t cv) const
+    {
+        return hostTranspose == 0 ? cv : std::clamp (cv + hostTranspose * 128, -32768, 32767);
+    }
+
     // The module seeds random() from micros() for a new seed; here, no clock on the audio thread: the frames
     // rendered, a count of the seeds asked for, and this engine's own address (so two instances differ).
     uint32_t entropy()
@@ -815,7 +828,7 @@ private:
     uint32_t padOffIn = 0, shortOffIn = 0;
     uint32_t draws = 0;
     float knob[ParamId::count] {};
-    int midiTranspose = 0;
+    int midiTranspose = 0, hostTranspose = 0;
     // The keys held, oldest first: in Mode: Notes all of them, in Mode: Sequence SP-16's transposing ones.
     static constexpr int maxHeld = 16;
     HeldNote heldNotes[maxHeld];

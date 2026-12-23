@@ -11,6 +11,7 @@
 #ifdef TBMPC_SP16
 #include "sp16_panel.h"
 #include "sp16_selector_pointer.h"
+#include <sixteen/transpose.h>
 #endif
 
 #include <clap/clap.h>
@@ -2490,6 +2491,13 @@ const sixteen_plugin_screen_t panelV2Extension { sizeof (sixteen_plugin_screen_t
                                                  panelV2Turn,
                                                  panelV2Push };
 const sixteen_plugin_screen_v1_t panelExtension {panelOpen, panelClose, panelRender, panelTouch, panelTurn, panelPush, panelKnobs};
+
+// org.sixteen.transpose/1 (SPEC 4.10): the host's track transpose moves what the keys start, not which step they pick.
+void setTranspose (const clap_plugin* plugin, int32_t semitones)
+{
+    if (plugin != nullptr) of (plugin).engine.transposeBy (semitones);
+}
+const sixteen_plugin_transpose_t transposeExtension { sizeof (sixteen_plugin_transpose_t), SIXTEEN_TRANSPOSE_VERSION, setTranspose };
 #endif
 
 const void* pluginExtension (const clap_plugin*, const char* id)
@@ -2498,6 +2506,7 @@ const void* pluginExtension (const clap_plugin*, const char* id)
     if (std::strcmp(id, SIXTEEN_EXT_SCREEN) == 0) return &panelV2Extension;
     if (std::strcmp(id, SIXTEEN_EXT_SCREEN_V1) == 0) return &panelExtension;
     if (std::strcmp(id, slinkSelectorPointerExt) == 0) return &selectorPointerExtension;
+    if (std::strcmp(id, SIXTEEN_EXT_TRANSPOSE) == 0) return &transposeExtension;
     if (std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0)
         return &remoteControlsExtension;
     if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerExtension;
