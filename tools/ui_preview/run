@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 out=build/ui-preview
 mkdir -p "$out/frames" "$out/frames-blacklight"
 exe="$out/preview-$(uname -s)-$(uname -m)"
-${CXX:-c++} -std=c++17 -O3 ${CPU_FLAGS:-} -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Isrc \
+${CXX:-c++} -std=c++17 -O3 ${CPU_FLAGS:-} -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Isrc -Ithird_party/clap/include \
     tools/ui_preview/preview.cpp -o "$exe"
 mode=${1:---render}
 if [ "$#" -gt 1 ]; then

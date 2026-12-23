@@ -8,6 +8,7 @@
 #include "presets.h"
 #include "screen.h"
 #include "melodee_screen.h"
+#include "mpc_host.h"
 #ifdef TBMPC_SP16
 #include "sp16_panel.h"
 #include "sp16_selector_pointer.h"
@@ -143,6 +144,7 @@ struct Plugin
     std::array<float,scoreParameters.size()> recalledInputs {};
 #ifndef TBMPC_SP16
     const melodee_screen_host_t* hostScreen = nullptr;
+    PageKeys keys;
     // The screen callbacks are serialized by the host. A background instance only publishes its pattern.
     std::unique_ptr<Screen> screen;
     Screen* openScreen()
@@ -1290,7 +1292,8 @@ bool pluginInit (const clap_plugin* plugin)
 #endif
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
 #ifndef TBMPC_SP16
-    p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
+    p.hostScreen = static_cast<const melodee_screen_host_t*> (screenHostOf (p.host));
+    p.keys.find (p.host);
 #endif
 #ifdef TBMPC_SP16
     p.hostRemote = static_cast<const clap_host_remote_controls_t*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS));
@@ -1602,6 +1605,7 @@ bool screenDraw (const void* plugin, const melodee_screen_frame_t* f)
     const hdui::Host h = hostOf (f);
     screen->setView(mpcScreenPattern(p,*screen));
     const bool drew = screen->paint (h, f->pixels, (int) f->stride, f->redraw_all != 0);
+    p.keys.offer (p.host, screen->takes());
     const bool moving = screen->animating (h);
     p.screenAnimating.store (moving, std::memory_order_relaxed);
     // Still moving (a step lighting): the next paint is asked for from here too, not only from process(), which a
@@ -1657,22 +1661,27 @@ bool applyScreenEdits (Plugin& p, const hdui::Edits& edits)
 
 bool screenInput (const void* plugin, const melodee_screen_input_t* e)
 {
-    if (plugin == nullptr || e == nullptr || e->kind > MELODEE_SCREEN_STEP)
+    if (plugin == nullptr || e == nullptr || e->kind > SAMPLE_SCREEN_ERASE)
         return false;
     auto& p = of (static_cast<const clap_plugin*> (plugin));
     hdui::Edits edits;
     auto* screen = p.openScreen();
     if (!screen) return false;
+    if (e->kind > SAMPLE_SCREEN_STEP && ! p.keys.takes (screen->takes(), e->kind)) return false;
     screen->setView(mpcScreenPattern(p,*screen));
     const bool used = screen->input ((hdui::Key) e->kind, e->value, e->shift != 0, edits);
+    p.keys.offer (p.host, screen->takes());
     bool active = applyScreenEdits (p, edits);
-    if (edits.toggleGate >= 0 || edits.pitchStep >= 0)
+    if (edits.toggleGate >= 0 || edits.pitchStep >= 0 || edits.clearStep >= 0)
     {
         notifyPendingStepEdit(p);
         const auto serial = p.recallSerial.load(std::memory_order_relaxed);
         const auto score = mpcScreenPattern(p,*screen);
         if (edits.toggleGate >= 0)
             setStepParam(p,edits.toggleGate*sp16::stepParamSlots+1,1-((score.gates>>edits.toggleGate)&1u),serial,false);
+        else if (edits.clearStep >= 0) // a rest: no gate, accent or slide, at the pitch the seed gave it
+            for (int lane = 0; lane < sp16::stepParamSlots; ++lane)
+                setStepParam(p,edits.clearStep*sp16::stepParamSlots+lane,0,serial,false);
         else
         {
             const int offset = sp16::StepEdits::pitch(p.stepEdits.editor().cell(uint16_t(score.seed),edits.pitchStep));
@@ -2502,7 +2511,8 @@ const void* pluginExtension (const clap_plugin*, const char* id)
         return &remoteControlsExtension;
     if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerExtension;
 #else
-    if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0) return &screenExtension;
+    // The Sample Plugin SDK's ID for the same table, for a host that knows only that one.
+    if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0 || std::strcmp (id, SAMPLE_SCREEN_CLAP) == 0) return &screenExtension;
 #endif
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &stateExtension;

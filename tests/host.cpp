@@ -8,6 +8,7 @@
 #include "wav.h"
 #include "png.h"
 #include "melodee_screen.h"
+#include "sample_screen.h"
 #include <sixteen/screen.h>
 #include <sixteen/screen-v1.h>
 #include "sp16_selector_pointer.h"
@@ -47,8 +48,13 @@ std::vector<clap_id> suggestedPages;
 clap_id nextTimerId = 100;
 std::vector<std::pair<clap_id, uint32_t>> registeredTimers;
 std::vector<clap_id> unregisteredTimers;
+// A host with the MPC's printed keys to hand over (sample_screen.h), while testPageKeys plays one.
+bool mpcHost = false;
+uint32_t pageKeys = 0;
 const void* hostExtension (const clap_host*, const char* id)
 {
+    static const sample_screen_host_2_t mpc { [] (const void*, uint32_t) {}, [] (const void*, uint32_t keys) { pageKeys = keys; }, nullptr };
+    if (mpcHost && std::strcmp (id, SAMPLE_SCREEN_CLAP_HOST_2) == 0) return &mpc;
     static const clap_host_log log { [] (const clap_host*, clap_log_severity s, const char* m) { std::printf ("  [plug-in log %d] %s\n", (int) s, m); } };
     static const clap_host_params params { [] (const clap_host*, clap_param_rescan_flags f) {
                                                rescans += (f & CLAP_PARAM_RESCAN_VALUES) != 0;
@@ -2239,6 +2245,40 @@ void testScreen (const std::string& folder)
 }
 
 Transport stoppedTransport (uint64_t) { return { false, 120.0, 0.0 }; }
+
+// STEP EDIT: MUTE turns the step in hand off and on, ERASE leaves a plain rest; on other pages both are the host's.
+void testPageKeys()
+{
+    { Instance without; CHECK (pageKeys == 0); }
+    mpcHost = true;
+    {
+        Instance a;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, SAMPLE_SCREEN_CLAP));
+        CHECK (screen != nullptr && screen == a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        const auto in = [&] (uint32_t kind, int value) { const melodee_screen_input_t e { kind, value, 0 }; return screen->input (a.plugin, &e); };
+        std::vector<uint32_t> pixels (MELODEE_SCREEN_WIDTH * MELODEE_SCREEN_PAGE_HEIGHT, 0);
+        melodee_screen_frame_t frame {};
+        frame.pixels = pixels.data(), frame.redraw_all = 1;
+        frame.width = frame.stride = MELODEE_SCREEN_WIDTH, frame.height = MELODEE_SCREEN_PAGE_HEIGHT;
+        constexpr clap_id step = 0x1600 + 4 * 2; // step 3: pitch, gate, accent, slide
+        const auto read = [&] (int lane) { double v = -1.0; CHECK (a.params->get_value (a.plugin, step + lane, &v)); return v; };
+        a.setup ({ { "Seed Mode", 0 }, { "Seed", 0x1234 }, { "Steps", 16 }, { "Density", 7 } });
+        CHECK (screen->draw (a.plugin, &frame) && pageKeys == 0 && ! in (SAMPLE_SCREEN_ERASE, 0) && ! in (SAMPLE_SCREEN_MUTE, 0));
+        CHECK (in (SAMPLE_SCREEN_STEP, -1) && pageKeys == (SAMPLE_SCREEN_KEY_MUTE | SAMPLE_SCREEN_KEY_ERASE));
+        CHECK (in (SAMPLE_SCREEN_WHEEL, 2));
+        const double gate = read (1);
+        CHECK (in (SAMPLE_SCREEN_MUTE, 0) && read (1) == 1.0 - gate && a.value ("Seed Mode") == 1.0);
+        CHECK (in (SAMPLE_SCREEN_MUTE, 0) && read (1) == gate);
+        Events turns;
+        for (int lane = 0; lane < 4; ++lane) turns.param (0, step + lane, lane ? 1.0 : 5.0);
+        a.params->flush (a.plugin, &turns.in, nullptr);
+        CHECK (read (0) == 5.0 && read (1) == 1.0 && read (2) == 1.0 && read (3) == 1.0);
+        CHECK (in (SAMPLE_SCREEN_ERASE, 0));
+        CHECK (read (0) == 0.0 && read (1) == 0.0 && read (2) == 0.0 && read (3) == 0.0);
+        CHECK (in (SAMPLE_SCREEN_STEP, 1) && pageKeys == 0);
+    }
+    mpcHost = false, pageKeys = 0;
+}
 
 void testMpcStepPage(const std::string& folder)
 {
@@ -5931,6 +5971,7 @@ int main (int argc, char** argv)
     testFilters();
     testScreen (argv[2]);
     testMpcStepPage(argv[2]);
+    testPageKeys();
     testSp16StepEditRecall();
     testReviewFixes();
     testRepeatedNotes();

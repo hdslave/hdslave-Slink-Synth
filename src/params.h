@@ -16,7 +16,7 @@
 #include "lfo.h"
 
 #ifndef TBMPC_VERSION
-#define TBMPC_VERSION "0.9.31"
+#define TBMPC_VERSION "0.9.32"
 #endif
 
 namespace tbmpc

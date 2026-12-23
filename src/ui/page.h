@@ -51,7 +51,7 @@ struct Host
     bool shift = false, playing = false;
 };
 
-enum class Key : uint8_t { wheel = 0, push = 1, nudge = 2 }; // as MELODEE_SCREEN_WHEEL, _PUSH, _STEP
+enum class Key : uint8_t { wheel = 0, push = 1, nudge = 2, mute = 3, erase = 4 }; // as SAMPLE_SCREEN_WHEEL, _PUSH, _STEP, _MUTE, _ERASE
 
 // What an input did: parameters set (plain values) and buttons pressed.
 struct Edits
@@ -59,7 +59,7 @@ struct Edits
     struct Edit { uint32_t id; float value; bool press; };
     Edit list[4];
     int count = 0;
-    int toggleGate = -1, audition = -1;
+    int toggleGate = -1, audition = -1, clearStep = -1;
     int pitchStep = -1, pitchDelta = 0;
     void set (uint32_t id, float v) { if (count < 4) list[count++] = { id, v, false }; }
     void press (uint32_t id) { if (count < 4) list[count++] = { id, 0.0f, true }; }

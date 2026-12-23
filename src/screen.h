@@ -1,6 +1,7 @@
 // Slink instrument screen. See docs/screen.md for its score and controls.
 #pragma once
 
+#include "mpc_host.h"
 #include "params.h"
 #include "parameter_value.h"
 #include "ui/groups.h"
@@ -98,6 +99,8 @@ public:
     void update (uint64_t) { view = pattern.read(); }
     void setView (const PatternView& score) { view = score; }
     bool editingSteps() const { return group == stepPage; }
+    // The printed keys the page has a use for now: MUTE and ERASE, with a step in hand.
+    uint32_t takes() const { return editingSteps() ? (uint32_t) (SAMPLE_SCREEN_KEY_MUTE | SAMPLE_SCREEN_KEY_ERASE) : 0u; }
 
     // Keep sampling a moving score, including when Melodee suspends processing between clocks.
     bool animating (const Host& h) const { return h.playing && view.running && plots::stepCount (view) > 0; }
@@ -144,6 +147,8 @@ public:
                 if (shift) out.audition = selectedStep();
                 else out.toggleGate = selectedStep();
             }
+            else if (key == Key::mute) out.toggleGate = selectedStep();
+            else if (key == Key::erase) out.clearStep = selectedStep();
             else return false;
             return true;
         }

@@ -331,6 +331,7 @@ instance on every page, in Edit and Stage, until Melodee restarts; projects and 
   32-step pattern stacks two banks of 16. The wheel dials the seed and locks it, so the pattern you dial is kept; a stopped edit updates the score immediately. During playback the window reads PENDING until the next clock; Push is Regen;
   Shift + Push is Seed Back. K1-K3: Cutoff, Resonance, Env Mod. [docs/screen.md](docs/screen.md) has the details.
 - **STEP EDIT** opens with Minus from Pattern. Turn the wheel to select any active step, including steps 17–32. K1 sets pitch, K2 sets accent and K3 sets slide. Shift + Minus or Plus changes pitch by one semitone. Push toggles the gate. Shift + Push auditions the selected step while stopped in Sequence mode. Plus returns to Pattern. The first edit locks a random pattern to its seed. Projects save these edits, and the physical pads keep their bank and octave assignments.
+  Since 0.9.32 the MPC's **MUTE** key also toggles the gate and **ERASE** clears the step (pitch, gate, accent and slide). Slink takes the two keys on this page alone, on a host that offers them (hdslaveOS, Melodee 1.1). Not yet run on the MPC.
 - **VOICE** and **TONE**: the voice's knobs, beside the filter's response (Cutoff's reading marked). VOICE ends with the cutoff LFO. TONE ends with the pitch LFO.
 - **SEQUENCER** and **CLOCK**: SEQUENCER pairs its settings with the score. On the silver CLOCK page, Clock Div, Swing, Reset and Theme sit above a full-width score.
 
@@ -522,6 +523,9 @@ On macOS and Windows, install the CLAP, the VST3 or both from the [desktop ZIPs]
 
 Copy `build/Slink.clap` to the MPC's card as `Melodee/Plugins/hdslave/hdslave TB-MPC-3-P-0.clap`. The MPC and SP-16 archives keep their previous device filenames because projects can store the file path. Both hosts list a newly selected instrument as **hdslave Slink**. Replace an existing copy in place. Older projects may retain their saved track label.
 
+Copy `assets/picker.png` beside it as `hdslave TB-MPC-3-P-0.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
+ignore it.
+
 ## Build
 
 ```sh
@@ -605,7 +609,7 @@ every fingerprint scenario too: a report stops it.
   The Barlow Project Authors) and Michroma (copyright 2011 The Michroma Project Authors), each SIL Open Font License
   1.1 (`licenses/OFL-*.txt`). The glyph bakers are in `tools/ui_preview/`.
   The artwork's origins are listed in
-  [THIRD_PARTY.md](THIRD_PARTY.md). The screen extension's header, `src/melodee_screen.h`, is Melodee's (`melodee.screen/1`), MIT.
+  [THIRD_PARTY.md](THIRD_PARTY.md). The screen extension's headers, `src/melodee_screen.h` and `src/sample_screen.h`, are Melodee's (`melodee.screen/1`, Sample Plugin SDK), MIT.
 - CLAP headers: MIT license, `third_party/clap/LICENSE`.
 
 TB-303 is a trademark of Roland Corporation and MPC of inMusic Brands; this project is not affiliated with either.
