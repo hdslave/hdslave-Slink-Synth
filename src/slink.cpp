@@ -877,6 +877,15 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 p.engine.choke (n->key, n->channel, n->note_id);
             break;
         }
+        case CLAP_EVENT_NOTE_EXPRESSION:
+        {
+            // A host that speaks CLAP notes sends the pitch wheel so (SPEC 4.8): Tuning of the whole channel.
+            const auto* x = reinterpret_cast<const clap_event_note_expression*> (e);
+            if (x->expression_id == CLAP_NOTE_EXPRESSION_TUNING && x->port_index <= 0 && x->key == -1 && x->note_id == -1
+                && std::isfinite (x->value))
+                p.engine.bendTo ((float) std::clamp (x->value, -120.0, 120.0));
+            break;
+        }
         case CLAP_EVENT_MIDI:
         {
             const auto* m = reinterpret_cast<const clap_event_midi*> (e);

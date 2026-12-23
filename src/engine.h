@@ -35,11 +35,12 @@
 //     clock (120 BPM until the host tells a tempo); its note off does nothing, a choke or All Sound Off stops it.
 //     The play head, the seed, Seed Back's memory and the transposition stay as they are: the pad's step has the
 //     voice until the sequencer's next clock, which takes it back as it would have been (a pad on a clock's own
-//     frame gives way to the clock's step). Two pads on one frame: the louder plays, on a tie the later. On SP-16
-//     any other key transposes the pattern while it is held (the newest one held wins; let go, chokes, All Notes Off,
-//     a reset and a Mode switch end it, and the pattern plays as if the key had never been sent); on hdslaveOS no key
-//     does (the Transpose knob does). Mode: Notes is chromatic on both: every key plays its own pitch, as before 0.9
-//     (52 plays 52).
+//     frame, or on SP-16 the frame before it, gives way to the clock's step). Two pads on one frame: the louder
+//     plays, on a tie the later.
+//     On SP-16 any other key transposes the pattern while it is held (the newest one held wins; let go, chokes, All
+//     Notes Off, a reset and a Mode switch end it, and the pattern plays as if the key had never been sent); on
+//     hdslaveOS no key does (the Transpose knob does). Mode: Notes is chromatic on both: every key plays its own
+//     pitch, as before 0.9 (52 plays 52).
 //   The host's track transpose (transposeBy; SP-16's org.sixteen.transpose/1): semitones added to every step, pad and
 //     note that starts from then on, on top of the scale and the Transpose knob. What sounds keeps its pitch.
 #pragma once
@@ -269,6 +270,9 @@ public:
         voice.gate (true, heldNotes[held - 1].accent);
     }
 
+    // The host's pitch bend in semitones (MIDI's wheel is one of bendSemitones).
+    void bendTo (float semitones) { voice.bendTo (semitones); }
+
     // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), reset all controllers
     // (CC 121: bend and the wheel centred), All Sound Off (CC 120: panic in sequencer mode, below; in Notes
     // mode CC 120 and All Notes Off (CC 123) release the notes on their channel, as CC 123 does the transposing keys).
@@ -476,6 +480,7 @@ private:
                 resetPulse();
             }
             uint32_t run = frames;
+            bool clockNext = false; // SP-16: a clock within a frame (padWanted, below)
             if (playing)
             {
                 if (regridWanted)
@@ -492,8 +497,11 @@ private:
                 const double untilClock = ahead - clockSlack;
                 if (untilClock <= (double) (run - 1))
                     run = (uint32_t) std::ceil (untilClock);
+                clockNext = ! padBanks && ahead <= 1.0;
             }
-            if (padWanted)
+            // A host's own step rounds its place down to a frame, a clock comes on the first frame at or after its place:
+            // a pad sent on a clock can be here a frame before it. It gives way to the clock's step all the same.
+            if (padWanted && ! clockNext)
             {
                 padWanted = false;
                 playPad();
