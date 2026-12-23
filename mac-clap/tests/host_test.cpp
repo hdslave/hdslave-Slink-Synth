@@ -1545,8 +1545,8 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     if (!check(area(cutoffRect) != cutoffBeforeRes, "a panel resonance edit refreshes Cutoff's Hz readout")) return false;
 
     // A mutated pattern (Seed Mode: Random, Mutate) is no seed's own. Its first step edit keeps the rest of what plays:
-    // at once, after Play makes the pattern again, and in a saved project.
-    for (int trial=0;trial<4;++trial)
+    // at once, after Play makes the pattern again, and in a saved project. Mutate goes on from it in Random.
+    for (int trial=0;trial<5;++trial)
     {
         if (!ui.preset_load(plug,0)) return false;
         set("Seed Mode",0);
@@ -1581,7 +1581,7 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
             for (size_t i=0;i<a.size();++i) n+=a[i]!=b[i];
             return n;
         };
-        if (trial==2)
+        if (trial==2 || trial==4)
         {
             // A project holds no unedited mix: loaded over one, its seed's own pattern plays, and an edit adds to that.
             MemStream unedited;
@@ -1592,6 +1592,13 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
             press(cell(edited,0));
         }
         const auto mixed=score();
+        if (trial==4)
+        {
+            set("Mutate",.05);
+            playAndStop();
+            if (!check(apart(mixed,score())<=8,"Mutate goes on from a project loaded over a mutated pattern")) return false;
+            continue;
+        }
         press(cell(edited,3));
         MemStream project;
         clap_ostream_t projectOut {&project,MemStream::write};
@@ -1621,6 +1628,10 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
         process();
         playAndStop();
         if (!check(apart(mixed,score())==0,"taking the edit back leaves the mutated pattern as it was")) return false;
+        set("Seed Mode",0);
+        set("Mutate",.05);
+        playAndStop();
+        if (!check(apart(mixed,score())<=8,"Mutate goes on from an edited pattern, not from the seed's own")) return false;
     }
     return true;
 }
