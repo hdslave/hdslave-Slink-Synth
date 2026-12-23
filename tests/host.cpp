@@ -4138,17 +4138,19 @@ void testSp16Panel(const std::string& folder)
     auto checkFooter = [&] {
         constexpr uint32_t well = 0xff080812u;
         bool aligned = true;
-        // Check the middle of the scale, film and each page key through page and frame changes.
-        for (int x : {64,210,338,417,496,575,654,733})
+        // Check the middle of the scale, film, both play mode keys and each page key through page and frame changes.
+        for (int x : {64,150,204,265,338,417,496,575,654,733})
             aligned &= pixels[248*stride+x]==well && pixels[249*stride+x]!=well &&
                        pixels[281*stride+x]!=well && pixels[282*stride+x]==well;
         CHECK(aligned);
         CHECK(pixels[249*stride+294]==well);
         CHECK(pixels[281*stride+127]==well);
-        // The metal lip is continuous. Its curved corner ramps up to the flat rim.
-        const uint32_t rim = pixels[249*stride+210];
-        const uint32_t shoulder = pixels[249*stride+128];
-        CHECK(rim == pixels[249*stride+134] && rim != well);
+        // The storm's metal lip is continuous. Its corner ramps up to it.
+        const uint32_t rim = pixels[249*stride+134];
+        const uint32_t shoulder = pixels[249*stride+130];
+        bool lip = true;
+        for (int x = 130; x < 162; ++x) lip &= pixels[249*stride+x] != well;
+        CHECK(lip);
         CHECK((shoulder & 255u) > (well & 255u) && (shoulder & 255u) < (rim & 255u));
     };
     checkFooter();
@@ -6287,6 +6289,264 @@ void testSp16HostTranspose()
         }
 }
 
+// The controls the page shows as asleep in Mode: Notes make no difference to a note, and Mutate none to a locked seed.
+void testSp16DormantControls()
+{
+    const std::vector<Hit> line { noteOnAt (0, 48), noteOffAt (4000, 48), noteOnAt (6000, 55, 1.0), noteOnAt (9000, 43), noteOffAt (12000, 43),
+                                  noteOffAt (15000, 55) };
+    const auto notes = linePatch ({ { "Mode", 1 }, { "Pitch LFO Amount", 0.3 }, { "Seed Mode", 0 } });
+    auto turned = [&] (const Patch& patch, const char* name, double to) {
+        Instance a;
+        a.setup (patch);
+        std::vector<float> l, r;
+        a.render (30000, 100, l, r, from120, [&] (uint64_t at, uint32_t n, Events& e) {
+            if (name && at == 1000) a.set (e, name, to);
+            if (at == 0) return;
+            for (const auto& h : line)
+                if (h.frame + 100 >= at && h.frame + 100 < at + n)
+                    e.note (uint32_t (h.frame + 100 - at), h.type, int16_t (h.key), h.velocity);
+        });
+        return l;
+    };
+    const auto played = turned (notes, nullptr, 0);
+    CHECK (loudest (played, 0, played.size()) > 0.05f);
+    for (const auto& [name, to] : std::initializer_list<std::pair<const char*, double>> {
+             { "Seed Mode", 1 }, { "Seed", 77 }, { "Regen", 1 }, { "Seed Back", 1 }, { "Mutate", 1.0 }, { "Density", -7 }, { "Scale", 9 }, { "Root", 5 },
+             { "Octave", 3 }, { "Steps", 5 }, { "Transpose", 11 }, { "Gate", 0.95 }, { "Swing", 0.7 }, { "Clock Div", 1 }, { "Reset", 2 }, { "Slide", 1 } })
+        CHECK (turned (notes, name, to) == played);
+    CHECK (turned (notes, "Slide Time", 0.0) != played); // it glides the keys too
+    const auto locked = linePatch();
+    CHECK (turned (locked, "Mutate", 1.0) == turned (locked, nullptr, 0));
+}
+
+// The SP-16 page open, with what it painted.
+struct OpenPanel
+{
+    Instance& a;
+    const sixteen_plugin_screen_t* ui = nullptr;
+    std::vector<uint32_t> pixels;
+    uint16_t width = 0, height = 0;
+    uint32_t now = 1000, count = 0;
+    sixteen_screen_rect_t rects[SIXTEEN_SCREEN_MAX_DIRTY] {};
+    explicit OpenPanel (Instance& instance) : a (instance)
+    {
+        ui = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+        CHECK (ui != nullptr && ui->preferred_size (a.plugin, &width, &height));
+        pixels.resize (size_t (width) * height);
+        ui->on_open (a.plugin, width, height);
+        paint (true);
+    }
+    ~OpenPanel() { ui->on_close (a.plugin); }
+    // Paints, and checks that whatever changed was reported.
+    void paint (bool full = false)
+    {
+        sixteen_screen_surface_t surface {};
+        surface.struct_size = sizeof (surface), surface.version = SIXTEEN_SCREEN_VERSION;
+        surface.pixels = pixels.data(), surface.width = width, surface.height = height, surface.stride = width, surface.now_ms = now;
+        const auto before = pixels;
+        count = ui->render (a.plugin, &surface, full, rects, SIXTEEN_SCREEN_MAX_DIRTY);
+        bool covered = true;
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                if (before[size_t (y) * width + x] != pixels[size_t (y) * width + x])
+                    covered &= std::any_of (rects, rects + count, [&] (const auto& r) { return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height; });
+        CHECK (covered);
+    }
+    bool tap (int x, int y)
+    {
+        const bool used = ui->touch (a.plugin, SIXTEEN_TOUCH_DOWN, x, y);
+        ui->touch (a.plugin, SIXTEEN_TOUCH_UP, x, y);
+        return used;
+    }
+    std::vector<uint32_t> area (int left, int top, int right, int bottom) const
+    {
+        std::vector<uint32_t> out;
+        for (int y = top; y < bottom; ++y)
+            out.insert (out.end(), pixels.begin() + y * width + left, pixels.begin() + y * width + right);
+        return out;
+    }
+    bool save (const std::string& to) const { return writePng (to.c_str(), pixels.data(), width, height, width, 1); }
+};
+double brightness (const std::vector<uint32_t>& pixels)
+{
+    double sum = 0;
+    for (const auto p : pixels) sum += ((p >> 16) & 255) + ((p >> 8) & 255) + (p & 255);
+    return sum / double (pixels.size());
+}
+
+// Sequence | Notes stands on every page, in both layouts: which one plays is in sight, and one tap changes it.
+void testSp16PlayMode (const std::string& folder)
+{
+    Instance a (44100);
+    CHECK (a.loadPreset ("acid-line"));
+    a.setup ({ { "Seed Mode", 1 }, { "Mode", 0 } });
+    OpenPanel panel (a);
+    auto drain = [&] { Events none; OutEvents out; a.params->flush (a.plugin, &none.in, &out.out); return out; };
+    drain();
+    const auto sequenceKey = [&] { return panel.area (175, 249, 234, 282); };
+    const auto notesKey = [&] { return panel.area (236, 249, 295, 282); };
+    const auto seedPlate = [&] { return panel.area (12, 54, 172, 94); };
+    for (const bool compact : { false, true })
+    {
+        if (compact) CHECK (panel.tap (746, 20));
+        for (int page = 0; page < 6; ++page)
+        {
+            CHECK (panel.tap (339 + page * 79, 264));
+            panel.paint();
+            const auto sequence = sequenceKey(), notes = notesKey(), scaleKey = panel.area (6, 249, 121, 282);
+            const auto header = panel.area (0, 0, 780, compact ? 34 : 100), whole = panel.pixels;
+            CHECK (brightness (sequence) > brightness (notes));
+            a.plugin->on_main_thread (a.plugin);
+            const int told = remoteChangedCount;
+            CHECK (panel.tap (page % 2 ? 294 : 237, page % 3 ? 284 : 248));
+            CHECK (a.value ("Mode") == 1);
+            const auto edit = drain().stream;
+            a.plugin->on_main_thread (a.plugin);
+            CHECK (remoteChangedCount == told + 1); // the encoders follow what the mode leaves in use
+            CHECK (edit.size() == 3 && edit[0].type == CLAP_EVENT_PARAM_GESTURE_BEGIN && edit[1].id == a.id ("Mode") && edit[1].value == 1
+                   && edit[2].type == CLAP_EVENT_PARAM_GESTURE_END);
+            panel.paint();
+            CHECK (brightness (sequenceKey()) < brightness (notesKey()));
+            // The scale and what makes the pattern look asleep.
+            CHECK (brightness (panel.area (6, 249, 121, 282)) < .8 * brightness (scaleKey));
+            CHECK (panel.area (0, 0, 780, compact ? 34 : 100) != header);
+            const auto incremental = panel.pixels;
+            panel.paint (true);
+            CHECK (panel.pixels == incremental);
+            if (page == 4 || page == 2)
+                CHECK (panel.save (folder + (compact ? "/compact-notes-" : "/thorn-notes-") + (page == 4 ? "Pattern.png" : "Slide.png")));
+            CHECK (panel.tap (294, 264)); // the one that is on already: nothing to undo
+            CHECK (a.value ("Mode") == 1 && drain().stream.empty());
+            CHECK (panel.tap (page % 2 ? 175 : 234, 265));
+            CHECK (a.value ("Mode") == 0 && drain().stream.size() == 3);
+            panel.paint();
+            CHECK (panel.pixels == whole);
+        }
+    }
+    CHECK (panel.tap (760, 16));
+    panel.paint();
+    // The lightning keeps its left end, and a tap on it is no switch.
+    CHECK (! panel.tap (150, 265) && a.value ("Mode") == 0);
+    // Mode from the host.
+    CHECK (panel.tap (339 + 4 * 79, 264));
+    panel.paint();
+    const auto plate = seedPlate();
+    a.setup ({ { "Mode", 1 } });
+    panel.paint();
+    CHECK (brightness (seedPlate()) < .8 * brightness (plate));
+    CHECK (brightness (sequenceKey()) < brightness (notesKey()));
+    a.setup ({ { "Mode", 0 } });
+    panel.paint();
+    CHECK (seedPlate() == plate);
+}
+
+// A key the host sends in Mode: Sequence says at the switch what it did there: the step it played, or how far it
+// transposes. It is gone after a moment.
+void testSp16KeyCue (const std::string& folder)
+{
+    Instance a (44100);
+    a.setup ({ { "Seed Mode", 1 }, { "Mode", 0 } });
+    OpenPanel panel (a);
+    std::vector<float> l, r;
+    auto send = [&] (int key, bool on = true, bool midi = false) {
+        a.render (64, 64, l, r, stoppedTransport, [&] (uint64_t, uint32_t, Events& e) {
+            if (midi) e.midiMessage (0, on ? 0x90 : 0x80, uint8_t (key), on ? 90 : 0);
+            else e.note (0, on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, int16_t (key), 0.6);
+        });
+    };
+    const auto lit = [&] { return panel.area (175, 249, 234, 282); };
+    const auto rest = [&] { return panel.area (236, 249, 295, 282); };
+    const auto plain = lit(), other = rest();
+    std::vector<std::vector<uint32_t>> cues;
+    for (const int key : { 64, 75, 67, 48 })
+    {
+        // A key held over 60 .. 75 is a step; 48 transposes by -12.
+        const int before = redraw16Requests;
+        send (key, true, key == 67);
+        CHECK (redraw16Requests == before + 1);
+        panel.paint();
+        cues.push_back (lit());
+        CHECK (lit() != plain && rest() == other);
+        const auto incremental = panel.pixels;
+        panel.paint (true);
+        CHECK (panel.pixels == incremental);
+        if (key == 48 || key == 64)
+            CHECK (panel.save (folder + (key == 48 ? "/thorn-key-transposes.png" : "/thorn-key-step.png")));
+        send (key, false, key == 67);
+        panel.now += 1400;
+        panel.paint();
+        CHECK (lit() == cues.back());
+        panel.now += 200;
+        panel.paint();
+        CHECK (lit() == plain);
+    }
+    for (size_t i = 0; i < cues.size(); ++i)
+        for (size_t j = 0; j < i; ++j)
+            CHECK (cues[i] != cues[j]);
+    // In Mode: Notes a key plays itself, which needs no word.
+    a.setup ({ { "Mode", 1 } });
+    panel.paint();
+    const auto notes = panel.area (175, 249, 295, 282);
+    send (48);
+    panel.paint();
+    CHECK (panel.area (175, 249, 295, 282) == notes);
+    send (48, false);
+    a.setup ({ { "Mode", 0 } });
+    panel.paint();
+    CHECK (lit() == plain);
+}
+
+// The Pattern page says why the pattern, or the control in hand, is not heard.
+void testSp16PatternNotice (const std::string& folder)
+{
+    Instance a (44100);
+    CHECK (a.loadPreset ("acid-line"));
+    a.setup ({ { "Seed Mode", 1 }, { "Mode", 0 }, { "Mutate", 0 }, { "Steps", 32 } });
+    OpenPanel panel (a);
+    for (const bool compact : { false, true })
+    {
+        const auto rail = [&] { return panel.area (0, compact ? 40 : 100, 780, 247); };
+        if (compact) CHECK (panel.tap (746, 20));
+        panel.paint();
+        const auto plain = panel.pixels;
+        a.setup ({ { "Mode", 1 } });
+        panel.paint();
+        const auto notes = panel.pixels;
+        // Incremental and full frames agree while the notice stands over a moving selection.
+        for (const int turn : { 1, 1, 14, 1, -17 })
+        {
+            CHECK (panel.ui->selector_turn (a.plugin, turn));
+            panel.paint();
+            const auto incremental = panel.pixels;
+            panel.paint (true);
+            CHECK (panel.pixels == incremental);
+        }
+        CHECK (panel.pixels == notes);
+        a.setup ({ { "Mode", 0 } });
+        panel.paint();
+        CHECK (panel.pixels == plain);
+        // EDIT puts Seed Mode, Seed, Mutate and Density on the encoders. Mutate does nothing to a locked seed.
+        CHECK (panel.tap (compact ? 715 : 746, compact ? 16 : 90));
+        panel.paint();
+        const auto edit = rail();
+        a.setup ({ { "Mutate", 0.4 } });
+        panel.paint();
+        CHECK (rail() != edit);
+        CHECK (panel.save (folder + (compact ? "/compact-seed-locked.png" : "/thorn-seed-locked.png")));
+        a.setup ({ { "Seed Mode", 0 } });
+        panel.paint();
+        CHECK (rail() == edit);
+        a.setup ({ { "Seed Mode", 1 } });
+        panel.paint();
+        CHECK (rail() != edit);
+        CHECK (panel.tap (compact ? 715 : 746, compact ? 16 : 90)); // not in hand any more
+        panel.paint();
+        a.setup ({ { "Mutate", 0 } });
+        panel.paint();
+        CHECK (panel.pixels == plain);
+    }
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -6345,6 +6605,10 @@ int main (int argc, char** argv)
         testSp16NoteStreams();
         testSp16GeneratedNotes();
         testSp16HostTranspose();
+        testSp16DormantControls();
+        testSp16PlayMode (argv[2]);
+        testSp16KeyCue (argv[2]);
+        testSp16PatternNotice (argv[2]);
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;

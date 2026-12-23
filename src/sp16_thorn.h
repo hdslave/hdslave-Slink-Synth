@@ -16,6 +16,8 @@ public:
 
     int selected = 0, capturedBank = -1;
     bool heldCamera = false;
+    // Why the pattern, or the control in hand, is not heard: a plate over the pitch rail (null: none).
+    const char* notice = nullptr;
     // Without the artwork the header is one strip and the score moves up; the pitch rail takes the rows.
     bool compact = false;
     int lift() const { return compact ? compactLift : 0; }
@@ -130,7 +132,7 @@ public:
         {
             const int offset = first(v), count = std::clamp(int(v.steps)-offset,0,16);
             const int selection = selectedStep(v), playhead = v.running ? v.current : -1;
-            fullScore |= offset != lastScoreOffset;
+            fullScore |= offset != lastScoreOffset || notice != lastNotice || (notice && lastSelection != selection);
             const auto visibleBit = [offset,count](int step) -> uint16_t {
                 return step >= offset && step < offset+count ? uint16_t(1u << (step-offset)) : 0;
             };
@@ -151,6 +153,7 @@ public:
                 restoreScoreFull(r);
                 drawLane(r);
                 drawScore(r,v,offset,count,selection-offset,0,16);
+                if (notice) drawNotice(r);
             }
             else
             {
@@ -171,6 +174,7 @@ public:
             if (!fullScore && playhead != lastPlayhead)
                 markers = (oldMark | newMark) & ~columns;
             lastScoreOffset=offset;
+            lastNotice=notice;
             lastSelection=selection;
             lastPlayhead=playhead;
         }
@@ -213,6 +217,7 @@ private:
     const Ink* lastStormPx = nullptr;
     std::array<std::array<Ink,markerWidth>,markerHeight> markerUnderlay{};
     int lastScoreOffset=-1, lastSelection=-1, lastPlayhead=-1;
+    const char* lastNotice = nullptr;
 
     int lastTransport = -1;
     std::array<std::array<Ink,transportButton.w>,2> transportUnderlay{};
@@ -961,6 +966,16 @@ private:
         }
         // Repaint the part of the next connector inside a dirty column.
         if (end < count) link(end-1);
+    }
+
+    void drawNotice(const Raster& r) const
+    {
+        constexpr int height=19;
+        const int width=Raster::measure(notice,rave::small)+28;
+        const int left=(columnX(0)+columnX(15)+42-width)/2;
+        const int top=(pitchTop()+thorn::scoreRow::note-1-height)/2;
+        r.key(left,top,width,height,slink::keys::Face::control);
+        r.text(left+14,top+(height-rave::small.height)/2,notice,paper);
     }
 
     static void drawSwitches(const Raster& r,int x,uint32_t stepBit,const PatternView& v,bool focus)

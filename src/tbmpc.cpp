@@ -112,6 +112,7 @@ struct Plugin
     std::atomic<bool> showEnvelope { false };
     std::atomic<bool> previewRequested { false };
     std::atomic<bool> hasDeferredScreen {false};
+    std::atomic<uint32_t> keyUse { 0 }; // the host's last key in Mode: Sequence, counted (sp16::KeyUse)
 #else
     std::atomic<bool> screenAnimating { false };
 #endif
@@ -713,6 +714,20 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
     return true;
 }
 
+// The host's note-on. SP-16: a key that did not play its own pitch is shown at the panel's Sequence | Notes switch.
+inline void playNote (Plugin& p, int key, float velocity, int channel, int32_t noteId)
+{
+#ifdef TBMPC_SP16
+    if (! p.engine.isNotesMode() && p.panelOpen.load (std::memory_order_relaxed))
+    {
+        const int step = p.engine.stepOfKey (key);
+        p.keyUse.store (sp16::KeyUse::after (p.keyUse.load (std::memory_order_relaxed), step, key - 60), std::memory_order_relaxed);
+        askRedraw16 (p);
+    }
+#endif
+    p.engine.note (key, velocity, channel, noteId);
+}
+
 // One event: parameter values go to the engine at once; notes play steps or transpose the pattern. A button's
 // release is sent back stamped no later than `lastFrame` (an event stamped past the block is applied at its end).
 #if defined(TBMPC_SP16) && defined(__arm__)
@@ -773,7 +788,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         {
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
             if (n->port_index == 0 && n->note_id >= -1 && n->channel >= 0 && n->channel < 16 && n->key >= 0 && n->key < 128)
-                p.engine.note (n->key, (float) n->velocity, n->channel, n->note_id);
+                playNote (p, n->key, (float) n->velocity, n->channel, n->note_id);
             break;
         }
         case CLAP_EVENT_NOTE_OFF:
@@ -796,7 +811,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
             const int channel = m->data[0] & 15;
             const int status = m->data[0] & 0xf0, key = m->data[1] & 0x7f, velocity = m->data[2] & 0x7f;
             if (status == 0x90 && velocity > 0)
-                p.engine.note (key, (float) velocity / 127.0f, channel);
+                playNote (p, key, (float) velocity / 127.0f, channel, -1);
             else if (status == 0x80 || status == 0x90)
                 p.engine.noteOff (key, channel);
             else
@@ -1986,6 +2001,7 @@ bool panelRender(const void* plugin, const sixteen_screen_surface_v1_t* s, bool 
     const bool preview=p.previewRequested.load(std::memory_order_acquire);
     p.panel.dirty |= preview!=p.panel.localPlay;
     p.panel.localPlay=preview;
+    p.panel.keyUse=p.keyUse.load(std::memory_order_relaxed);
     const auto before = p.panel.shown;
     p.showEnvelope.store(p.panel.bank == sp16::performPage,std::memory_order_relaxed);
     const bool painted = p.panel.render(*s, full, panelPattern(p), p.values,
@@ -1993,6 +2009,8 @@ bool panelRender(const void* plugin, const sixteen_screen_surface_v1_t* s, bool 
     updateStepReadbacks(p, before);
     return painted;
 }
+// Whether an encoder or a finger has the control at all. (A control that is only unheard in this mode looks dormant and
+// still turns: sp16::controlHeard.)
 bool panelControlEnabled(const Plugin& p,uint32_t id)
 {
     return sp16::controlEnabled(id,int(valueOf(p,ParamId::filter)),int(valueOf(p,ParamId::glide)),int(valueOf(p,ParamId::mode)));
@@ -2258,6 +2276,15 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
         panel.select(tab);
         return finalize(true);
     }
+    if (const int choice = Panel::playModeAt(x,y); choice >= 0)
+    {
+        hdui::Edits edits;
+        edits.set(ParamId::mode,float(choice));
+        uint32_t ids[2] = { hdui::noParam, hdui::noParam };
+        syncPanelGestures(p, ids, 0, edits);
+        if (p.panelOpen.load(std::memory_order_relaxed)) askRedraw16(p);
+        return true;
+    }
     using Header = Panel::Header;
     const auto header = panel.headerAt(x,y);
     if (header == Header::face)
@@ -2459,6 +2486,7 @@ uint32_t panelV2Render (const void* plugin, const sixteen_screen_surface_t* s, b
     const bool preview = p.previewRequested.load(std::memory_order_acquire);
     p.panel.dirty |= preview != p.panel.localPlay;
     p.panel.localPlay = preview;
+    p.panel.keyUse = p.keyUse.load(std::memory_order_relaxed);
     const auto before = p.panel.shown;
     p.showEnvelope.store(p.panel.bank == sp16::performPage,std::memory_order_relaxed);
     const uint32_t painted = p.panel.renderV2(s->pixels, s->width, s->height, s->stride, s->now_ms, full,

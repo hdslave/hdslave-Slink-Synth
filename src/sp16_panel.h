@@ -34,6 +34,34 @@ inline bool controlEnabled(uint32_t id, int filterMode, int slideMode, int playM
 {
     return (id!=peakSpread || filterMode==filterTwinPeak) && (id!=slideTime || slideMode==1 || playMode==1);
 }
+// Whether turning a control can be heard now. One that cannot looks dormant, and still turns: the pattern's settings
+// wait while keys play the voice, Slide's choice belongs to the pattern, and Mutate needs seeds that change.
+inline bool controlHeard(uint32_t id, int filterMode, int slideMode, int playMode, int seedLocked)
+{
+    if (!controlEnabled(id,filterMode,slideMode,playMode)) return false;
+    if (id==mutate && seedLocked==1) return false;
+    if (playMode!=1) return true;
+    for (const uint32_t own : {seedMode,seed,regen,seedBack,mutate,density,scale,root,octave,steps,gate,transpose,
+                               clockDiv,swing,reset,glide})
+        if (id==own) return false;
+    return true;
+}
+
+// What the host's last key did in Mode: Sequence, in one word for the panel: a count, whether it played a step, and the
+// step or the semitones it transposes by.
+struct KeyUse
+{
+    static constexpr uint32_t after(uint32_t before, int step, int semitones)
+    {
+        return ((before & ~511u)+512u) | (step>=0 ? 256u | uint32_t(step) : uint32_t(semitones+128));
+    }
+    static void text(uint32_t use, char* to, size_t size)
+    {
+        if (use & 256u) std::snprintf(to,size,"Step %d",int(use & 255u)+1);
+        else std::snprintf(to,size,"Key %+d",int(use & 255u)-128);
+    }
+};
+
 using hdui::Ink;
 constexpr Ink bg = 0xff080812, cell = 0xff100d1a, grid = 0xff302840;
 constexpr Ink inactive = 0xff787583;
@@ -46,6 +74,10 @@ constexpr int footerTop = tabTop + 2, footerHeight = 33, footerBottom = footerTo
 constexpr int stormX = 127;
 static_assert(thorn::storm.h == footerHeight - 2, "Bake the storm at the footer aperture height");
 constexpr int gridTop = 131, gridHeight = 113;
+// Sequence | Notes, on every page: what plays the voice. The storm keeps the rest of its window.
+constexpr int playModeKeyWidth = 59, playModeGap = 2;
+constexpr int playModeX = stormX+thorn::storm.w-2*playModeKeyWidth-playModeGap;
+constexpr uint32_t keyUseMs = 1500;
 
 struct ActionButton
 {
@@ -908,6 +940,17 @@ struct Raster : hdui::Raster
         }
     }
 
+    // Halfway to the background: artwork of a control that cannot be heard now.
+    void dim(int x, int y, int width, int height) const
+    {
+        for (int j=y; j<y+height; ++j)
+        {
+            Ink* row = px+j*w+x;
+            for (int i=0; i<width; ++i)
+                row[i] = 0xff000000u | (((row[i]>>1) & 0x007f7f7fu) + ((bg>>1) & 0x007f7f7fu));
+        }
+    }
+
     // Same swept-shoulder geometry as slink::keys::key, with a custom enamel and rim palette.
     [[gnu::noinline, gnu::noclone]] void tintedKey(int x,int y,int width,int height,Ink top,Ink foot,Ink crown,Ink lip) const
     {
@@ -1138,6 +1181,7 @@ public:
         return ribbonBottom(row)+1-height;
     }
     bool localPlay = false;
+    uint32_t keyUse = 0; // the host's last key in Mode: Sequence (KeyUse)
     int finger = -1;
     bool dirty = true;
     PatternView shown {};
@@ -1181,6 +1225,12 @@ public:
         const uint32_t pitch = stepParamBase + stepParamSlots * std::clamp(thorn.selected, 0, steps - 1);
         return {pitch, pitch + 1, pitch + 2, pitch + 3,
                 SIXTEEN_SCREEN_V1_INVALID_PARAM_ID, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID};
+    }
+    // The Sequence | Notes switch: 0 or 1, with the whole height of the footer to aim at.
+    static int playModeAt(int x, int y)
+    {
+        if (y < tabTop || y >= SIXTEEN_SCREEN_DEFAULT_HEIGHT || x < playModeX || x >= stormX+thorn::storm.w) return -1;
+        return x >= playModeX+playModeKeyWidth+playModeGap/2;
     }
     static int tabAt(int x,int y)
     {
@@ -1271,16 +1321,24 @@ public:
             values[i] = v;
         }
         dirty = false;
+        const int playMode = int(value(mode)), seedLocked = int(value(seedMode));
+        const bool keyUseWasShown = keyUseShown;
+        const bool keyUsed = keyUse != shownKeyUse;
+        if (keyUsed) keyUseSince = nowMs;
+        shownKeyUse = keyUse;
+        keyUseShown = playMode == 0 && (keyUsed || (keyUseShown && nowMs-keyUseSince < keyUseMs));
+        const bool playModeChanged = playMode != paintedPlayMode || keyUsed || keyUseShown != keyUseWasShown;
         Raster r{pixels, stride, height};
         const auto changed = [changes](std::initializer_list<uint32_t> ids) {
             for (const auto id : ids)
                 if (changes & (uint64_t(1) << id)) return true;
             return false;
         };
-        const bool footerChanged = layoutChanged || changed({root,scale});
+        const bool footerChanged = layoutChanged || changed({root,scale}) || playMode != paintedPlayMode;
         const bool surfaceValid = !full && paintedBank >= 0 && paintedCompact == compact;
         const int curRoot = int(value(root)), curScale = int(value(scale));
-        const bool fullFooterPaint = !surfaceValid || changed({root,scale}) || paintedRoot != curRoot || paintedScale != curScale;
+        const bool fullFooterPaint = !surfaceValid || changed({root,scale}) || paintedRoot != curRoot || paintedScale != curScale
+            || paintedPlayMode != playMode;
         if (fullFooterPaint) drawFooter(r);
         else if (paintedBank != bank) drawFooterTabs(r, paintedBank, bank);
         bool bodyChanged = layoutChanged;
@@ -1419,11 +1477,24 @@ public:
         const bool fullHeaderPaint = !surfaceValid || changed({seed,mode}) || paintedSeed != curSeed;
         const bool stepHeaderPaint = sequenceChanged || selectionChanged || !surfaceValid || paintedButton != button;
         const bool editPaint = fullHeaderPaint || paintedPatternSetup != patternSetup;
+        thorn.notice = playMode == 1 ? "NOTES MODE: PATTERN OFF"
+                     : patternSetup && seedLocked == 1 && value(mutate) > 0 ? "SEED LOCKED: MUTATE HAS NO EFFECT" : nullptr;
         ThornPage::DrawFlags tf{};
         const bool thornChanged = thorn.draw(r,shown,nowMs,full,fullHeaderPaint,stepHeaderPaint,bank==patternPage,
                                              layoutChanged || notesChanged,curSeed,button,tf);
         if (editPaint)
             drawPatternSetup(r);
+        if (fullHeaderPaint && playMode == 1)
+        {
+            // The seed and Regen make the pattern, which is not heard.
+            const auto& regenKey = thorn.header().regen;
+            if (compact) r.dim(compactStrip::seedTitleX,compactStrip::stripY+3,compactStrip::seedBarsX+48-compactStrip::seedTitleX,compactStrip::stripH-6);
+            else r.dim(12,54,160,40);
+            r.dim(regenKey.x,regenKey.y,regenKey.w,regenKey.h);
+        }
+        const bool switchPaint = tf.storm || playModeChanged;
+        if (switchPaint) drawPlayMode(r,playMode);
+        paintedPlayMode = playMode;
         paintedCompact = compact;
         paintedPatternSetup = patternSetup;
         paintedBank = bank;
@@ -1431,7 +1502,7 @@ public:
         paintedSeed = curSeed;
         paintedRoot = curRoot;
         paintedScale = curScale;
-        if (!thornChanged && !bodyChanged && !footerChanged)
+        if (!thornChanged && !bodyChanged && !footerChanged && !switchPaint)
             return 0;
 
         sixteen_screen_rect_t rects[SIXTEEN_SCREEN_MAX_DIRTY]{};
@@ -1528,7 +1599,7 @@ public:
                 }
             if (footerChanged)
                 rects[count++] = {0, (int16_t)tabTop, SIXTEEN_SCREEN_DEFAULT_WIDTH, (uint16_t)(SIXTEEN_SCREEN_DEFAULT_HEIGHT - tabTop)};
-            else if (tf.storm)
+            else if (switchPaint)
                 rects[count++] = {stormX, footerTop, thorn::storm.w, footerHeight};
         }
         if (maxDirty==1 && count>1)
@@ -1590,7 +1661,9 @@ private:
     bool pendingFull = false;
     bool paintedCompact = false;
     bool paintedPatternSetup = false;
-    int paintedBank = -1, paintedButton = -1, paintedSeed = -1, paintedRoot = -1, paintedScale = -1;
+    int paintedBank = -1, paintedButton = -1, paintedSeed = -1, paintedRoot = -1, paintedScale = -1, paintedPlayMode = -1;
+    uint32_t shownKeyUse = 0, keyUseSince = 0;
+    bool keyUseShown = false;
     int shownSelection = -1;
     int shownPatternFocus = -1;
     std::array<bool,2> performPadHeld{false,false};
@@ -1680,6 +1753,7 @@ private:
             if (choice == scaleFromVersion2(ascendingMelodicMinorScale)) tile = ascendingMelodicMinorScale;
             r.tile(controls::scaleName,tile,scaleX,255);
         }
+        if (value(mode) >= .5f) r.dim(gridLeft,footerTop,controls::scaleKey.w,footerHeight);
         for (int i=0; i<int(std::size(banks)); ++i)
         {
             const int x = tabLeft+i*tabWidth;
@@ -1687,16 +1761,37 @@ private:
             if (i) r.box(x-2,footerTop+footerHeight/2+1,2,1,i==bank ? ice : 0xff524b69);
         }
     }
+    // What plays the voice, and one tap to change it. A key the host sent to the sequence shows what it did there.
+    void drawPlayMode(const Raster& r, int playMode) const
+    {
+        constexpr int stormShown = playModeX-playModeGap-stormX;
+        r.key(stormX,footerTop,stormShown,footerHeight,slink::keys::Face::window,bg,1,false);
+        char used[16] = "";
+        if (keyUseShown) KeyUse::text(shownKeyUse,used,sizeof(used));
+        for (int i=0; i<2; ++i)
+        {
+            const int x = playModeX+i*(playModeKeyWidth+playModeGap);
+            const bool active = i == playMode;
+            r.box(x-playModeGap,footerTop,playModeGap,footerHeight,bg);
+            r.key(x,footerTop,playModeKeyWidth,footerHeight,active ? slink::keys::Face::lit : slink::keys::Face::control);
+            const char* label = i==0 && keyUseShown ? used : modeChoices[i];
+            r.text(x+(playModeKeyWidth-Raster::measure(label,rave::small))/2,footerTop+(footerHeight-rave::small.height)/2,
+                   label,active?paper:muted);
+        }
+    }
     void drawSlideSwitch(const Raster& r) const
     {
-        r.text(gridLeft+9,ribbonY()+6,"Slide",muted);
+        const bool heard = value(mode) < .5f;
+        r.text(gridLeft+9,ribbonY()+6,"Slide",heard ? muted : inactive);
         for (int i=0; i<2; ++i)
         {
             const int x = slideChoiceX+i*(slideChoiceWidth+slideChoiceGap);
             const bool active = i == int(value(glide));
-            r.key(x,ribbonY()+2,slideChoiceWidth,ribbonHeight-4,active ? slink::keys::Face::lit : slink::keys::Face::control);
+            r.key(x,ribbonY()+2,slideChoiceWidth,ribbonHeight-4,!heard ? slink::keys::Face::dormant
+                  : active ? slink::keys::Face::lit : slink::keys::Face::control);
             const char* label = glideChoices[i];
-            r.text(x+(slideChoiceWidth-Raster::measure(label,rave::small))/2,ribbonY()+6,label,active?paper:muted);
+            r.text(x+(slideChoiceWidth-Raster::measure(label,rave::small))/2,ribbonY()+6,label,
+                   heard ? (active?paper:muted) : (active?muted:inactive));
         }
     }
 
@@ -1707,7 +1802,7 @@ private:
         {
             const auto [x,width] = ribbonCard(i);
             const uint32_t id = banks[bank].ids[i];
-            const bool enabled = controlEnabled(id,int(value(filter)),int(value(glide)),int(value(mode)));
+            const bool enabled = controlHeard(id,int(value(filter)),int(value(glide)),int(value(mode)),int(value(seedMode)));
             r.key(x,ribbonY(),width,ribbonHeight,enabled ? slink::keys::Face::control : slink::keys::Face::dormant);
             if (bank == slidePage && i == 0)
             {
