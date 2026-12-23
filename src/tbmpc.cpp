@@ -13,6 +13,7 @@
 #include <sixteen/transpose.h>
 #else
 #include "melodee_screen.h"
+#include "mpc_host.h"
 #endif
 
 #include <clap/clap.h>
@@ -27,6 +28,8 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <thread>
+#include <utility>
 
 namespace tbmpc
 {
@@ -139,6 +142,8 @@ struct Plugin
     std::atomic<uint64_t> framesDone { 0 };
     double sampleRate = 44100.0; // activate's rate: half a second of frames for the freshness window
     std::array<uint32_t,sp16::stepParamSlots> defaultStepBits {};
+    // Step edits that came while the page saved a mutated pattern, a bit a parameter [audio thread] (makeStepsLater).
+    struct { uint64_t rows[2] {}; uint16_t seed = 0; int16_t value[sp16::stepParamCount] {}; } stepsLater;
     PatternView uiPattern {};
     uint32_t uiPatternVersion = 1; // published versions are even
     bool recallDirty = true; // UI thread
@@ -146,6 +151,7 @@ struct Plugin
     std::array<float,scoreParameters.size()> recalledInputs {};
 #ifndef TBMPC_SP16
     const melodee_screen_host_t* hostScreen = nullptr;
+    PageKeys keys;
     // The screen callbacks are serialized by the host. A background instance only publishes its pattern.
     std::unique_ptr<Screen> screen;
     Screen* openScreen()
@@ -540,16 +546,43 @@ PatternView mpcScreenPattern(Plugin& p, const Screen& screen);
 #endif
 inline bool refreshPattern(Plugin& p);
 
+// A step's edits. A mutated pattern not edited yet has none saved: it reads as the ones its first edit will save.
+uint16_t stepCell (const sp16::SeedEdits& bank, const PatternView& score, int step)
+{
+    return bank.kept(score.mix) ? bank.cell(uint16_t(score.seed),step) : score.mixCells[step];
+}
+
+// Before a step is edited: a mutated pattern is saved whole, so the edit leaves the other steps as they play. False: the
+// other thread is saving one now, every step of it.
+bool tryKeepMix (sp16::SeedEdits& bank, const PatternView& score)
+{
+    return bank.kept(score.mix) || bank.keep(score.mix,uint16_t(score.seed),score.mixCells);
+}
+// [main thread] The audio thread's save is 32 stores long: waited for.
+void keepMix (sp16::SeedEdits& bank, const PatternView& score)
+{
+    while (!tryKeepMix(bank,score)) std::this_thread::yield();
+}
+
 int stepParamValue (Plugin& p, int index)
 {
     const int step = stepNumber(index);
     const auto lane = sp16::StepLane(int(sp16::StepLane::pitch) + stepLane(index));
-    const auto seed = uint16_t(valueOf(p,ParamId::seed));
-    const uint16_t cell = p.stepEdits.editor().cell(seed,step);
+    const uint16_t cell = stepCell(p.stepEdits.editor(),editTargetPattern(p),step);
     if (lane==sp16::StepLane::pitch) return sp16::StepEdits::pitch(cell);
     const unsigned pair = cell >> sp16::StepEdits::flagShift(lane);
     if (pair & 2u) return pair & 1u;
     return (stepBits(editTargetPattern(p),lane) >> step) & 1u;
+}
+
+// The pattern the next clock plays: one that waits to be made again (Density turned while stopped) from a copy, as a step
+// pad plays it (Engine::playPad).
+[[gnu::noinline]] Tb3po::Pattern patternToPlay (const Tb3po& seq)
+{
+    if (!seq.patternWaiting()) return seq.pattern();
+    Tb3po next=seq;
+    next.regenerate();
+    return next.pattern();
 }
 
 void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudio)
@@ -564,23 +597,62 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
     const auto lane=sp16::StepLane(int(sp16::StepLane::pitch)+stepLane(index));
     const bool pitch=lane==sp16::StepLane::pitch;
     const int next=int(std::round(std::clamp(value,pitch ? -127. : 0.,pitch ? 127. : 1.)));
-    if (!pitch && (!fromAudio || seed==seq.playingSeed()))
+    auto& later = p.stepsLater;
+    const uint64_t row=1ull << (index&63);
+    if (fromAudio) later.rows[index>>6] &= ~row; // this one is the newer
+    PatternView playing {};
+    if (fromAudio)
+    {
+        playing.seed=seed;
+        playing.mix=seq.mutated();
+        if (!bank.kept(playing.mix)) seq.asEdits(playing.mixCells,playing.seedPitch);
+    }
+    const auto& score=fromAudio ? playing : editTargetPattern(p);
+    const uint16_t cell=stepCell(bank,score,step);
+    if (pitch)
+    {
+        if (sp16::StepEdits::pitch(cell)==next) return;
+    }
+    else
     {
         uint32_t flags;
         if (fromAudio)
         {
-            const auto generated=seq.pattern();
+            const auto generated=patternToPlay(seq);
             flags=lane==sp16::StepLane::gate ? generated.gates :
                   lane==sp16::StepLane::accent ? generated.accents : generated.slides;
         }
         else
-            flags=stepBits(editTargetPattern(p),lane);
-        if (sp16::StepEdits::flag(bank.cell(seed,step),lane,(flags>>step)&1u)==(next!=0)) return;
+            flags=stepBits(score,lane);
+        if (sp16::StepEdits::flag(cell,lane,(flags>>step)&1u)==(next!=0)) return;
+    }
+    if (!fromAudio) keepMix(bank,score);
+    else if (!tryKeepMix(bank,score))
+    {
+        // The page is saving this pattern: made at the next block (applyPendingValues), or its save could cover it.
+        if (later.seed!=seed) later.rows[0]=later.rows[1]=0, later.seed=seed;
+        later.rows[index>>6] |= row;
+        later.value[index]=int16_t(next);
+        if (p.host->request_process) p.host->request_process(p.host);
+        return;
     }
     if (!bank.set(seed,step,lane,next)) return;
     if (fromAudio) p.engine.useStepEdits(bank);
     if (bank.notification.exchange(seed,std::memory_order_acq_rel)<0)
         p.host->request_callback(p.host);
+}
+
+// [audio thread] The edits put off while the page saved a mutated pattern.
+[[gnu::noinline, gnu::cold]] void makeStepsLater (Plugin& p)
+{
+    auto& later = p.stepsLater;
+    const bool stands = p.engine.sequencer().currentSeed()==later.seed;
+    for (int word=0; word<2; ++word)
+        for (uint64_t rows=std::exchange(later.rows[word],0); stands && rows!=0; rows&=rows-1)
+        {
+            const int index=word*64+__builtin_ctzll(rows);
+            setStepParam(p,index,later.value[index],p.stepEditsRevision,true);
+        }
 }
 
 void notifyPendingStepEdit (Plugin& p);
@@ -646,7 +718,7 @@ bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* te
         if (size == 0 || !std::isfinite(value)) return false;
         if (stepLane(stepIndex) == 0)
         {
-            const int pitch = editTargetPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
+            const int pitch = editTargetPattern(of(plugin)).seedPitch[stepNumber(stepIndex)];
             const int semitones = int(std::round(std::clamp(value,-127.,127.)));
             sp16::formatStepNote(std::clamp(pitch+128*semitones,-32768,32767),text,size);
         }
@@ -683,7 +755,7 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
             if (pc==std::end(rootChoices) || parsed.ec!=std::errc{} || parsed.ptr!=input.data()+input.size()
                 || octave < -20 || octave > 23)
                 return false;
-            const int cv = editTargetPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
+            const int cv = editTargetPattern(of(plugin)).seedPitch[stepNumber(stepIndex)];
             const int target = (octave+1)*12+int(pc-std::begin(rootChoices))-36;
             const int estimate = target-sp16::pitchSemitone(cv);
             // Half-semitone values round away from zero on the same ruler used by the grid.
@@ -862,11 +934,14 @@ inline void applyPendingValues(Plugin& p)
         p.engine.useStepEdits(bank);
         p.stepEditsRevision = bank.projectRevision;
         p.seenStepEditSeq = editSeq;
+        p.stepsLater.rows[0] = p.stepsLater.rows[1] = 0; // of the project before
     }
     else if (__builtin_expect (editSeq != p.seenStepEditSeq, 0))
     {
+        std::atomic_thread_fence(std::memory_order_acquire); // with the count, the edits it counted
         p.seenStepEditSeq = editSeq;
         p.engine.refreshStepEdits();
+        if ((p.stepsLater.rows[0] | p.stepsLater.rows[1]) != 0) makeStepsLater(p); // the save they waited for was counted
     }
     const bool moved = p.mainChanged.load(std::memory_order_relaxed)
                     && p.mainChanged.exchange(false,std::memory_order_acquire);
@@ -1001,6 +1076,9 @@ PatternView scoreOf(const Tb3po& seq)
         score.slides |= uint32_t(seq.slid(s)) << s;
         score.accents |= uint32_t(seq.accented(s)) << s;
     }
+    std::copy_n(score.generatedPitch,Tb3po::maxSteps,score.seedPitch);
+    score.mix = seq.mutated();
+    if (score.mix) seq.asEdits(score.mixCells,score.seedPitch);
     return score;
 }
 
@@ -1086,6 +1164,7 @@ void setAll (Plugin& p, const float* values)
         const auto& bank = p.stepEdits.audio();
         p.engine.useStepEdits(bank);
         p.stepEditsRevision = bank.projectRevision;
+        p.stepsLater.rows[0] = p.stepsLater.rows[1] = 0;
         for (uint32_t i = 0; i < paramCount; ++i)
             p.applied[i] = values[i], p.engine.set (paramTable[i].id, values[i]);
         p.engine.settle();
@@ -1307,7 +1386,8 @@ bool pluginInit (const clap_plugin* plugin)
 #endif
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
 #ifndef TBMPC_SP16
-    p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
+    p.hostScreen = static_cast<const melodee_screen_host_t*> (screenHostOf (p.host));
+    p.keys.find (p.host);
 #endif
 #ifdef TBMPC_SP16
     p.hostRemote = static_cast<const clap_host_remote_controls_t*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS));
@@ -1619,6 +1699,7 @@ bool screenDraw (const void* plugin, const melodee_screen_frame_t* f)
     const hdui::Host h = hostOf (f);
     screen->setView(mpcScreenPattern(p,*screen));
     const bool drew = screen->paint (h, f->pixels, (int) f->stride, f->redraw_all != 0);
+    p.keys.offer (p.host, screen->takes());
     const bool moving = screen->animating (h);
     p.screenAnimating.store (moving, std::memory_order_relaxed);
     // Still moving (a step lighting): the next paint is asked for from here too, not only from process(), which a
@@ -1674,25 +1755,30 @@ bool applyScreenEdits (Plugin& p, const hdui::Edits& edits)
 
 bool screenInput (const void* plugin, const melodee_screen_input_t* e)
 {
-    if (plugin == nullptr || e == nullptr || e->kind > MELODEE_SCREEN_STEP)
+    if (plugin == nullptr || e == nullptr || e->kind > SAMPLE_SCREEN_ERASE)
         return false;
     auto& p = of (static_cast<const clap_plugin*> (plugin));
     hdui::Edits edits;
     auto* screen = p.openScreen();
     if (!screen) return false;
+    if (e->kind > SAMPLE_SCREEN_STEP && ! p.keys.takes (screen->takes(), e->kind)) return false;
     screen->setView(mpcScreenPattern(p,*screen));
     const bool used = screen->input ((hdui::Key) e->kind, e->value, e->shift != 0, edits);
+    p.keys.offer (p.host, screen->takes());
     bool active = applyScreenEdits (p, edits);
-    if (edits.toggleGate >= 0 || edits.pitchStep >= 0)
+    if (edits.toggleGate >= 0 || edits.pitchStep >= 0 || edits.clearStep >= 0)
     {
         notifyPendingStepEdit(p);
         const auto serial = p.recallSerial.load(std::memory_order_relaxed);
         const auto score = mpcScreenPattern(p,*screen);
         if (edits.toggleGate >= 0)
             setStepParam(p,edits.toggleGate*sp16::stepParamSlots+1,1-((score.gates>>edits.toggleGate)&1u),serial,false);
+        else if (edits.clearStep >= 0) // a rest: no gate, accent or slide, at the pitch the seed gave it
+            for (int lane = 0; lane < sp16::stepParamSlots; ++lane)
+                setStepParam(p,edits.clearStep*sp16::stepParamSlots+lane,0,serial,false);
         else
         {
-            const int offset = sp16::StepEdits::pitch(p.stepEdits.editor().cell(uint16_t(score.seed),edits.pitchStep));
+            const int offset = sp16::StepEdits::pitch(stepCell(p.stepEdits.editor(),score,edits.pitchStep));
             setStepParam(p,edits.pitchStep*sp16::stepParamSlots,double(offset)+edits.pitchDelta,serial,false);
         }
         notifyPendingStepEdit(p);
@@ -1771,11 +1857,12 @@ PatternView mpcScreenPattern(Plugin& p, const Screen& screen)
 {
     if (!screen.editingSteps()) return panelPattern(p);
     auto score = editTargetPattern(p);
+    if (!p.stepEdits.editor().kept(score.mix)) return score; // mutated, not edited yet: as it plays
     const auto edits=p.stepEdits.editor().forSeed(uint16_t(score.seed));
     for (int i=0; i<score.steps; ++i)
     {
         const uint16_t edit = edits.cells[i];
-        score.pitch[i] = int16_t(std::clamp(score.generatedPitch[i] + 128*sp16::StepEdits::pitch(edit),-32768,32767));
+        score.pitch[i] = int16_t(std::clamp(score.seedPitch[i] + 128*sp16::StepEdits::pitch(edit),-32768,32767));
         if (!edit) continue;
         const uint32_t mask = 1u<<i;
         auto apply = [&](uint32_t& flags, sp16::StepLane lane) {
@@ -2075,8 +2162,10 @@ bool panelTurnCommon(const void* plugin, int32_t delta, bool suggest)
         const int step = panel.thorn.selectedStep(score);
         const uint16_t seed = uint16_t(score.seed);
         auto& edits=p.stepEdits.editor();
-        const int before=sp16::StepEdits::pitch(edits.cell(seed,step));
+        const int before=sp16::StepEdits::pitch(stepCell(edits,score,step));
         const int after = int(std::clamp<int64_t>(int64_t(before)+delta,-127,127));
+        if (after == before) return true;
+        keepMix(edits,score);
         if (edits.set(seed,step,sp16::StepLane::pitch,after)) notifyStepEdit(p,seed);
         return true;
     }
@@ -2165,12 +2254,17 @@ bool dragStep(Plugin& p,int x,int y,bool down,bool suggest)
     bool changed=false;
     if (lane==sp16::StepLane::pitch)
     {
-        changed=edits.set(panel.gestureSeed,step,lane,offset);
+        if (offset!=sp16::StepEdits::pitch(stepCell(edits,panel.shown,step)))
+        {
+            keepMix(edits,panel.shown);
+            changed=edits.set(panel.gestureSeed,step,lane,offset);
+        }
     }
     else
     {
         if (!down && previous==step) return true;
         const int from=previous<0 ? step : previous;
+        keepMix(edits,panel.shown);
         for (int i=std::min(from,step);i<=std::max(from,step);++i)
             changed |= edits.set(panel.gestureSeed,i,lane,panel.paintOn);
     }
@@ -2426,7 +2520,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     panel.gesture=Panel::Gesture::steps;
     panel.startStep=step;
     panel.gestureSeed=uint16_t(panel.shown.seed);
-    const auto cell=p.stepEdits.editor().cell(panel.gestureSeed,step);
+    const auto cell=stepCell(p.stepEdits.editor(),panel.shown,step);
     panel.startOffset=sp16::StepEdits::pitch(cell);
     panel.thorn.capturedBank=step/16*16;
     const auto bits=panel.lane==sp16::StepLane::gate ? panel.shown.gates :
@@ -2543,7 +2637,8 @@ const void* pluginExtension (const clap_plugin*, const char* id)
         return &remoteControlsExtension;
     if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerExtension;
 #else
-    if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0) return &screenExtension;
+    // The Sample Plugin SDK's ID for the same table, for a host that knows only that one.
+    if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0 || std::strcmp (id, SAMPLE_SCREEN_CLAP) == 0) return &screenExtension;
 #endif
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &stateExtension;

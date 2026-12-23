@@ -57,24 +57,30 @@ public:
         const auto it = saved.find(seed);
         return it == saved.end() ? StepEdits{seed} : it->second;
     }
-    void publish(const StepEdits& edits)
+    // `mix`: the mutated pattern these edits hold whole (Tb3po::reset counts them), 0 for none. Its other edits, and
+    // the audio thread, then read it from here (kept).
+    void publish(const StepEdits& edits, uint32_t mix = 0)
     {
         const bool empty = std::all_of(edits.cells.begin(),edits.cells.end(),[](uint16_t w){ return w == 0; });
         if (empty) saved.erase(edits.seed);
         else saved[edits.seed] = edits;
         beginWrite();
         write(edits);
+        if (!kept(mix)) keptMix.store(mix,std::memory_order_relaxed);
         endWrite();
     }
-    void replace(Records records)
+    // `mix`: the newest mutated pattern so far. None of them belongs to the project these records come from.
+    void replace(Records records, uint32_t mix = 0)
     {
         beginWrite();
+        keptMix.store(mix,std::memory_order_relaxed);
         for (const auto& item : saved)
             if (!records.count(item.first)) write(StepEdits{item.first});
         for (const auto& item : records) write(item.second);
         endWrite();
         saved = std::move(records);
     }
+    bool kept(uint32_t mix) const { return keptMix.load(std::memory_order_relaxed) >= mix; } // 0, no mix: always
     uint32_t revision() const { return version.load(std::memory_order_acquire); }
 
     bool readIfChanged(uint16_t seed, uint32_t& last, StepEdits& edits) const
@@ -102,7 +108,7 @@ private:
         ~Page() { for (auto& row : rows) delete row.load(std::memory_order_relaxed); }
     };
     std::array<std::atomic<Page*>,256> pages{};
-    std::atomic<uint32_t> version{0};
+    std::atomic<uint32_t> version{0}, keptMix{0};
     Records saved;
 
     // A single main-thread writer owns both records and page allocation. Published
@@ -141,10 +147,10 @@ public:
     Slot& editor() { return slots[editorIndex]; }
     const Slot& audio() const { return slots[audioIndex]; }
 
-    void stage(SeedEdits::Records rows, uint32_t revision, const float* values, bool preset)
+    void stage(SeedEdits::Records rows, uint32_t revision, const float* values, bool preset, uint32_t mix = 0)
     {
         auto& next=slots[spare];
-        next.edits.replace(std::move(rows));
+        next.edits.replace(std::move(rows),mix);
         std::copy_n(values,N,next.values.begin());
         next.revision=revision;
         next.preset=preset;

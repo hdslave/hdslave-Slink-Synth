@@ -53,7 +53,7 @@ void publishStepEdit(Plugin& p)
         lock.set(ParamId::seedMode,1);
         applyScreenEdits(p,lock);
     }
-    p.projects.editor().edits.publish(p.manual);
+    p.projects.editor().edits.publish(p.manual,p.panel.shown.mix);
     const auto* state=static_cast<const clap_host_state*>(p.host->get_extension(p.host,CLAP_EXT_STATE));
     if (state && state->mark_dirty) state->mark_dirty(p.host);
     wakePanel(p);
@@ -108,7 +108,10 @@ bool beginStepGesture(Plugin& p,int step,sp16::StepLane lane)
     panel.gesture=sp16::Panel::Gesture::steps;
     panel.startStep=step;
     panel.gestureSeed=uint16_t(panel.shown.seed);
-    p.manual=p.projects.editor().edits.forSeed(panel.gestureSeed);
+    auto& edits=p.projects.editor().edits;
+    p.manual=edits.forSeed(panel.gestureSeed);
+    // A mutated pattern's first edit saves it whole, so the other steps stay as they play.
+    if (!edits.kept(panel.shown.mix)) std::copy_n(panel.shown.mixCells,32,p.manual.cells.begin());
     panel.startOffset=p.manual.seed==panel.gestureSeed ? sp16::StepEdits::pitch(p.manual.cells[step]) : 0;
     panel.thorn.capturedBank=step/16*16;
     const auto bits=panel.lane==sp16::StepLane::gate ? panel.shown.gates :

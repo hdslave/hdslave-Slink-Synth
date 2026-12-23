@@ -52,6 +52,7 @@ public:
             markSeed(item.first);
         }
         projectRevision=recall;
+        keptMix.store(0,std::memory_order_relaxed);
         notification.store(-1,std::memory_order_relaxed);
         version.store(0,std::memory_order_relaxed);
         return true;
@@ -81,6 +82,26 @@ public:
         if (projectEditSeq) projectEditSeq->fetch_add(1,std::memory_order_release);
         return true;
     }
+    // A mutated pattern (Tb3po::reset; `mix` counts them) saved whole as its seed's edits, once: whichever thread edits
+    // it first writes all 32 cells as one change, and only then counts it as kept. While the page writes them the audio
+    // thread takes nothing. False: the other thread is writing one now, and an edit made meanwhile could be lost under it.
+    bool keep(uint32_t mix,uint16_t seed,const uint16_t* cells)
+    {
+        uint32_t none=0;
+        if (!writing.compare_exchange_strong(none,1,std::memory_order_acquire,std::memory_order_relaxed)) return false;
+        std::atomic_thread_fence(std::memory_order_release);
+        if (keptMix.load(std::memory_order_relaxed)<mix)
+        {
+            for (unsigned i=0;i<32;++i) __atomic_store_n(words.get()+32u*seed+i,cells[i],__ATOMIC_RELAXED);
+            markSeed(seed);
+            keptMix.store(mix,std::memory_order_release);
+            version.fetch_add(1,std::memory_order_release);
+        }
+        writing.store(0,std::memory_order_release);
+        if (projectEditSeq) projectEditSeq->fetch_add(1,std::memory_order_release);
+        return true;
+    }
+    bool kept(uint32_t mix) const { return keptMix.load(std::memory_order_acquire)>=mix; } // 0, no mix: always
     StepEdits forSeed(uint16_t seed) const
     {
         StepEdits edits{seed};
@@ -107,20 +128,30 @@ public:
     }
     bool readIfChanged(uint16_t seed,uint32_t& last,StepEdits& current) const
     {
-        const uint32_t revision=version.load(std::memory_order_relaxed);
-        if (revision==last && current.seed==seed) return false;
-        std::atomic_thread_fence(std::memory_order_acquire);
-        const auto next=forSeed(seed);
-        last=revision;
-        if (current.seed==seed && current.cells==next.cells) return false;
-        current=next;
-        return true;
+        for (;;)
+        {
+            const uint32_t revision=version.load(std::memory_order_relaxed);
+            if (revision==last && current.seed==seed) return false;
+            if (writing.load(std::memory_order_acquire)!=0) return false; // keep(): its end asks for another read
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const auto next=forSeed(seed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            // Changed meanwhile: one keep() is read whole or not at all. `writing` first: a keep() that ends between the
+            // two loads then shows in the version.
+            if (writing.load(std::memory_order_acquire)!=0 || version.load(std::memory_order_relaxed)!=revision)
+                continue;
+            last=revision;
+            if (current.seed==seed && current.cells==next.cells) return false;
+            current=next;
+            return true;
+        }
     }
     uint32_t revision() const { return version.load(std::memory_order_acquire); }
     uint32_t projectRevision=0;
 private:
     static_assert(__atomic_always_lock_free(sizeof(uint16_t),nullptr),"step writes must be lock-free");
     std::atomic<uint32_t> version{0};
+    std::atomic<uint32_t> keptMix{0}, writing{0};
     std::unique_ptr<uint16_t,decltype(&std::free)> words{nullptr,&std::free};
     std::unique_ptr<std::atomic<uint32_t>[]> used;
 public:

@@ -1700,6 +1700,43 @@ int main (int argc, char** argv)
         });
         std::printf("ok  six successive Cocoa clicks on the Regen face and caption roll six seeds\n");
     }
+    if (section ("mutated"))
+    {
+        // The first step edit of a mutated pattern saves the whole of it as step edits (host_test holds them against
+        // the score). Play afterwards adds nothing to it, and the CLAP opens and saves the same project.
+        using namespace tbmpc;
+        auto project = initState;
+        setValue (project, ParamId::seedMode, 0.0f);
+        setValue (project, ParamId::mutate, 0.3f);
+        setValue (project, ParamId::steps, 32.0f);
+        VstSynth vst;
+        loadVst (vst, project);
+        auto play = [&] {
+            for (int k = 0; k < 64; ++k)
+            {
+                const auto context = vstContext ({ k < 56, false, k * 256 * 2.0 / rate, 120.0, k * 256 });
+                processVst (vst, 256, {}, {}, &context);
+            }
+            pumpMainThread (0.05);
+        };
+        withPanel (vst, [&] {
+            for (int k = 0; k < 4; ++k) play();
+            const auto desk = layout();
+            clickRect (vstMouse, desk.column (20, 32).intersect (desk.lane (3))); // step 21's accent
+            play();
+            const auto saved = saveVst (vst);
+            CHECK (valueIn (saved, ParamId::seedMode) == 1.0f);
+            int cells = 0;
+            for (uint32_t step = 0; step < 32; ++step) cells += valueIn (saved, 0x534c0001u + step) != 0.0f;
+            CHECK (cells > 8);
+            play();
+            CHECK (saveVst (vst) == saved);
+            ClapSynth clap;
+            loadClap (clap, saved);
+            CHECK (saveClap (clap) == saved);
+        });
+        std::printf ("ok  the first step edit of a mutated pattern saves the whole of it from the VST3\n");
+    }
     if (section ("8a"))
     {
         // a. Inactive (a host that keeps a plug-in inactive while its editor is open): a drag lands at once.

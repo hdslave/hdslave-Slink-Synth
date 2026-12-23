@@ -26,7 +26,7 @@ $(OUT)/Slink.clap: $(SOURCES) $(HEADERS) src/exports.map Makefile
 	@mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) $(SOURCES) $(LDFLAGS) -o $@
 
-$(OUT)/host: tests/host.cpp tests/wav.h tests/png.h $(HEADERS) Makefile
+$(OUT)/host: tests/host.cpp tests/pattern_model.h tests/wav.h tests/png.h $(HEADERS) Makefile
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) -Ithird_party/clap/include -Ithird_party/sp16plugins -Isrc tests/host.cpp -ldl -o $@
 
@@ -95,7 +95,7 @@ $(OUT)/sp16-preview/Slink.clap: $(SP16_ART) $(SP16_MEDIA) $(SOURCES) $(HEADERS) 
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(SP16_FLAGS) $(SOURCES) $(SP16_ART) $(LDFLAGS) -o $@
 
-$(OUT)/sp16/host: tests/host.cpp tests/png.h tests/wav.h $(HEADERS) Makefile
+$(OUT)/sp16/host: tests/host.cpp tests/pattern_model.h tests/png.h tests/wav.h $(HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(SP16_CXX) -std=c++17 -O2 $(WARN) -march=armv7-a -mfpu=neon -mfloat-abi=softfp -Ithird_party/clap/include -Ithird_party/sp16plugins -Isrc $< -static-libgcc -static-libstdc++ -ldl -o $@
 

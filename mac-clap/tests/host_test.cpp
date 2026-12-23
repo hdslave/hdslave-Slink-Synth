@@ -1543,6 +1543,96 @@ bool testIntegratedPanel (const clap_plugin_t* plug, const hdslave_desktop_debug
     process();
     if (plug->on_main_thread) plug->on_main_thread(plug);
     if (!check(area(cutoffRect) != cutoffBeforeRes, "a panel resonance edit refreshes Cutoff's Hz readout")) return false;
+
+    // A mutated pattern (Seed Mode: Random, Mutate) is no seed's own. Its first step edit keeps the rest of what plays:
+    // at once, after Play makes the pattern again, and in a saved project. Mutate goes on from it in Random.
+    for (int trial=0;trial<5;++trial)
+    {
+        if (!ui.preset_load(plug,0)) return false;
+        set("Seed Mode",0);
+        set("Mutate",.3);
+        set("Density",3);
+        set("Steps",32);
+        const auto playAndStop=[&] {
+            press(desk.play);
+            for (int i=0;i<60;++i) process();
+            press(desk.play);
+            process();
+        };
+        const int edited=20+trial;  // away from the play head
+        press(cell(edited,0)); // the score marks the picked step
+        process();
+        for (int i=0;i<4;++i) playAndStop();
+        // Each step's pitch, gate, accent and slide as the score shows them, with the play head where every stop leaves it.
+        const auto score=[&] {
+            mouse(1,0,0);
+            std::vector<std::vector<uint32_t>> steps;
+            for (int i=0;i<32;++i)
+                for (int lane=1;lane<5;++lane)
+                {
+                    const auto shown=area(cell(i,lane));
+                    if (lane==1) steps.push_back(shown);
+                    else steps.back().insert(steps.back().end(),shown.begin(),shown.end());
+                }
+            return steps;
+        };
+        const auto apart=[&](const auto& a,const auto& b) {
+            int n=0;
+            for (size_t i=0;i<a.size();++i) n+=a[i]!=b[i];
+            return n;
+        };
+        if (trial==2 || trial==4)
+        {
+            // A project holds no unedited mix: loaded over one, its seed's own pattern plays, and an edit adds to that.
+            MemStream unedited;
+            clap_ostream_t uneditedOut {&unedited,MemStream::write};
+            clap_istream_t uneditedIn {&unedited,MemStream::read};
+            if (!state.save(plug,&uneditedOut) || !state.load(plug,&uneditedIn)) return false;
+            process();
+            press(cell(edited,0));
+        }
+        const auto mixed=score();
+        if (trial==4)
+        {
+            set("Mutate",.05);
+            playAndStop();
+            if (!check(apart(mixed,score())<=8,"Mutate goes on from a project loaded over a mutated pattern")) return false;
+            continue;
+        }
+        press(cell(edited,3));
+        MemStream project;
+        clap_ostream_t projectOut {&project,MemStream::write};
+        clap_istream_t projectIn {&project,MemStream::read};
+        if (!state.save(plug,&projectOut)) return false;
+        if (trial%2)
+        {
+            // Back into the plug-in that made it, over the mix it still plays.
+            if (!state.load(plug,&projectIn)) return false;
+            project.readPos=0;
+            press(cell(edited,0));
+        }
+        process();
+        const auto after=score();
+        if (!check(value("Seed Mode")==1 && apart(mixed,after)==1 && mixed[edited]!=after[edited],
+                   "a mutated pattern's first edit changes its own step alone")) return false;
+        playAndStop();
+        if (!check(apart(after,score())==0,"an edited mutated pattern stays when Play makes it again")) return false;
+        if (!ui.preset_load(plug,0)) return false;
+        process();
+        if (!state.load(plug,&projectIn)) return false;
+        process();
+        press(cell(edited,0));
+        playAndStop();
+        if (!check(apart(after,score())==0,"a saved project holds the whole mutated pattern")) return false;
+        press(cell(edited,3)); // and further edits leave it alone too
+        process();
+        playAndStop();
+        if (!check(apart(mixed,score())==0,"taking the edit back leaves the mutated pattern as it was")) return false;
+        set("Seed Mode",0);
+        set("Mutate",.05);
+        playAndStop();
+        if (!check(apart(mixed,score())<=8,"Mutate goes on from an edited pattern, not from the seed's own")) return false;
+    }
     return true;
 }
 

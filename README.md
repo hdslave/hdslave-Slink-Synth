@@ -46,9 +46,9 @@ Release notes are available for [MPC Sample 0.9.31](https://github.com/hdslave/h
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
-On MPC, open **Step Edit** to select and audition steps. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. Desktop 0.9.22 lets a touch screen play two XY pads at once, one finger each. [Desktop controls and installation](mac-clap/README.md)
+On MPC, open **Step Edit** to select and edit steps; the pads play steps 1–16. On SP-16, tap a step in **Perform** and turn SELECT to change its pitch, or press SELECT on **Pattern** to audition while stopped. On desktop, the Perform pads control cutoff and resonance, or envelope modulation and decay. The pitch and cutoff LFOs each have five waveforms. Desktop 0.9.22 lets a touch screen play two XY pads at once, one finger each. [Desktop controls and installation](mac-clap/README.md)
 
-Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.28).
+Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55); it runs in any Linux `arm64` CLAP host. Hosts list this MPC build as **hdslave Slink** (id `com.hdslave.tb-mpc-3-p-0`, version 0.9.32).
 
 On hdslaveOS 0.11.0, select **Stage → PANEL** to open Slink’s custom screen. Edit opens the host parameter list. On hdslaveOS 0.7.1, the custom screen also opens directly in Edit. Both use the `melodee.screen/1` extension. An MPC instance that has never received a screen callback uses 413,832 fewer bytes than in 0.5.3. It creates the page on first use.
 
@@ -173,13 +173,13 @@ for Diode and 18 dB, the band's lower edge for Twin Peak. So with Resonance at 0
 | Seed Mode | Random / Locked | New instances start **Locked**. **Random**: every reset picks a new seed (a new pattern); the Seed shows it. **Locked**: the seed stays. |
 | Seed | 0000 – ffff | The 16-bit seed, shown in hex as on the module. While stopped, an edit updates the score immediately. During playback it takes effect on the next clock. |
 | Regen | button | A reset pulse. Pressing Regen on the instrument panel explicitly picks a fresh seed, including in Locked mode. |
-| Mutate | 0 – 100 % | — (new): at a reset that brings a new seed (Seed Mode: Random), only this share of the steps take the new seed's pattern; the rest keep the one playing, so the line changes a little each time. Which steps change comes from the new seed. 0 % is the applet. Seed and Seed Back give a seed's own pattern, not the mutated mix. |
+| Mutate | 0 – 100 % | — (new): at a reset that brings a new seed (Seed Mode: Random), only this share of the steps take the new seed's pattern; the rest keep the one playing, so the line changes a little each time. Which steps change comes from the new seed. 0 % is the applet. Seed and Seed Back give a seed's own pattern, not the mutated mix. The first step edit saves the mix as you hear it, as edits of its seed (in a scale with notes between the semitones, a kept note goes to the nearest one). Turning Density or Scale while stopped shows the seed's own pattern; turned back, the mix returns, unless you edited a step meanwhile: then the seed's own pattern stays, with the edit. |
 | Seed Back | button | — (new): back to the seed before, and Seed Mode to Locked so the next Play keeps it. It remembers the last 16 seeds whose patterns played (a knob turned through seeds remembers only the ones that played); press again to go further back. |
 | Density | -7 – +7 | Density. Its distance from 0 sets how many steps play (0: 10 %, ±7: all); left of +1, fewer different pitches and more repeated notes (-7: the root alone). |
 | Scale | 128 scales | Harmonic Minor and Melodic Minor Asc follow the pentatonics in 0.9.28. Starts on Gunakri, as the applet does. |
 | Root | C – B | The root, a step of the scale (a scale with fewer than 12 notes has that many roots). |
 | Octave | -3 – +3 | The octave offset (one span of the scale). |
-| Steps | 1 – 32 | The pattern's length. The pads reach steps 1 – 16; steps 17 – 32 are the sequencer's (before 0.9.0, notes 52 on played them). |
+| Steps | 1 – 32 | The pattern's length. The pads reach steps 1 – 16; steps 17 – 32 are the sequencer's and Step Edit's wheel's (before 0.9.0, notes 52 on played them). |
 | Gate | 10 – 95 % | — (new): how long a step's gate stays open, as a share of the step (50 %: the applet's half clock). A pad's step lasts as long. |
 | Transpose | ±36 semitones | CV 1, quantized to the scale from C, as the applet does with its transpose CV. Since 0.9.0 no MIDI note transposes on the MPC: every key is a step pad, and the pads leave the transposition as it is. (On SP-16, a key outside its step pads adds to it while it is held, C4 as it is.) |
 
@@ -243,8 +243,9 @@ octave above A, C two, D three.
   envelopes from the start). Two pads at once (in one block): the louder plays, once; on a tie, the later. A host's
   choke of the pad, or All Sound Off (CC 120), stops it; all notes off (CC 123) does not. All Sound Off (and a choke
   of every key) also stops a sequencer gate still sounding, slid steps included, until the next step.
-- **Steps over 16**: steps 17 – 32 play from the sequencer only. The pads stay on steps 1 – 16 in every bank, so that
-  an unnoticed − / + never moves a pad to another step.
+- **Steps over 16** have no pad: the pads stay on steps 1 – 16 in every bank, so that an unnoticed − / + never moves a
+  pad to another step. To hear steps 17 – 32 on their own, turn Step Edit's wheel while stopped: each plays as the wheel
+  reaches it.
 - **No note transposes.** The Transpose knob does.
 
 What the bank rule replaced (0.8.2 and before): in Mode: Sequence, notes 36 – 51 were the step pads, notes 52 on
@@ -337,8 +338,9 @@ instance on every page, in Edit and Stage, until Melodee restarts; projects and 
   the scale, root, octave, density and division; then one column a step with its number, nearest note, gate (a
   filled block; a rest is hollow), accent (a diamond) and outgoing slide (an arrow), the playing column lit. A
   32-step pattern stacks two banks of 16. The wheel dials the seed and locks it, so the pattern you dial is kept; a stopped edit updates the score immediately. During playback the window reads PENDING until the next clock; Push is Regen;
-  Shift + Push is Seed Back. K1-K3: Cutoff, Resonance, Env Mod. [docs/screen.md](docs/screen.md) has the details.
-- **STEP EDIT** opens with Minus from Pattern. Turn the wheel to select any active step, including steps 17–32. K1 sets pitch, K2 sets accent and K3 sets slide. Shift + Minus or Plus changes pitch by one semitone. Push toggles the gate. Shift + Push auditions the selected step while stopped in Sequence mode. Plus returns to Pattern. The first edit locks a random pattern to its seed. Projects save these edits, and the physical pads keep their bank and octave assignments.
+  Seed Back is a row of SEQUENCER. K1-K3: Cutoff, Resonance, Env Mod. [docs/screen.md](docs/screen.md) has the details.
+- **STEP EDIT** opens with Minus from Pattern. Turn the wheel to select any active step, including steps 17–32. K1 sets pitch, K2 sets accent and K3 sets slide. Shift + wheel changes pitch by one semitone. Push toggles the gate. In Sequence mode the pads play steps 1–16; steps 17–32 have no pad, so while stopped each plays as the wheel reaches it. Plus returns to Pattern. The first edit locks a random pattern to its seed, and keeps a mutated one as it plays. Projects save these edits, and the physical pads keep their bank and octave assignments. hdslaveOS and Melodee keep Shift + Push (Back) and Shift + Minus or Plus (undo, redo) for themselves; from a host that sends them, Shift + Push is Seed Back on PATTERN and plays the selected step here while stopped, and Shift + Minus or Plus changes pitch.
+  Since 0.9.32 the MPC's **MUTE** key also toggles the gate and **ERASE** clears the step (pitch, gate, accent and slide). Slink takes the two keys on this page alone, on a host that offers them (hdslaveOS, Melodee 1.1). Not yet run on the MPC.
 - **VOICE** and **TONE**: the voice's knobs, beside the filter's response (Cutoff's reading marked). VOICE ends with the cutoff LFO. TONE ends with the pitch LFO.
 - **SEQUENCER** and **CLOCK**: SEQUENCER pairs its settings with the score. On the silver CLOCK page, Clock Div, Swing, Reset and Theme sit above a full-width score.
 
@@ -368,16 +370,16 @@ Use **Note Bass** for the original MIDI sound. Choose **Velvet Saw Alt** or **Wi
 
 ## Cost
 
-The benchmark recorded at `8baf361` used the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
+The benchmark recorded at `d03ba80` used the following instructions per 128-frame block at 48 kHz, measured with the four-second Callgrind benchmark (`tools/bench.sh`).
 
 | Case | Instructions | Share of a block on one A55 core |
 |---|---|---|
-| Worst: every step gated at 1/64, full resonance, accent and decay, sliding | 32,219 | 0.67 % |
-| The same through Twin Peak (two ladders), Drive full | 41,612 | 0.87 % |
-| The same through 18 dB, Drive full | 31,950 | 0.67 % |
-| Twin Peak, full Drive, both LFOs at full depth | 57,584 | 1.20 % |
-| Typical: the default patch | 20,671 | 0.43 % |
-| Stopped | 733 | 0.02 % |
+| Worst: every step gated at 1/64, full resonance, accent and decay, sliding | 33,711 | 0.70 % |
+| The same through Twin Peak (two ladders), Drive full | 41,853 | 0.87 % |
+| The same through 18 dB, Drive full | 32,548 | 0.68 % |
+| Twin Peak, full Drive, both LFOs at full depth | 57,719 | 1.20 % |
+| Typical: the default patch | 20,548 | 0.43 % |
+| Stopped | 619 | 0.01 % |
 
 The voice runs at the host's rate. A sounding sample costs one exp2 for the cutoff and one division: the diode
 ladder's zero-delay solve has five denominators that are polynomials in the cutoff, so their reciprocals come from
@@ -556,6 +558,9 @@ On macOS and Windows, install the CLAP, the VST3 or both from the [desktop ZIPs]
 
 Copy `build/Slink.clap` to the MPC's card as `Melodee/Plugins/hdslave/hdslave TB-MPC-3-P-0.clap`. The MPC archive keeps its previous device filename because projects can store the file path. On SP-16 the file is `Plugins/Slink.clap` from 0.9.33 on: delete `Plugins/TB-MPC-3-P-0.clap`, which it replaces ([DriftOS](#driftos)). Both hosts list a newly selected instrument as **hdslave Slink**. Replace an existing copy in place. Older projects may retain their saved track label.
 
+Copy `assets/picker.png` beside it as `hdslave TB-MPC-3-P-0.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
+ignore it.
+
 ## Build
 
 ```sh
@@ -593,7 +598,12 @@ statically and needs only the MPC's libc and libm.
   back to), Swing (notes and gate lengths), Mode: Notes (a note's pitch, a glide without a new note, back to a held
   note, the accent at velocity 100, a key played again while held, TB-3PO silent, a switch back), Gate (20 and 90 %),
   Mutate (each step from the new seed's pattern or the old one's, as the new seed picks; 0 and 100 % whole; Locked
-  unchanged), pitch bend and the mod wheel (the same sound as Tuning and Cutoff turned as far; all notes off),
+  unchanged; going on from an edited pattern, and from a project loaded over a mutated one), a step's switch turned after
+  Density while stopped (also over a mutated pattern, with Density turned back), a mutated pattern's one step set back to
+  the seed's own (it plays that at once), 200 random songs of play, stop, Mutate,
+  Density, Scale, Steps, Seed Mode, step edits by parameter and page, saving and loading (after each move every step is
+  held against the plain model in `tests/pattern_model.h`), pitch bend and the mod wheel (the same sound as Tuning and
+  Cutoff turned as far; all notes off),
   transposing by knob, the accent, Cutoff, both slides, Drive (brighter as it turns, its level within
   -3 .. +6 dB of the dry voice), Slide Time (15 ms there, 600 ms under half way, 100 ms on), Accent Decay (and Decay's
   after a slide out of an accent), the filters (the 500 Hz calibration in each, Twin Peak's band, their levels,
@@ -639,7 +649,7 @@ every fingerprint scenario too: a report stops it.
   The Barlow Project Authors) and Michroma (copyright 2011 The Michroma Project Authors), each SIL Open Font License
   1.1 (`licenses/OFL-*.txt`). The glyph bakers are in `tools/ui_preview/`.
   The artwork's origins are listed in
-  [THIRD_PARTY.md](THIRD_PARTY.md). The screen extension's header, `src/melodee_screen.h`, is Melodee's (`melodee.screen/1`), MIT.
+  [THIRD_PARTY.md](THIRD_PARTY.md). The screen extension's headers, `src/melodee_screen.h` and `src/sample_screen.h`, are Melodee's (`melodee.screen/1`, Sample Plugin SDK), MIT.
 - CLAP headers: MIT license, `third_party/clap/LICENSE`.
 
 TB-303 is a trademark of Roland Corporation and MPC of inMusic Brands; this project is not affiliated with either.
