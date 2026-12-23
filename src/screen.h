@@ -3,7 +3,7 @@
 
 #include "params.h"
 #include "parameter_value.h"
-#include "ui/groups.h"
+#include "ui/page.h"
 
 #include <atomic>
 
@@ -73,6 +73,10 @@ private:
 } // namespace tbmpc
 
 #include "step_controls.h"
+
+// The rest is the MPC Sample's page. The SP-16 build has its own panel (sp16_panel.h) and leaves it out.
+#ifndef TBMPC_SP16
+#include "ui/groups.h"
 #include "ui/plots.h"
 #include "ui/pitch_roll.h"
 
@@ -726,3 +730,4 @@ private:
 } // namespace tbmpc
 
 #include "ui/blacklight.h"
+#endif

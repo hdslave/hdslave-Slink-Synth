@@ -7,11 +7,12 @@
 #include "params.h"
 #include "presets.h"
 #include "screen.h"
-#include "melodee_screen.h"
 #ifdef TBMPC_SP16
 #include "sp16_panel.h"
 #include "sp16_selector_pointer.h"
 #include <sixteen/transpose.h>
+#else
+#include "melodee_screen.h"
 #endif
 
 #include <clap/clap.h>

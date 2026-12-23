@@ -1,6 +1,6 @@
 # Screen artwork, type and interfaces
 
-The SP-16 panel uses the MIT-licensed `sp16plugins` screen extension headers (`third_party/sp16plugins/sixteen/screen.h` for `org.sixteen.screen/2` and `third_party/sp16plugins/sixteen/screen-v1.h` for `org.sixteen.screen/1`, [Licence](licenses/MIT-freesp16-sdk.txt)).
+The SP-16 panel uses the MIT-licensed `sp16plugins` screen extension headers (`third_party/sp16plugins/sixteen/screen.h` for `org.sixteen.screen/2` and `third_party/sp16plugins/sixteen/screen-v1.h` for `org.sixteen.screen/1`, [Licence](licenses/MIT-freesp16-sdk.txt)) and its transpose header (`third_party/sp16plugins/sixteen/transpose.h` for `org.sixteen.transpose/1`, [Licence](licenses/MIT-sp16plugins.txt)). The SP-16 release carries [its own list](docs/control-guides/sp16/THIRD_PARTY.md).
 
 | Material | Origin and use |
 |---|---|
