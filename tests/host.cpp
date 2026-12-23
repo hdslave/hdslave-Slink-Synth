@@ -18,6 +18,7 @@
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <cmath>
@@ -2280,6 +2281,198 @@ void testPageKeys()
     mpcHost = false, pageKeys = 0;
 }
 
+// A mutated pattern (Seed Mode: Random, Mutate) is no seed's own. Its first step edit keeps the rest of what plays:
+// at once, after Play makes the pattern again, and in a saved project; pads and pots go on from the same notes.
+void testMutatedEdit (bool sp16)
+{
+    constexpr clap_id base = 0x1600;
+    mpcHost = ! sp16;
+    using Steps = std::vector<std::string>;
+    auto readings = [] (Instance& a) {
+        Steps rows;
+        for (clap_id id = base; id < base + 32 * 4; id += 4)
+        {
+            char note[32] {};
+            double v[4] {}, parsed = 0;
+            for (int lane = 0; lane < 4; ++lane) CHECK (a.params->get_value (a.plugin, id + lane, &v[lane]));
+            CHECK (a.params->value_to_text (a.plugin, id, v[0], note, sizeof (note)));
+            CHECK (a.params->text_to_value (a.plugin, id, note, &parsed) && parsed == v[0]);
+            rows.push_back (std::string (note) + (v[1] ? " on" : " off") + (v[2] ? " accent" : "") + (v[3] ? " slide" : ""));
+        }
+        return rows;
+    };
+    // How many of the other steps differ, and whether step s does.
+    auto others = [] (const Steps& x, const Steps& y, int s) { int n = 0; for (int i = 0; i < 32; ++i) n += i != s && x[(size_t) i] != y[(size_t) i]; return n; };
+    std::vector<float> l, r;
+    auto play = [&] (Instance& a, double beats) {
+        a.render ((uint32_t) (beats * 24000), 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); });
+        a.plugin->on_main_thread (a.plugin);
+    };
+    auto stop = [&] (Instance& a) { a.render (128, 128, l, r, stoppedTransport); a.plugin->on_main_thread (a.plugin); };
+    auto load = [] (Instance& a, const std::vector<uint8_t>& data) {
+        struct Reader { const std::vector<uint8_t>& bytes; size_t pos; } reader { data, 0 };
+        clap_istream in { &reader, [] (const clap_istream* s, void* to, uint64_t n) -> int64_t {
+            auto& r = *static_cast<Reader*> (s->ctx);
+            const size_t k = std::min<size_t> (n, r.bytes.size() - r.pos);
+            std::memcpy (to, r.bytes.data() + r.pos, k);
+            r.pos += k;
+            return (int64_t) k;
+        } };
+        CHECK (a.state->load (a.plugin, &in));
+    };
+    enum Kind { gate, pitch, accent, erase, kinds };
+    int mixed = 0;
+    for (int trial = 0; trial < 24; ++trial)
+    {
+        const Kind kind = Kind (trial % kinds);
+        const bool playing = (trial / kinds) % 2 != 0, saveFirst = trial / (2 * kinds) == 0;
+        Instance a;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        const auto* panel = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+        CHECK (sp16 ? panel != nullptr : screen != nullptr);
+        std::vector<uint32_t> pixels (size_t (SIXTEEN_SCREEN_DEFAULT_WIDTH) * SIXTEEN_SCREEN_DEFAULT_HEIGHT);
+        melodee_screen_frame_t frame {};
+        frame.pixels = pixels.data(), frame.redraw_all = 1;
+        frame.width = frame.stride = MELODEE_SCREEN_WIDTH, frame.height = MELODEE_SCREEN_PAGE_HEIGHT;
+        auto in = [&] (uint32_t key, int value) { const melodee_screen_input_t e { key, value, 0 }; CHECK (screen->input (a.plugin, &e)); };
+        int s = (trial * 7) % 32;
+        clap_id id = base + 4 * (clap_id) s;
+        auto value = [&] (int lane) { double v = 0; CHECK (a.params->get_value (a.plugin, id + (clap_id) lane, &v)); return v; };
+        auto turn = [&] (int lane, double v) {
+            Events e;
+            OutEvents out;
+            e.param (0, id + (clap_id) lane, v);
+            a.params->flush (a.plugin, &e.in, &out.out);
+            a.plugin->on_main_thread (a.plugin);
+        };
+        a.setup ({ { "Seed Mode", 0 }, { "Mutate", 0.3 }, { "Steps", 32 }, { "Density", 3 } });
+        if (! sp16) CHECK (screen->draw (a.plugin, &frame));
+        for (int k = 0; k < 4; ++k) stop (a), play (a, 1.0);
+        if (! playing) stop (a);
+        const Steps before = readings (a);
+        // What the seed's own pattern is: a mutated one differs from it (Mutate 30 %: about two steps of three).
+        Instance own;
+        own.setup ({ { "Seed Mode", 1 }, { "Seed", a.value ("Seed") }, { "Steps", 32 }, { "Density", 3 } });
+        mixed += others (before, readings (own), -1) > 8;
+
+        for (; kind == Kind::erase && value (1) == 0; id = base + 4 * (clap_id) s) s = (s + 1) % 32; // a step that plays
+        const double semitones = value (0);
+        turn (0, semitones), turn (1, value (1)); // the values it has: no edit
+        CHECK (a.value ("Seed Mode") == 0.0 && readings (a) == before);
+        int edited = s;
+        if (kind == Kind::pitch)
+            turn (0, semitones + 1);
+        else if (kind == Kind::accent)
+            turn (2, 1 - value (2));
+        else if (sp16)
+        {
+            // The panel: a tap in Pattern's gate lane, a drag in its pitch lane, or Perform's pitch edit under SELECT.
+            sixteen_screen_surface_t surface {};
+            surface.struct_size = sizeof (surface), surface.version = SIXTEEN_SCREEN_VERSION;
+            surface.width = surface.stride = SIXTEEN_SCREEN_DEFAULT_WIDTH, surface.height = SIXTEEN_SCREEN_DEFAULT_HEIGHT;
+            surface.pixels = pixels.data();
+            sixteen_screen_rect_t rects[4] {};
+            panel->on_open (a.plugin, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT);
+            panel->render (a.plugin, &surface, true, rects, 4);
+            auto touch = [&] (int32_t phase, int x, int y) { CHECK (panel->touch (a.plugin, phase, x, y)); };
+            edited = s % 16;
+            const int x = 86 + edited * 693 / 16 + edited / 4 * 5, y = kind == Kind::gate ? 188 : 150;
+            if (kind == Kind::erase && playing)
+            {
+                edited = 0;
+                touch (SIXTEEN_TOUCH_DOWN, 339, 264);
+                panel->touch (a.plugin, SIXTEEN_TOUCH_UP, 339, 264);
+                panel->render (a.plugin, &surface, false, rects, 4);
+                CHECK (panel->selector_push (a.plugin) && panel->selector_turn (a.plugin, 2));
+            }
+            else
+            {
+                touch (SIXTEEN_TOUCH_DOWN, x, y);
+                if (kind == Kind::erase) touch (SIXTEEN_TOUCH_MOVE, x, y - 14);
+                touch (SIXTEEN_TOUCH_UP, x, kind == Kind::erase ? y - 14 : y);
+            }
+        }
+        else
+        {
+            in (SAMPLE_SCREEN_STEP, -1);
+            in (SAMPLE_SCREEN_WHEEL, s);
+            in (kind == Kind::gate ? SAMPLE_SCREEN_PUSH : SAMPLE_SCREEN_ERASE, 0);
+        }
+        const auto saved = writeState (a);
+        const Steps after = readings (a);
+        CHECK (others (before, after, edited) == 0 && a.value ("Seed Mode") == 1.0);
+        if (kind == Kind::pitch) CHECK (value (0) == semitones + 1);
+        if (sp16 || kind != Kind::erase) CHECK (before[(size_t) edited] != after[(size_t) edited]);
+        if (! sp16 && ! playing)
+        {
+            // STEP EDIT shows the same before a block has run and after.
+            CHECK (screen->draw (a.plugin, &frame));
+            const auto shown = pixels;
+            stop (a);
+            CHECK (screen->draw (a.plugin, &frame) && pixels == shown);
+        }
+        if (saveFirst && ! playing)
+        {
+            load (a, saved); // back into the plug-in that made it, over the mix it may still hold
+            CHECK (readings (a) == after);
+        }
+        stop (a);
+        CHECK (readings (a) == after);
+        if (kind == Kind::pitch)
+        {
+            turn (0, value (0) + 1); // the pot turned on
+            CHECK (value (0) == semitones + 2 && others (after, readings (a), s) == 0);
+            turn (0, value (0) - 1);
+        }
+        play (a, 1.0);
+        CHECK (readings (a) == after);
+        Instance opened;
+        load (opened, saved);
+        CHECK (readings (opened) == after);
+        play (opened, 1.0);
+        CHECK (readings (opened) == after);
+    }
+    CHECK (mixed >= 20);
+    mpcHost = false, pageKeys = 0;
+
+    // The sequencer alone, in every scale: what the edits play is the mix, a pitch between two semitones of the seed's
+    // to the nearest; and the same once a locked reset makes the pattern again.
+    bool pitches = true, flags = true, again = true;
+    for (int scale = 0; scale < tbmpc::scaleCount; ++scale)
+    {
+        tbmpc::sp16::SeedEdits bank;
+        CHECK (bank.prepare ({}, 0));
+        tbmpc::Tb3po t;
+        t.start (1);
+        t.useStepEdits (bank);
+        t.setScale (scale);
+        t.setSteps (32);
+        t.setSeed ((uint16_t) (scale * 311 + 5));
+        t.regenerate();
+        t.reset ((uint32_t) scale * 7919 + 11, 0.4f);
+        CHECK (t.mutated() != 0 && ! bank.kept (t.mutated()));
+        const tbmpc::Tb3po mix = t;
+        uint16_t cells[32];
+        int16_t own[32];
+        t.asEdits (cells, own);
+        bank.keep (t.mutated(), t.playingSeed(), cells);
+        CHECK (bank.kept (t.mutated()));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            if (pass == 0) t.refreshStepEdits();
+            else t.setLocked (true), t.reset (0, 0.4f);
+            CHECK (t.mutated() == 0);
+            for (int s = 0; s < 32; ++s)
+            {
+                const int off = std::abs (t.pitchOfStep (s) - mix.pitchOfStep (s));
+                (pass ? again : pitches) &= off <= 64;
+                flags &= t.gated (s) == mix.gated (s) && t.accented (s) == mix.accented (s) && t.slid (s) == mix.slid (s);
+            }
+        }
+    }
+    CHECK (pitches && flags && again);
+}
+
 void testMpcStepPage(const std::string& folder)
 {
     constexpr uint32_t base = 0x1600;
@@ -3318,6 +3511,70 @@ void testStepPads()
         for (uint32_t block : { 37u, 1u, 4096u })
             CHECK (playHits (p, hits, 48000 * 3, t, block) == at128);
     }
+}
+
+#ifndef __arm__ // not in the SP-16 suite, which runs under emulation
+// The page saves a mutated pattern while the audio thread reads it: each read is one whole save, never parts of two, and
+// the last save arrives. (A race: a few million saves, their ends meeting reads at many offsets.)
+void testWholeSaves()
+{
+    long torn = 0, reads = 0;
+    bool last = true;
+    for (int round = 0; round < 10; ++round)
+    {
+        tbmpc::sp16::SeedEdits bank;
+        std::atomic<uint32_t> edits { 0 };
+        std::atomic<bool> saving { true };
+        CHECK (bank.prepare ({}, 0));
+        bank.projectEditSeq = &edits;
+        const uint32_t saves = 500000;
+        tbmpc::sp16::StepEdits got { 7 };
+        std::thread audio ([&] {
+            uint32_t version = ~0u, seen = ~0u;
+            while (saving || edits.load() != seen)
+            {
+                const uint32_t now = edits.load (std::memory_order_relaxed);
+                if (now == seen) continue;
+                std::atomic_thread_fence (std::memory_order_acquire);
+                seen = now;
+                if (! bank.readIfChanged (7, version, got)) continue;
+                ++reads;
+                torn += std::any_of (got.cells.begin(), got.cells.end(), [&] (uint16_t c) { return c != got.cells[0]; });
+            }
+        });
+        for (uint32_t mix = 1; mix <= saves; ++mix)
+        {
+            uint16_t cells[32];
+            std::fill (std::begin (cells), std::end (cells), (uint16_t) (mix % 100 + 1));
+            bank.keep (mix, 7, cells);
+            for (volatile uint32_t k = 0; k < mix % 30; k = k + 1) {}
+        }
+        saving = false;
+        audio.join();
+        last &= got.cells[0] == saves % 100 + 1;
+    }
+    CHECK (reads > 0);
+    CHECK (torn == 0);
+    CHECK (last);
+}
+#endif
+
+// On the MPC, Shift + Push is Back and Shift + Minus / Plus undo and redo, on every page: no hint may name them. (The
+// page takes them from a host that does send them: testMpcStepPage.)
+void testPageHints (const char* path)
+{
+    std::FILE* f = std::fopen (path, "rb");
+    CHECK (f != nullptr);
+    if (f == nullptr) return;
+    std::string bytes;
+    char buffer[65536];
+    for (size_t n; (n = std::fread (buffer, 1, sizeof buffer, f)) > 0;)
+        bytes.append (buffer, n);
+    std::fclose (f);
+    auto prints = [&] (const char* text) { return bytes.find (text) != std::string::npos; };
+    CHECK (! prints ("SHIFT PUSH") && ! prints ("SHIFT + PUSH"));
+    CHECK (! prints ("SHIFT +/-"));
+    CHECK (prints ("SHIFT + WHEEL  PITCH   PADS  STEPS 1-16")); // these do reach it
 }
 
 // 0.5.1: the host's tempo is held to 1 - 1000 BPM, and the sequencer's gate timer to 4e9 frames, as a pad's already
@@ -5941,6 +6198,7 @@ int main (int argc, char** argv)
         testSp16IdleNotifications();
         testSp16ClosedStepControls();
         testSp16StepEditRecall();
+        testMutatedEdit (true);
         testSp16StepEventOrder();
         testNoteAddresses();
         entry->deinit();
@@ -5972,6 +6230,7 @@ int main (int argc, char** argv)
     testScreen (argv[2]);
     testMpcStepPage(argv[2]);
     testPageKeys();
+    testMutatedEdit (false);
     testSp16StepEditRecall();
     testReviewFixes();
     testRepeatedNotes();
@@ -5979,6 +6238,10 @@ int main (int argc, char** argv)
     testAccentDecayAcrossSlides();
     testStepPads();
     testPadMap (argv[1]);
+    testPageHints (argv[1]);
+#ifndef __arm__
+    testWholeSaves();
+#endif
     testToneLfos();
     testTempoLimits();
     testBendAndWheel();

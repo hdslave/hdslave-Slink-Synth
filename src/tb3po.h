@@ -278,7 +278,8 @@ public:
     //
     // Mutate (not the applet's; 0 is the applet): with a new seed, only this share of the steps take the new seed's
     // pattern and the rest keep the one playing, so a line changes a little at each reset. Which steps change comes
-    // from the new seed, so the same seeds give the same result.
+    // from the new seed, so the same seeds give the same result. The mix is no seed's own pattern: its first edit saves
+    // it as its seed's step edits (asEdits).
     void reset (uint32_t entropy, float mutate = 0.0f)
     {
         if (locked || mutate <= 0.0f)
@@ -297,7 +298,8 @@ public:
         const int threshold = (int) std::lround (mutate * 1000.0f);
         for (int s = 0; s < maxSteps; ++s)
             if (pick.between (0, 1000) >= threshold)
-                restoreStep (before, s);
+                restoreStep (before, s), mix = mixes + 1;
+        mixes = std::max (mixes, mix);
         step = 0;
     }
 
@@ -377,13 +379,46 @@ public:
     uint16_t playingSeed() const { return patternSeed; } // the seed the pattern now playing was made from
     void useStepEdits(const sp16::SeedEdits& bank)
     {
-        if (editBank!=&bank) editVersion=~bank.revision();
+        if (editBank!=&bank)
+        {
+            editVersion=~bank.revision();
+            // A recall holds no mix, only edits of the seeds' own patterns: the next clock makes the seed's again.
+            if (mix != 0) mix = 0, patternDensity = 255, ++rev;
+        }
         editBank=&bank;
         refreshStepEdits();
     }
     void refreshStepEdits()
     {
-        if (editBank && editBank->readIfChanged(patternSeed,editVersion,manual)) ++rev;
+        // The first edit of a mutated pattern saved all of it as edits of its seed's own, so that plays from here. (One
+        // that is about to be made again waits for its clock.)
+        if (takeStepEdits() && mix != 0 && editBank->kept (mix) && ! patternWaiting())
+            regenerate();
+    }
+    // The mutated pattern playing, by its number; 0: a seed's own (or one the next clock makes again).
+    uint32_t mutated() const { return patternWaiting() ? 0 : mix; }
+    // A mutated pattern as its seed's: the pitches the seed's own steps have, and the cells that make them play what the
+    // mix plays now. A cell counts semitones, so in a scale with notes between them a kept note goes to the nearest.
+    [[gnu::noinline]] void asEdits (uint16_t* cells, int16_t* seedPitch) const
+    {
+        Tb3po own = *this;
+        own.regenerate();
+        for (int s = 0; s < maxSteps; ++s)
+        {
+            int32_t generated;
+            own.pitchFor (s, &generated);
+            seedPitch[s] = (int16_t) generated;
+            const int offset = std::clamp ((int) std::lround ((pitchFor (s) - generated) / 128.0), -127, 127);
+            unsigned cell = (cellEdit (s) & ~255u) | (unsigned (offset) & 255u);
+            auto keep = [&cell] (sp16::StepLane lane, bool plays, bool seeds) {
+                if (plays != seeds)
+                    cell |= (2u + unsigned (plays)) << sp16::StepEdits::flagShift (lane);
+            };
+            keep (sp16::StepLane::gate, gated (s), own.gated (s));
+            keep (sp16::StepLane::accent, accented (s), own.accented (s));
+            keep (sp16::StepLane::slide, slid (s), own.slid (s));
+            cells[s] = (uint16_t) cell;
+        }
     }
     uint16_t cellEdit(int s) const { return manual.seed == patternSeed ? manual.cells[s] : 0; }
     bool gated (int s) const { return sp16::StepEdits::flag(cellEdit(s),sp16::StepLane::gate,(gates >> s) & 1u); }
@@ -413,7 +448,8 @@ public:
                 applyDensity (phase);
         }
         patternSeed = seed;
-        refreshStepEdits();
+        mix = 0;
+        takeStepEdits();
         ++rev;
     }
 
@@ -422,6 +458,14 @@ public:
     uint32_t revision() const { return rev; }
 
 private:
+    bool takeStepEdits()
+    {
+        if (! editBank || ! editBank->readIfChanged (patternSeed, editVersion, manual))
+            return false;
+        ++rev;
+        return true;
+    }
+
     void reseed (uint32_t entropy)
     {
         random.randomSeed (entropy); // the module: micros()
@@ -570,6 +614,7 @@ private:
 
     uint32_t gates = 0, slides = 0, accents = 0, octUps = 0, octDowns = 0;
     uint8_t notes[maxSteps] {};
+    uint32_t mix = 0, mixes = 0; // the mutated pattern playing (0: a seed's own), and how many there were
     int32_t transposeCv = 0, transposeInput = 0;
     int scale = 0;
     int rootSetting = 0;

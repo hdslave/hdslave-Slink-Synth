@@ -19,9 +19,14 @@ struct PatternView
     uint32_t gates, slides, accents;  // a bit a step
     int16_t pitch[32];                // each step's pitch CV, 1/128 semitone
     int16_t generatedPitch[32];       // same ruler, before manual edits
+    // The seed's own pitches, which step edits count from: generatedPitch, unless this is a mutated pattern. That one's
+    // number (0: a seed's own), and the step cells its first edit saves (Tb3po::asEdits).
+    int16_t seedPitch[32];
+    uint32_t mix;
+    uint16_t mixCells[32];
     bool operator== (const PatternView& o) const { return std::memcmp (this, &o, sizeof (*this)) == 0; }
 };
-static_assert (sizeof (PatternView) == 156, "no padding: compared and copied as bytes");
+static_assert (sizeof (PatternView) == 288, "no padding: compared and copied as bytes");
 
 class PatternState
 {
@@ -602,10 +607,12 @@ private:
         }
     }
 
+    // On the MPC, Shift + Push is Back and Shift + Minus / Plus undo and redo, on every page: the host keeps them, so no
+    // hint names them (input() takes them from a host that sends them).
     void legend (const Raster& r) const
     {
-        const char* top[] = { "SHIFT + WHEEL", "SHIFT + PUSH", "MINUS / PLUS" };
-        const char* bottom[] = { "Seed x16", "Seed Back", "Group" };
+        const char* top[] = { "SHIFT + WHEEL", "SEED BACK", "MINUS / PLUS" };
+        const char* bottom[] = { "Seed x16", "Sequencer", "Group" };
         if (group)
         {
             top[1] = "PUSH";
@@ -708,7 +715,7 @@ private:
                 r.reading(7,4,205,title,pal.paper);
                 r.right(314,8,(view.gates >> step)&1u ? "GATE ON" : "GATE OFF",pal.live);
                 r.text(7,32,"WHEEL  STEP       PUSH  GATE",pal.muted);
-                r.text(7,45,"SHIFT +/-  PITCH   SHIFT PUSH  AUDITION",pal.muted);
+                r.text(7,45,"SHIFT + WHEEL  PITCH   PADS  STEPS 1-16",pal.muted);
                 const bool accent=(view.accents>>step)&1u, slide=(view.slides>>step)&1u;
                 r.box(0,63,320,1,pal.rule);
                 r.text(6,71,"K1 PITCH",pal.paper);

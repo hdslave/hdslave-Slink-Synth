@@ -9,7 +9,7 @@ a3a19fbabacffe78 voice-18db
 12d3bc096a3422a3 tone-drive
 3721c7c235bb9962 tb3po-scale
 cc4b7133cc5ef7d2 clock-swing
-afab5cb3928294fd shift
+51decfbd37d14a57 shift
 7a13ab1c82e9f93c pickup
 51116bc64e89ecf3 track-coral
 a0df6da4ce61745b track-mint

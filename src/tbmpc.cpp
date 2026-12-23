@@ -539,12 +539,23 @@ PatternView mpcScreenPattern(Plugin& p, const Screen& screen);
 #endif
 inline bool refreshPattern(Plugin& p);
 
+// A step's edits. A mutated pattern not edited yet has none saved: it reads as the ones its first edit will save.
+uint16_t stepCell (const sp16::SeedEdits& bank, const PatternView& score, int step)
+{
+    return bank.kept(score.mix) ? bank.cell(uint16_t(score.seed),step) : score.mixCells[step];
+}
+
+// Before a step is edited: a mutated pattern is saved whole, so the edit leaves the other steps as they play.
+void keepMix (sp16::SeedEdits& bank, const PatternView& score)
+{
+    if (!bank.kept(score.mix)) bank.keep(score.mix,uint16_t(score.seed),score.mixCells);
+}
+
 int stepParamValue (Plugin& p, int index)
 {
     const int step = stepNumber(index);
     const auto lane = sp16::StepLane(int(sp16::StepLane::pitch) + stepLane(index));
-    const auto seed = uint16_t(valueOf(p,ParamId::seed));
-    const uint16_t cell = p.stepEdits.editor().cell(seed,step);
+    const uint16_t cell = stepCell(p.stepEdits.editor(),editTargetPattern(p),step);
     if (lane==sp16::StepLane::pitch) return sp16::StepEdits::pitch(cell);
     const unsigned pair = cell >> sp16::StepEdits::flagShift(lane);
     if (pair & 2u) return pair & 1u;
@@ -563,7 +574,20 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
     const auto lane=sp16::StepLane(int(sp16::StepLane::pitch)+stepLane(index));
     const bool pitch=lane==sp16::StepLane::pitch;
     const int next=int(std::round(std::clamp(value,pitch ? -127. : 0.,pitch ? 127. : 1.)));
-    if (!pitch && (!fromAudio || seed==seq.playingSeed()))
+    PatternView playing {};
+    if (fromAudio)
+    {
+        playing.seed=seed;
+        playing.mix=seed==seq.playingSeed() ? seq.mutated() : 0;
+        if (!bank.kept(playing.mix)) seq.asEdits(playing.mixCells,playing.seedPitch);
+    }
+    const auto& score=fromAudio ? playing : editTargetPattern(p);
+    const uint16_t cell=stepCell(bank,score,step);
+    if (pitch)
+    {
+        if (sp16::StepEdits::pitch(cell)==next) return;
+    }
+    else if (!fromAudio || seed==seq.playingSeed())
     {
         uint32_t flags;
         if (fromAudio)
@@ -573,9 +597,10 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
                   lane==sp16::StepLane::accent ? generated.accents : generated.slides;
         }
         else
-            flags=stepBits(editTargetPattern(p),lane);
-        if (sp16::StepEdits::flag(bank.cell(seed,step),lane,(flags>>step)&1u)==(next!=0)) return;
+            flags=stepBits(score,lane);
+        if (sp16::StepEdits::flag(cell,lane,(flags>>step)&1u)==(next!=0)) return;
     }
+    keepMix(bank,score);
     if (!bank.set(seed,step,lane,next)) return;
     if (fromAudio) p.engine.useStepEdits(bank);
     if (bank.notification.exchange(seed,std::memory_order_acq_rel)<0)
@@ -645,7 +670,7 @@ bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* te
         if (size == 0 || !std::isfinite(value)) return false;
         if (stepLane(stepIndex) == 0)
         {
-            const int pitch = editTargetPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
+            const int pitch = editTargetPattern(of(plugin)).seedPitch[stepNumber(stepIndex)];
             const int semitones = int(std::round(std::clamp(value,-127.,127.)));
             sp16::formatStepNote(std::clamp(pitch+128*semitones,-32768,32767),text,size);
         }
@@ -682,7 +707,7 @@ bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, do
             if (pc==std::end(rootChoices) || parsed.ec!=std::errc{} || parsed.ptr!=input.data()+input.size()
                 || octave < -20 || octave > 23)
                 return false;
-            const int cv = editTargetPattern(of(plugin)).generatedPitch[stepNumber(stepIndex)];
+            const int cv = editTargetPattern(of(plugin)).seedPitch[stepNumber(stepIndex)];
             const int target = (octave+1)*12+int(pc-std::begin(rootChoices))-36;
             const int estimate = target-sp16::pitchSemitone(cv);
             // Half-semitone values round away from zero on the same ruler used by the grid.
@@ -850,6 +875,7 @@ inline void applyPendingValues(Plugin& p)
     }
     else if (__builtin_expect (editSeq != p.seenStepEditSeq, 0))
     {
+        std::atomic_thread_fence(std::memory_order_acquire); // with the count, the edits it counted
         p.seenStepEditSeq = editSeq;
         p.engine.refreshStepEdits();
     }
@@ -986,6 +1012,9 @@ PatternView scoreOf(const Tb3po& seq)
         score.slides |= uint32_t(seq.slid(s)) << s;
         score.accents |= uint32_t(seq.accented(s)) << s;
     }
+    std::copy_n(score.generatedPitch,Tb3po::maxSteps,score.seedPitch);
+    score.mix = seq.mutated();
+    if (score.mix) seq.asEdits(score.mixCells,score.seedPitch);
     return score;
 }
 
@@ -1684,7 +1713,7 @@ bool screenInput (const void* plugin, const melodee_screen_input_t* e)
                 setStepParam(p,edits.clearStep*sp16::stepParamSlots+lane,0,serial,false);
         else
         {
-            const int offset = sp16::StepEdits::pitch(p.stepEdits.editor().cell(uint16_t(score.seed),edits.pitchStep));
+            const int offset = sp16::StepEdits::pitch(stepCell(p.stepEdits.editor(),score,edits.pitchStep));
             setStepParam(p,edits.pitchStep*sp16::stepParamSlots,double(offset)+edits.pitchDelta,serial,false);
         }
         notifyPendingStepEdit(p);
@@ -1763,11 +1792,12 @@ PatternView mpcScreenPattern(Plugin& p, const Screen& screen)
 {
     if (!screen.editingSteps()) return panelPattern(p);
     auto score = editTargetPattern(p);
+    if (!p.stepEdits.editor().kept(score.mix)) return score; // mutated, not edited yet: as it plays
     const auto edits=p.stepEdits.editor().forSeed(uint16_t(score.seed));
     for (int i=0; i<score.steps; ++i)
     {
         const uint16_t edit = edits.cells[i];
-        score.pitch[i] = int16_t(std::clamp(score.generatedPitch[i] + 128*sp16::StepEdits::pitch(edit),-32768,32767));
+        score.pitch[i] = int16_t(std::clamp(score.seedPitch[i] + 128*sp16::StepEdits::pitch(edit),-32768,32767));
         if (!edit) continue;
         const uint32_t mask = 1u<<i;
         auto apply = [&](uint32_t& flags, sp16::StepLane lane) {
@@ -2063,8 +2093,10 @@ bool panelTurnCommon(const void* plugin, int32_t delta, bool suggest)
         const int step = panel.thorn.selectedStep(score);
         const uint16_t seed = uint16_t(score.seed);
         auto& edits=p.stepEdits.editor();
-        const int before=sp16::StepEdits::pitch(edits.cell(seed,step));
+        const int before=sp16::StepEdits::pitch(stepCell(edits,score,step));
         const int after = int(std::clamp<int64_t>(int64_t(before)+delta,-127,127));
+        if (after == before) return true;
+        keepMix(edits,score);
         if (edits.set(seed,step,sp16::StepLane::pitch,after)) notifyStepEdit(p,seed);
         return true;
     }
@@ -2153,12 +2185,17 @@ bool dragStep(Plugin& p,int x,int y,bool down,bool suggest)
     bool changed=false;
     if (lane==sp16::StepLane::pitch)
     {
-        changed=edits.set(panel.gestureSeed,step,lane,offset);
+        if (offset!=sp16::StepEdits::pitch(stepCell(edits,panel.shown,step)))
+        {
+            keepMix(edits,panel.shown);
+            changed=edits.set(panel.gestureSeed,step,lane,offset);
+        }
     }
     else
     {
         if (!down && previous==step) return true;
         const int from=previous<0 ? step : previous;
+        keepMix(edits,panel.shown);
         for (int i=std::min(from,step);i<=std::max(from,step);++i)
             changed |= edits.set(panel.gestureSeed,i,lane,panel.paintOn);
     }
@@ -2403,7 +2440,7 @@ bool panelTouchCommon(const void* plugin, int32_t phase, int32_t x, int32_t y, b
     panel.gesture=Panel::Gesture::steps;
     panel.startStep=step;
     panel.gestureSeed=uint16_t(panel.shown.seed);
-    const auto cell=p.stepEdits.editor().cell(panel.gestureSeed,step);
+    const auto cell=stepCell(p.stepEdits.editor(),panel.shown,step);
     panel.startOffset=sp16::StepEdits::pitch(cell);
     panel.thorn.capturedBank=step/16*16;
     const auto bits=panel.lane==sp16::StepLane::gate ? panel.shown.gates :
