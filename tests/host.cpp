@@ -2542,7 +2542,7 @@ void testMutatedEdit (bool sp16)
             tbmpc::Tb3po next = t;
             next.reset (entropy, mutate);
             const uint16_t seed = next.playingSeed();
-            for (int s = (int) k; s < 32; s += 3) // edits the next seed already has
+            for (int s = (int) k; k != 3 && s < 32; s += 3) // edits the next seed already has (k == 3: the mix goes on)
                 bank.set (seed, s, tbmpc::sp16::StepLane::gate, s & 1), bank.set (seed, s, tbmpc::sp16::StepLane::pitch, s % 5);
             t.refreshStepEdits();
             const tbmpc::Tb3po before = t;
@@ -2776,6 +2776,23 @@ struct SongPlayer final : pattern_model::Player
         tbmpc::sp16::formatStepNote (wanted.savedPitch, name, sizeof (name));
         return same && (! settled || std::strcmp (note, name) == 0);
     }
+    // The step struck here (its pad on SP-16, SHIFT + PUSH on the MPC's page, which reaches all 32), and in an instance
+    // this project is opened in: the same sound to the bit.
+    bool plays (int s) override
+    {
+        SongPlayer opened (sp16);
+        opened.open(), opened.load (save());
+        opened.render (128);
+        auto strike = [&] (SongPlayer& one) {
+            one.a->plugin->reset (one.a->plugin);
+            if (! sp16) one.key (SAMPLE_SCREEN_WHEEL, -32), one.key (SAMPLE_SCREEN_WHEEL, s), one.key (SAMPLE_SCREEN_PUSH, 0, true);
+            one.render (2400, [&] (uint64_t at, uint32_t, Events& e) { if (sp16 && at == 0) e.note (0, CLAP_EVENT_NOTE_ON, (int16_t) (60 + s), 1.0); });
+            one.a->plugin->reset (one.a->plugin); // the key is let go
+            return one.l;
+        };
+        const auto here = strike (*this);
+        return here == strike (opened) && std::any_of (here.begin(), here.end(), [] (float x) { return std::fabs (x) > 1e-3f; });
+    }
 };
 
 void testPatternSongs (bool sp16)
@@ -2788,8 +2805,70 @@ void testPatternSongs (bool sp16)
     CHECK (songs.wrong == 0);
     if (songs.wrong) std::printf ("  %d of %d songs came to a wrong pattern\n", songs.wrong, songs.songs);
     // What the songs are for did happen: a mix edited, one under an edit made while Density or Scale waited, one back with
-    // them turned back, one a waiting pattern was mutated over, projects opened.
+    // them turned back, one a waiting pattern was mutated over, projects opened, one set back to its seed's own.
     CHECK (songs.mixes >= 400 && songs.mixesEdited >= 100 && songs.editsOverMix >= 40 && songs.mixesBack >= 15 && songs.waitingMutated >= 20 && songs.loads >= 500);
+    CHECK (songs.mixesUndone >= 1);
+}
+
+// An edit ends a mix even where it leaves the seed's saved edits as they were: a mix with one step's pitch of its own, set
+// back to the seed's; and a step turned and turned back, no block between, while Density waits over a mix.
+void testEditBackToSeed (bool sp16)
+{
+    mpcHost = ! sp16;
+    SongPlayer player (sp16);
+    int met = 0, stays = 0, back = 0;
+    auto start = [&] (double mutate) {
+        player.set ("Seed Mode", 0), player.set ("Mutate", mutate), player.set ("Density", 3);
+        player.run (false, 0), player.run (true, 1), player.run (false, 0);
+    };
+    auto pitch = [&] (int s) { double v = 0; CHECK (player.a->params->get_value (player.a->plugin, SongPlayer::base + 4 * (clap_id) s, &v)); return (int) v; };
+    player.open();
+    player.set ("Steps", 32), player.set ("Scale", 6);
+    for (int trial = 0; trial < 1500 && met < 12; ++trial)
+    {
+        start (0.96);
+        tbmpc::Tb3po own;
+        own.start (1);
+        own.setScale (6), own.setDensity (3 + 7), own.setSeed ((uint16_t) player.value ("Seed"));
+        own.regenerate();
+        int moved = 0, at = 0, others = 0;
+        for (int s = 0; s < 32; ++s)
+        {
+            if (pitch (s) != 0) ++moved, at = s;
+            const bool made[] { own.gated (s), own.accented (s), own.slid (s) };
+            for (clap_id lane = 1; lane < 4; ++lane)
+            {
+                double v = 0;
+                CHECK (player.a->params->get_value (player.a->plugin, SongPlayer::base + 4 * (clap_id) s + lane, &v));
+                others += (v != 0) != made[lane - 1];
+            }
+        }
+        if (moved != 1 || others != 0) continue;
+        player.send (SongPlayer::base + 4 * (clap_id) at, 0, met++ % 2 != 0);
+        player.run (false, 0);
+        stays += ! player.plays (at);
+    }
+    CHECK (met == 12);
+    CHECK (stays == 0);
+    if (stays) std::printf ("  a mix's one pitch set back to the seed's: %d of %d play the mix's on\n", stays, met);
+    for (int s = 0; s < 12; ++s)
+    {
+        start (0.3);
+        player.set ("Density", 6), player.run (false, 0);
+        pattern_model::Model model; // the pattern that waits, as the page shows it
+        model.seed = (int) player.value ("Seed"), model.density = 6, model.scale = 6;
+        model.open();
+        player.edit (model, s, pattern_model::pitch, 2, 2), player.edit (model, s, pattern_model::pitch, 0, 2);
+        CHECK (pitch (s) == 0 && player.value ("Seed Mode") == 1.0);
+        player.set ("Density", 3), player.run (false, 0);
+        int moved = 0;
+        for (int k = 0; k < 32; ++k) moved += pitch (k) != 0;
+        back += moved != 0; // the seed's own has none
+    }
+    CHECK (back == 0);
+    if (back) std::printf ("  a step turned and turned back while Density waits: %d of 12 mixes are there again\n", back);
+    player.a.reset();
+    mpcHost = false, pageKeys = 0;
 }
 
 void testMpcStepPage(const std::string& folder)
@@ -6659,6 +6738,7 @@ int main (int argc, char** argv)
         testSp16StepEditRecall();
         testMutatedEdit (true);
         testEditWhileWaiting();
+        testEditBackToSeed (true);
         testPatternSongs (true);
         testSp16StepEventOrder();
         testNoteAddresses();
@@ -6693,6 +6773,7 @@ int main (int argc, char** argv)
     testPageKeys();
     testMutatedEdit (false);
     testEditWhileWaiting();
+    testEditBackToSeed (false);
     testPatternSongs (false);
     testSp16StepEditRecall();
     testReviewFixes();

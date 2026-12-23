@@ -143,6 +143,13 @@ struct SongPlayer final : pattern_model::Player
         ok &= state->load (plug, &in);
         run (playing, 0);
     }
+    // One step's pitch dragged by `semitones`, no block after it.
+    void drag (int s, int semitones)
+    {
+        ok &= panel->beginStep (plug, s, sp16::StepLane::pitch);
+        panel->moveStep (plug, s, semitones);
+        panel->endStep (plug);
+    }
     bool reads (int s, const pattern_model::Reading& wanted, bool) override
     {
         const auto on = [s] (uint32_t bits) { return int ((bits >> s) & 1u); };
@@ -150,20 +157,70 @@ struct SongPlayer final : pattern_model::Player
             && on (view.accents) == wanted.value[pattern_model::accent] && on (view.slides) == wanted.value[pattern_model::slide];
     }
 };
+
+// An edit ends a mix even where it leaves the seed's saved edits as they were: a mix with one step's pitch of its own, set
+// back to the seed's; and a step turned and turned back, no block between, while Density waits over a mix. The seed's own
+// pattern is there after both.
+bool editBackToSeed (SongPlayer& player)
+{
+    int met = 0, stays = 0, back = 0;
+    pattern_model::Model own;
+    auto start = [&] (double mutate) {
+        player.set ("Seed Mode", 0), player.set ("Mutate", mutate), player.set ("Density", 3);
+        player.run (false, 0), player.run (true, 1), player.run (false, 0);
+        own.seed = (int) player.value ("Seed"), own.density = 3, own.scale = 6;
+        own.open();
+    };
+    auto others = [&] {
+        std::vector<int> out;
+        const auto wanted = own.readings();
+        for (int s = 0; s < 32; ++s)
+            if (! player.reads (s, wanted[(size_t) s], true)) out.push_back (s);
+        return out;
+    };
+    player.open();
+    player.set ("Steps", 32), player.set ("Scale", 6);
+    for (int trial = 0; trial < 1500 && met < 12; ++trial)
+    {
+        start (0.96);
+        const auto moved = others();
+        if (moved.size() != 1) continue;
+        const int s = moved[0], away = player.view.pitch[s] - own.read (s).playedPitch;
+        auto wanted = own.read (s);
+        wanted.playedPitch += away;
+        if (! player.reads (s, wanted, true)) continue; // a switch of its own too
+        ++met;
+        player.drag (s, -away / 128), player.run (false, 0);
+        stays += ! others().empty();
+    }
+    for (int s = 0; s < 12; ++s)
+    {
+        start (0.3);
+        player.set ("Density", 6);
+        player.drag (s, 2), player.drag (s, -2), player.run (false, 0);
+        player.ok &= player.value ("Seed Mode") == 1;
+        player.set ("Density", 3);
+        back += ! others().empty();
+    }
+    const bool good = met == 12 && stays == 0 && back == 0 && player.ok;
+    std::printf ("%s  an edit back to the seed's own: %d of %d mixes play on, %d of 12 under a pattern that waits\n", good ? "ok" : "FAIL", stays, met, back);
+    return good;
+}
 } // namespace
 
 int main (int argc, char** argv)
 {
     if (! hdslave_inner_clap_entry.init ("")) return 1;
     SongPlayer player;
+    const bool back = editBackToSeed (player);
     const auto songs = pattern_model::playSongs (player, argc > 1 ? std::atoi (argv[1]) : 200, 100);
     player.close();
     hdslave_inner_clap_entry.deinit();
     const bool met = argc > 1 || (songs.mixes >= 400 && songs.mixesEdited >= 100 && songs.editsOverMix >= 40 && songs.mixesBack >= 15
-        && songs.waitingMutated >= 20 && songs.loads >= 500);
+        && songs.waitingMutated >= 20 && songs.loads >= 500 && songs.mixesUndone >= 1);
     std::printf ("%s  pattern songs: %d of %d came to a wrong pattern%s%s\n", songs.wrong == 0 && met && player.ok ? "ok" : "FAIL",
                  songs.wrong, songs.songs, met ? "" : ", and they missed a case they are for", player.ok ? "" : ", and the plug-in refused a call");
-    if (argc > 1) std::printf ("    mixes %d, edited %d, edits over one %d, back %d, waiting mutated %d, loads %d\n", songs.mixes, songs.mixesEdited,
-                               songs.editsOverMix, songs.mixesBack, songs.waitingMutated, songs.loads);
-    return songs.wrong == 0 && met && player.ok ? 0 : 1;
+    if (argc > 1) std::printf ("    mixes %d, edited %d, edits over one %d, back %d, waiting mutated %d, loads %d, undone %d\n", songs.mixes, songs.mixesEdited,
+                               songs.editsOverMix, songs.mixesBack, songs.waitingMutated, songs.loads, songs.mixesUndone);
+    return back && songs.wrong == 0 && met && player.ok ? 0 : 1;
 }

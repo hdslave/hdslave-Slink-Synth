@@ -398,9 +398,12 @@ public:
     }
     void refreshStepEdits()
     {
-        // A mix ends with its seed's first new edit: that one saved all of it first, or was made in the pattern that waits
-        // over it. The seed's own plays from here (one that waits, from its clock, whatever is turned back before).
-        if (! takeStepEdits() || mix == 0)
+        // A mix ends with the first new edit: that one saved all of it first, or was made in the pattern that waits over it.
+        // The bank's version tells, as the cells may come to what they were (a step set back to the seed's). The seed's own
+        // plays from here (one that waits, from its clock, whatever is turned back before).
+        const uint32_t read = editVersion;
+        takeStepEdits();
+        if (editVersion == read || mix == 0)
             return;
         if (patternWaiting())
             patternDensity = 255;
@@ -637,8 +640,8 @@ private:
     // A mix (mix != 0): what a Random reset with Mutate made of two lines. It is whole: these arrays and `mixCells`, all 32
     //   steps, so `manual` is not read while it plays. It is saved nowhere, and ends for good
     //   - when a pattern is made: a clock that finds one waiting, or a reset (with Mutate, after it was gone on from);
-    //   - when its seed's saved edits change: a step edited in it, which first saves all of it there (asEdits), or a step
-    //     edited in a pattern that waited over it;
+    //   - when a step is edited, whatever its seed's saved edits then are: in it, which first saves all of it there
+    //     (asEdits), or in a pattern that waited over it;
     //   - at a recall.
     // A waiting pattern (patternWaiting: density, scaleSize or seed are not what the arrays were made from; a patternDensity
     //   of 255 says so whatever they are): the seed's own with its saved edits, not made yet. Stopped, it wins over all of

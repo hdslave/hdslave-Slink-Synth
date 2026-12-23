@@ -18,6 +18,8 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace pattern_model
@@ -93,6 +95,29 @@ public:
         auto& e = saved[seed][(size_t) s];
         (lane == pitch ? e.semitones : e.set[lane]) = value;
         locked = true;
+    }
+
+    // What the seed makes of a step's lane, and the lanes that read otherwise now.
+    int own (int s, Lane lane) const { return lane == pitch ? 0 : seedsOwn()[(size_t) s].on[(size_t) lane]; }
+    std::vector<std::pair<int, Lane>> changed() const
+    {
+        std::vector<std::pair<int, Lane>> out;
+        const auto now = readings();
+        const auto made = seedsOwn();
+        for (int s = 0; s < steps; ++s)
+            for (int lane = pitch; lane < lanes; ++lane)
+                if (now[(size_t) s].value[(size_t) lane] != (lane == pitch ? 0 : (int) made[(size_t) s].on[(size_t) lane])) out.push_back ({ s, Lane (lane) });
+        return out;
+    }
+    // Whether an edit left the seed's saved edits as `before` had them, the mix it was made in undone.
+    bool savedAs (const Model& before) const
+    {
+        Model old = before;
+        old.mix.reset();
+        const auto x = readings(), y = old.readings();
+        for (size_t s = 0; s < 32; ++s)
+            if (x[s].value != y[s].value) return false;
+        return true;
     }
 
     Reading read (int s) const { return readings()[(size_t) s]; }
@@ -171,10 +196,12 @@ struct Player
     virtual void load (const std::vector<uint8_t>& state) = 0;
     // Whether step s reads as it should. `settled`: a block has run since a project was loaded.
     virtual bool reads (int step, const Reading& wanted, bool settled) = 0;
+    // Whether it plays, stopped after an edit, as a project saved now opens. True where reads() has what plays.
+    virtual bool plays (int) { return true; }
 };
 
 // What the songs came to. Each of the counts below `wrong` is a case they must have met.
-struct Result { int songs = 0, wrong = 0, mixes = 0, mixesEdited = 0, editsOverMix = 0, mixesBack = 0, waitingMutated = 0, loads = 0; };
+struct Result { int songs = 0, wrong = 0, mixes = 0, mixesEdited = 0, editsOverMix = 0, mixesBack = 0, mixesUndone = 0, waitingMutated = 0, loads = 0; };
 
 inline Result playSongs (Player& player, int songs, int operations)
 {
@@ -185,9 +212,9 @@ inline Result playSongs (Player& player, int songs, int operations)
         auto below = [&random] (unsigned n) { return (int) (random() % n); };
         // Few values each, so a song comes back to one soon. Two of the scales have as many notes as another.
         constexpr int densities[] = { 3, 6, 3, 6, -4 }, scales[] = { 6, 1, 6, 0, 19, 10 }, lengths[] = { 32, 32, 16, 5 };
-        constexpr double mutates[] = { 0.3, 0.3, 0.05, 0.6, 0.0, 1.0 };
+        constexpr double mutates[] = { 0.3, 0.3, 0.05, 0.6, 0.0, 1.0, 0.96 };
         Model model;
-        model.density = densities[0], model.scale = scales[0], model.mutate = mutates[0], model.seed = 1000 + song;
+        model.density = densities[0], model.scale = scales[0], model.mutate = mutates[song % 3 == 2 ? 6 : 0], model.seed = 1000 + song;
         model.open();
         player.open();
         auto setAll = [&] {
@@ -201,12 +228,14 @@ inline Result playSongs (Player& player, int songs, int operations)
         std::vector<int> seeds { model.seed };
         std::string log;
         bool playing = false, settled = true;
+        int edited = -1; // a step edited and not heard since
         for (int k = 0; k < operations; ++k)
         {
             const bool hidden = model.mixHidden();
             int what = below (24);
             if ((hidden || model.mixed()) && below (2)) what = playing ? 0 : 5 + below (13); // stopped over a mix, all meets
             if (what == 17 && below (2)) what = 23;
+            if (model.mixed() && ! playing && model.changed().size() == 1 && below (4)) what = 5; // one value from the seed's own
             char name[96];
             bool block = below (2) != 0; // or the next operation comes before one runs
             if (what < 5) // Play or Stop; playing on for a while is also one
@@ -227,14 +256,21 @@ inline Result playSongs (Player& player, int songs, int operations)
             }
             else if (what < 10)
             {
-                const int s = below (32), way = below (4);
-                const Lane lane = Lane (below (lanes));
+                int s = below (32);
+                const int way = below (4);
+                Lane lane = Lane (below (lanes));
+                const auto changed = model.changed();
+                const bool back = ! changed.empty() && below (4) < (changed.size() == 1 ? 3 : 1); // a value set back to the seed's
+                if (back) std::tie (s, lane) = changed[(size_t) below ((unsigned) changed.size())];
                 const auto was = model.read (s).value[lane];
-                const int to = lane == pitch ? std::clamp (was + below (9) - 4, -127, 127) : below (4) ? ! was : was;
+                const int to = back ? model.own (s, lane) : lane == pitch ? std::clamp (was + below (9) - 4, -127, 127) : below (4) ? ! was : was;
                 const bool mixed = model.mixed();
+                const Model before = model;
                 std::snprintf (name, sizeof name, "step %d lane %d %d to %d way %d", s + 1, lane, was, to, way);
                 player.edit (model, s, lane, to, (unsigned) way);
                 result.mixesEdited += mixed && ! model.mixed();
+                result.mixesUndone += mixed && back && lane == pitch && model.savedAs (before);
+                if (s < model.steps && to != was) edited = s;
                 result.editsOverMix += hidden && ! model.mixHidden();
             }
             else if (what < 15)
@@ -263,7 +299,7 @@ inline Result playSongs (Player& player, int songs, int operations)
             }
             else if (what == 20)
             {
-                model.mutate = mutates[below (6)];
+                model.mutate = mutates[below (7)];
                 player.set ("Mutate", model.mutate);
                 std::snprintf (name, sizeof name, "mutate %g", model.mutate);
             }
@@ -295,6 +331,7 @@ inline Result playSongs (Player& player, int songs, int operations)
                 const bool fresh = below (2) != 0;
                 if (! settled) player.run (playing, 0); // the one before is taken first, for its scale (lookup)
                 if (fresh) player.open(), playing = false;
+                edited = -1;
                 player.load (file.state);
                 const Model here = model;
                 model = file.model;
@@ -314,10 +351,18 @@ inline Result playSongs (Player& player, int songs, int operations)
             for (int s = 31; s >= 0; --s)
                 if (s < model.steps && ! player.reads (s, wanted[(size_t) s], settled)) ++off, first = s;
             const bool lock = (player.value ("Seed Mode") != 0) == model.locked && (int) player.value ("Seed") == model.seed;
-            if (off == 0 && lock) continue;
+            bool plays = true;
+            if (edited >= 0 && edited < model.steps && ! playing && block && ! model.mixed())
+            {
+                Model opened = model;
+                opened.open(); // a short scale may read another pitch there (lookup): nothing to hold it to
+                if (opened.read (edited).savedPitch == wanted[(size_t) edited].savedPitch) plays = player.plays (edited);
+                edited = -1;
+            }
+            if (off == 0 && lock && plays) continue;
             if (++result.wrong <= 3)
-                std::printf ("  song %d, operation %d: %d steps are not what they should be (the first: %d)%s; it was: ...%s\n", song, k, off,
-                             first + 1, lock ? "" : ", nor the seed or its mode", log.substr (log.size() > 420 ? log.size() - 420 : 0).c_str());
+                std::printf ("  song %d, operation %d: %d steps are not what they should be (the first: %d)%s%s; it was: ...%s\n", song, k, off,
+                             first + 1, lock ? "" : ", nor the seed or its mode", plays ? "" : ", and the edited one plays another note", log.substr (log.size() > 420 ? log.size() - 420 : 0).c_str());
             break;
         }
     }

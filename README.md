@@ -565,7 +565,8 @@ statically and needs only the MPC's libc and libm.
   note, the accent at velocity 100, a key played again while held, TB-3PO silent, a switch back), Gate (20 and 90 %),
   Mutate (each step from the new seed's pattern or the old one's, as the new seed picks; 0 and 100 % whole; Locked
   unchanged; going on from an edited pattern, and from a project loaded over a mutated one), a step's switch turned after
-  Density while stopped (also over a mutated pattern, with Density turned back), 200 random songs of play, stop, Mutate,
+  Density while stopped (also over a mutated pattern, with Density turned back), a mutated pattern's one step set back to
+  the seed's own (it plays that at once), 200 random songs of play, stop, Mutate,
   Density, Scale, Steps, Seed Mode, step edits by parameter and page, saving and loading (after each move every step is
   held against the plain model in `tests/pattern_model.h`), pitch bend and the mod wheel (the same sound as Tuning and
   Cutoff turned as far; all notes off),
