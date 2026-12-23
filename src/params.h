@@ -32,6 +32,7 @@ enum : uint32_t
     drive, slideTime, accentDecay, filter, peakSpread, // 0.4.0
     pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed, // 0.5.5
     pitchLfoShape, cutoffLfoShape,
+    accentFrom, // 0.9.33
     count
 };
 }
@@ -302,8 +303,17 @@ inline const char* const glideChoices[] = { "TB-3PO", "303" };
 inline uint16_t nextPanelSeed(uint16_t seed) { return uint16_t(25173u * seed + 13849u); }
 inline const char* const seedModeChoices[] = { "Random", "Locked" };
 inline const char* const modeChoices[] = { "Sequence", "Notes" };
-// Mode: Notes: a note at this velocity or louder is accented (as 303-style synths read MIDI).
-constexpr float accentVelocity = 100.0f / 127.0f;
+// A step pad hit at this velocity or louder is accented (as 303-style synths read MIDI). In Mode: Notes the velocity is
+// Accent From's. It was this one before that parameter, so a project from before it keeps its accents (stateLoad).
+constexpr int fixedAccentVelocity = 100;
+inline bool accents (float velocity, float from) { return velocity >= from / 127.0f - 1.0e-6f; }
+// DriftOS plays a step nobody gave a velocity at 100, and an accent has a decay of its own: from 100, a line without
+// velocities is all accents and Decay does nothing. A new Slink on SP-16 accents from just above it.
+#ifdef SLINK_SP16
+constexpr float accentFromDefault = fixedAccentVelocity + 1;
+#else
+constexpr float accentFromDefault = fixedAccentVelocity;
+#endif
 // 0 V is C2: in Mode: Notes, MIDI note 36 (C2) plays the pitch the sequencer's 0 V does.
 constexpr int noteAtZeroVolts = 36;
 // Mode: Sequence: the step pads.
@@ -391,6 +401,7 @@ inline constexpr Param paramTable[] = {
     CONT (cutoffLfoSpeed, "Cutoff LFO Speed", "Voice", lfoMinRate, lfoMaxRate, lfoDefaultRate, lfoRate),
     CHOICE (pitchLfoShape, "Pitch LFO Shape", "Tone", lfoShapeNames, 0.0f),
     CHOICE (cutoffLfoShape, "Cutoff LFO Shape", "Voice", lfoShapeNames, 0.0f),
+    INT (accentFrom, "Accent From", "Voice", 1.0f, 127.0f, accentFromDefault, plainInt),
 };
 #undef CONT
 #undef INT

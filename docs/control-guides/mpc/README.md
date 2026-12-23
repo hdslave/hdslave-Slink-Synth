@@ -39,7 +39,7 @@ The pictures and their text show 0.9.25. Its Shift + Push and Shift + Minus or P
 | --- | --- |
 | Amount | Raise the pitch LFO amount for vibrato up to two semitones either way. |
 | Speed | Set the pitch modulation rate independently of the cutoff LFO. |
-| Shape row | Scroll to LFO Shape at the bottom of Tone. Push to edit with the wheel or use K1. |
+| Shape row | Scroll to LFO Shape on Tone. Push to edit with the wheel or use K1. |
 | Wave preview | Ramp Up is selected here. The rising line distinguishes it from the falling ramp. |
 | Filter response | Tone shares the filter plot with Voice. The selected pitch waveform appears above it. |
 | Pitch shape | This K1 assignment changes vibrato shape independently of the Voice shape. |
@@ -110,6 +110,7 @@ The pictures and their text show 0.9.25. Its Shift + Push and Shift + Minus or P
 | K3 · Pitch LFO Amount | Set vibrato depth, up to two semitones either side. |
 | K2 · Pitch LFO Speed | Set the rate of pitch modulation relative to the beat. |
 | K3 · Pitch LFO Shape | Choose sine, triangle, square, rising ramp or falling ramp for vibrato. |
+| Accent From | The last row. In Mode: Notes, the velocity a note is accented from: 100 unless you change it. |
 
 </details>
 

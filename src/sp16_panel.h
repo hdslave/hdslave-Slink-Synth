@@ -27,7 +27,7 @@ inline constexpr Bank banks[] = {
     {"Slide",   {glide, slideTime, gate, octave, transpose, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID}},
     {"LFO",     {pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed, pitchLfoShape, cutoffLfoShape}},
     {"Pattern", {seedMode, seed, mutate, density, scale, root}},
-    {"Clock",   {clockDiv, swing, reset, steps, mode, SIXTEEN_SCREEN_V1_INVALID_PARAM_ID}}
+    {"Clock",   {clockDiv, swing, reset, steps, mode, accentFrom}}
 };
 inline constexpr uint32_t voiceControls[] = {filter, peakSpread, cutoff, resonance};
 inline bool controlEnabled(uint32_t id, int filterMode, int slideMode, int playMode)
@@ -40,7 +40,7 @@ inline bool controlHeard(uint32_t id, int filterMode, int slideMode, int playMod
 {
     if (!controlEnabled(id,filterMode,slideMode,playMode)) return false;
     if (id==mutate && seedLocked==1) return false;
-    if (playMode!=1) return true;
+    if (playMode!=1) return id!=accentFrom;
     for (const uint32_t own : {seedMode,seed,regen,seedBack,mutate,density,scale,root,octave,steps,gate,transpose,
                                clockDiv,swing,reset,glide})
         if (id==own) return false;
@@ -1015,7 +1015,7 @@ class Panel
     int ribbonControls() const
     {
         if (bank == voicePage) return int(std::size(voiceControls));
-        return bank == slidePage || bank == clockPage ? 5 : 0;
+        return bank == slidePage ? 5 : bank == clockPage ? 6 : 0;
     }
     Card ribbonCard(int index) const
     {
@@ -1451,7 +1451,7 @@ public:
         {
             const bool ribbonChanged = layoutChanged
                 || (bank==slidePage ? changed({glide,slideTime,gate,octave,transpose,mode})
-                                    : changed({clockDiv,swing,reset,steps,mode}));
+                                    : changed({clockDiv,swing,reset,steps,mode,accentFrom}));
             const int newFocus = finger >= 0 ? finger : thorn.focusStep(shown);
             patternFullDraw = ribbonChanged || notesChanged || shownPatternFocus < 0;
             if (patternFullDraw)

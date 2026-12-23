@@ -31,7 +31,7 @@
 //     an octave per bank (B, 52 - 67, an octave up; D, 84 - 99, three; held to -2 .. +3). On SP-16, notes 60 .. 60 +
 //     max (16, Steps) - 1 play steps 1 .. . Host playing or not, a pad plays its step once, as the sequencer would play it
 //     (its pitch with the scale, root, octave and transposition, from the pattern its next clock plays; its accent,
-//     or the pad's if hit at accentVelocity or louder), at once (no slide), gated or a rest, for Gate's share of a
+//     or the pad's if hit at fixedAccentVelocity or louder), at once (no slide), gated or a rest, for Gate's share of a
 //     clock (120 BPM until the host tells a tempo); its note off does nothing, a choke or All Sound Off stops it.
 //     The play head, the seed, Seed Back's memory and the transposition stay as they are: the pad's step has the
 //     voice until the sequencer's next clock, which takes it back as it would have been (a pad on a clock's own
@@ -179,6 +179,7 @@ public:
             case ParamId::regen:
             case ParamId::seedBack:
             case ParamId::gate:
+            case ParamId::accentFrom:
             case ParamId::mutate: break;
             default: voice.set (id, v, frameCount); break;
         }
@@ -257,7 +258,7 @@ public:
         const bool sameChord = ! padBanks && struckAt == (int64_t) frameCount;
         const bool legato = held > 0 && ! again && ! sameChord;
         const int sounds = hostTranspose == 0 ? key : std::clamp (key + hostTranspose, 0, 127);
-        hold ({ address, velocity >= accentVelocity - 1.0e-6f, (int8_t) sounds, (int64_t) frameCount });
+        hold ({ address, accents (velocity, knob[ParamId::accentFrom]), (int8_t) sounds, (int64_t) frameCount });
         const int32_t cv = (sounds - noteAtZeroVolts) * 128;
         if (legato)
             voice.glide (cv); // the gate stays open: no new envelope
@@ -718,7 +719,7 @@ private:
             from = &next;
         }
         const int32_t cv = transposed (from->pitchOfStep (wantedStep) + wantedShift * 128); // its bank's octave
-        const bool accent = from->accented (wantedStep) || wantedVelocity >= accentVelocity - 1.0e-6f;
+        const bool accent = from->accented (wantedStep) || accents (wantedVelocity, fixedAccentVelocity);
         voice.pitch (cv, cv);
         voice.gate (false, false);
         voice.gate (true, accent);

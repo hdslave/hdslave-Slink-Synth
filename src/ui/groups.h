@@ -21,7 +21,7 @@ inline constexpr hdui::Field tone[] = {
     { ParamId::glide, "SLIDE" }, { ParamId::slideTime, "303 TIME" },
     { ParamId::filter, "FILTER" }, { ParamId::peakSpread, "PEAK SPREAD" }, { ParamId::drive, "DRIVE" },
     { ParamId::pitchLfoAmount, "LFO AMOUNT" }, { ParamId::pitchLfoSpeed, "LFO SPEED" },
-    { ParamId::pitchLfoShape, "LFO SHAPE" },
+    { ParamId::pitchLfoShape, "LFO SHAPE" }, { ParamId::accentFrom, "ACCENT FROM" },
 };
 inline constexpr hdui::Field sequencer[] = {
     { ParamId::mode, "MODE" }, { ParamId::seedMode, "SEED MODE" }, { ParamId::seed, "SEED" }, { ParamId::regen, "REGEN" },

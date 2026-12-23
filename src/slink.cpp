@@ -1260,6 +1260,8 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
     float loaded[paramCount];
     for (uint32_t i = 0; i < paramCount; ++i)
         loaded[i] = paramTable[i].def;
+    // A project from before Accent From names no value for it, and its notes were accented from this velocity.
+    loaded[paramIndex (ParamId::accentFrom)] = fixedAccentVelocity;
     for (uint32_t i = 0; i < header[1]; ++i)
     {
         struct { uint32_t id; float value; } pair {};

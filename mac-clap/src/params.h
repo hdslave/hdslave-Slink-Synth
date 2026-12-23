@@ -31,6 +31,7 @@ enum : uint32_t
     drive, slideTime, accentDecay, filter, peakSpread, // 0.4.0
     pitchLfoAmount, pitchLfoSpeed, cutoffLfoAmount, cutoffLfoSpeed, // 0.5.5
     pitchLfoShape, cutoffLfoShape,
+    // The next id, 36, is Accent From's in the MPC Sample and SP-16 builds (../src/params.h): give a new parameter 37.
     count
 };
 }

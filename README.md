@@ -108,6 +108,7 @@ The tables below follow the order Melodee's Edit page lists the controls, three 
 | Slide | TB-3PO / 303 | **TB-3PO** uses the applet’s tick-based slide. **303** glides in both directions and uses Slide Time. |
 | Slide Time | 15 – 600 ms | — (new): the 303 glide's time to arrive (95 %), for **303** slides and glides in **Notes** mode. 60 ms (a time constant of 20 ms) is the 303's and the default. The applet's slide keeps its own speed. |
 | Accent Decay | 200 ms – 2 s | — (new): the MEG's decay on an accented step. Its default, the shortest, is the 303's, whose accented steps always take it; longer lets an accent's sweep hang. |
+| Accent From | 1 – 127 | — (new): in Mode: Notes, the velocity a note is accented from. 100 on the MPC Sample, as it always was, and 101 for a new Slink on SP-16, where a step nobody gave a velocity plays at 100. A project saved before 0.9.33 keeps 100. The pattern and the step pads do not use it, and the macOS and Windows build accents from 100. |
 | Drive | 0 – 100 % | — (new): after the VCA, a soft clipper driven up to +30 dB, anti-aliased (first-order antiderivative). Its level is made up so a playing pattern stays within about -2 to +3 dB of the dry voice; a held, dark note (few harmonics of its own) still grows louder as it gains them, up to about +12 dB. 0 is no drive at all. |
 | Filter | Diode / Twin Peak / 18 dB | — (new): see [Filter](#filter). |
 | Peak Spread | 0.5 – 4 octaves | — (new): Twin Peak's upper peak, this far over the lower (Cutoff's). |
@@ -266,7 +267,7 @@ Melodee's notes (its roll, its pads, a keyboard) play the voice, the way MIDI-pl
 - A note on its own opens the gate (both envelopes start) at its pitch: C2 (MIDI 36) is the sequencer's 0 V.
 - A note played while another is held glides to its pitch with the Glide (whatever Slide is set to) and keeps the
   gate open: no new envelope, as a 303's slide.
-- Velocity 100 or more accents the note.
+- A note at **Accent From** or louder is accented: from velocity 100, or 101 for a new Slink on SP-16.
 - A key played again while it is still held (a host retriggering it before its note off: Melodee then sends a single
   note off for both) is a new note, as if let go first: on its own it strikes again, both envelopes from the start at
   its velocity; over another held key it glides as above. Its one note off lets it go. (Before 0.4.4 it ran into the
@@ -412,7 +413,7 @@ Extract the release ZIP at the root of the USB stick, then open **Track Type →
 
 On **Slide**, tap **TB-3PO** or **303** above the pitch ribbon. The connectors preview the first 60 ms of each slide. Thin blue bars show the gate fraction and violet bars mark gates held through a slide. Drag **Gate Length**, **Octave** or **Transpose** to edit it directly. **303 Time** is active with **303** slide or in **Notes** mode.
 
-On **Clock**, the timing ruler marks each step pair. The dim line shows its straight midpoint and the blue tick moves with **Swing**. Wider ticks mark four-quarter-note boundaries from the start of the pattern. Drag **Division**, **Swing**, **Reset**, **Steps** or **Mode** to change it.
+On **Clock**, the timing ruler marks each step pair. The dim line shows its straight midpoint and the blue tick moves with **Swing**. Wider ticks mark four-quarter-note boundaries from the start of the pattern. Drag **Division**, **Swing**, **Reset**, **Steps**, **Mode** or **Accent From** to change it.
 
 | Bank | Encoders 1–6 |
 | --- | --- |
@@ -422,7 +423,7 @@ On **Clock**, the timing ruler marks each step pair. The dim line shows its stra
 | LFO | Pitch Amount, Pitch Speed, Cutoff Amount, Cutoff Speed, Pitch Shape, Cutoff Shape |
 | Pattern | Pitch, Gate, Accent, Slide |
 | Pattern Generation | Seed Mode, Seed, Mutate, Density, Scale, Root |
-| Clock | Clock Div, Swing, Reset, Steps, Mode |
+| Clock | Clock Div, Swing, Reset, Steps, Mode, Accent From |
 
 The panel supports the sp16plugins 0.2 screen and remote-control extensions and the version 1 screen fallback.
 
@@ -437,7 +438,7 @@ While stopped, turning **Density** updates the displayed steps immediately. Pres
 | 60 – 75, or up to 91 with **Steps** above 16 | Plays its step once, the play head staying where it is | Its own pitch |
 | Any other key | Transposes the pattern by its distance from 60 from the next step on, while it is held. The newest key held counts. | Its own pitch |
 
-While Sequence is on, the lit key says for a moment what a note from the host did: **Step 5**, or **Key -12** for a transposition. In Notes the controls that only shape the pattern look asleep and still turn, and the Pattern page says that the pattern is off. Velocity 100 or more accents a note or a step pad.
+While Sequence is on, the lit key says for a moment what a note from the host did: **Step 5**, or **Key -12** for a transposition. In Notes the controls that only shape the pattern look asleep and still turn, and the Pattern page says that the pattern is off. A step pad hit at velocity 100 or more is accented, and a note in Notes from **Accent From**, 101 in a new Slink.
 
 The physical pads play the steps in the host’s **Scale** pad mode with the chromatic scale, centre window and zero key shift. On Pattern in Sequence mode, tap a numbered header to select a step. Press SELECT while stopped to hear it, or scrub across the headers to hear successive steps. **Regen** resets the generator and **Seed back** recalls a previous seed. The eight factory patches are under the host’s **Presets** menu.
 
@@ -460,12 +461,13 @@ The output is `build/sp16/Slink.clap`. The test loads that binary under Cortex-A
 - **Mode in sight.** The **Sequence | Notes** switch on every page, the word on what a key did, and controls that look asleep when they cannot be heard.
 - **Notes as they are sent.** A chord is one strike at its last note. A repeat of a held key under a new note id strikes again, and each ends with its own note off.
 - **A host's steps on the pattern's own.** A step key sent with a step of the running pattern could reach Slink one frame before it: it ticked through the pattern's rests and struck its slides again. The pattern's step is now the only one heard.
+- **Decay in Notes.** DriftOS plays a step nobody gave a velocity at 100, which was an accent, and an accent takes Accent Decay: every note was accented and Decay did nothing. **Accent From**, on encoder 6 of Clock, sets the velocity an accent starts at. A new Slink starts at 101. A project saved before it keeps 100 and its sound.
 - **Pitch bend.** The wheel or strip of a host that sends CLAP notes (channel-wide Tuning, as DriftOS does) bends the voice, as MIDI pitch bend does.
 - **Track transpose** (`org.sixteen.transpose/1`): a host that supports it hands Slink its track transpose. The value moves the pattern, the step pads and Mode: Notes alike by semitones, on top of Scale and Transpose, and the keys go on picking the same steps. Notes already sounding keep their pitch. At 0 the sound is the same to the bit.
 - Each tap on a tab suggests that page to the host's encoders again, the page already shown included.
 - The file is `Plugins/Slink.clap`, the ZIP carries an SP-16 guide, and the code of the MPC's page is no longer compiled into this build.
 
-No preset, parameter or saved state changed. Four of the SP-16 fingerprints moved, all of them step-pad scenarios that also send a transposing key: the key's transposition now ends with it. The MPC Sample build's recorded sounds are unchanged; there too, a held key sent again under a note id of its own strikes again, and a host that sends no ids hears no difference. 0.9.33 has run under Cortex-A9 QEMU only, not on a physical SP-16.
+The one new parameter is Accent From. No preset changed, and saved projects load as they were. Four of the SP-16 fingerprints moved, all of them step-pad scenarios that also send a transposing key: the key's transposition now ends with it. The MPC Sample build's recorded sounds are unchanged; there too, a held key sent again under a note id of its own strikes again, and a host that sends no ids hears no difference. 0.9.33 has run under Cortex-A9 QEMU only, not on a physical SP-16.
 
 ### SP-16 performance
 
@@ -599,7 +601,7 @@ statically and needs only the MPC's libc and libm.
   and over a 64th note, Clock Div changed on a downbeat, a button pressed through a flush and one
   stamped past its block, the same output for any block size, Random and Locked seeds and Regen, Seed Back (locked and random, twice, with nothing to go
   back to), Swing (notes and gate lengths), Mode: Notes (a note's pitch, a glide without a new note, back to a held
-  note, the accent at velocity 100, a key played again while held, TB-3PO silent, a switch back), Gate (20 and 90 %),
+  note, the accent at velocity 100, Accent From (its default in each build, its edges, a project saved before it), a key played again while held, TB-3PO silent, a switch back), Gate (20 and 90 %),
   Mutate (each step from the new seed's pattern or the old one's, as the new seed picks; 0 and 100 % whole; Locked
   unchanged; going on from an edited pattern, and from a project loaded over a mutated one), a step's switch turned after
   Density while stopped (also over a mutated pattern, with Density turned back), a mutated pattern's one step set back to

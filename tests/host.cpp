@@ -448,7 +448,7 @@ void testParameters()
 {
     Instance a;
     const uint32_t count = a.params->count (a.plugin);
-    CHECK (count == 36 + 32 * 4);
+    CHECK (count == 37 + 32 * 4);
     std::map<clap_id, int> seen;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -527,6 +527,19 @@ std::vector<uint8_t> writeState(Instance& a)
     return data;
 }
 
+bool readState (Instance& a, const std::vector<uint8_t>& data)
+{
+    struct Reader { const std::vector<uint8_t>* from; size_t at; } reader { &data, 0 };
+    clap_istream in { &reader, [] (const clap_istream* stream, void* to, uint64_t n) -> int64_t {
+        auto* r = static_cast<Reader*> (stream->ctx);
+        const size_t k = std::min<size_t> ((size_t) n, r->from->size() - r->at);
+        std::memcpy (to, r->from->data() + r->at, k);
+        r->at += k;
+        return (int64_t) k;
+    } };
+    return a.state->load (a.plugin, &in);
+}
+
 void testState()
 {
     std::vector<float> l1, r1, l2, r2;
@@ -534,7 +547,7 @@ void testState()
     a.setup ({ { "Seed Mode", 1.0 }, { "Seed", 0x1234 }, { "Cutoff", 0.31 }, { "Resonance", 0.9 }, { "Density", -2 }, { "Scale", 3 },
                { "Waveform", 1.0 }, { "Steps", 11 }, { "Transpose", 4 }, { "Slide", 1.0 },
                { "Pitch LFO Amount", 0.3 }, { "Pitch LFO Speed", 2 }, { "Cutoff LFO Amt", 0.7 }, { "Cutoff LFO Speed", 3 } });
-    a.setup({{"Pitch LFO Shape", 2}, {"Cutoff LFO Shape", 4}});
+    a.setup({{"Pitch LFO Shape", 2}, {"Cutoff LFO Shape", 4}, {"Accent From", 80}});
     std::vector<uint8_t> saved;
     clap_ostream os { &saved, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
         auto* v = static_cast<std::vector<uint8_t>*> (s->ctx);
@@ -1623,6 +1636,7 @@ void testNotes()
         Instance b;
         auto p = patch();
         p.push_back ({ "Accent", 1.0 });
+        p.push_back ({ "Accent From", 100 });
         b.setup (p);
         std::vector<float> x, y;
         b.render (24000, 128, x, y, stopped, [velocity] (uint64_t at, uint32_t, Events& e) {
@@ -3094,7 +3108,9 @@ void testReviewFixes()
 
 // Notes for Mode: Notes, as Melodee sends them: each at the start of its block, in the order given.
 struct Played { uint64_t frame; bool on; int key; double velocity; };
-std::vector<float> playNotes (const std::vector<std::pair<std::string, double>>& patch, const std::vector<Played>& notes, uint32_t frames)
+using Patch = std::vector<std::pair<std::string, double>>;
+
+std::vector<float> playNotes (const Patch& patch, const std::vector<Played>& notes, uint32_t frames)
 {
     Instance a;
     a.setup (patch);
@@ -3105,6 +3121,63 @@ std::vector<float> playNotes (const std::vector<std::pair<std::string, double>>&
                 e.note ((uint32_t) (p.frame - at), p.on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, (int16_t) p.key, p.velocity);
     });
     return l;
+}
+
+// Accent From: the velocity a note in Mode: Notes is accented from. A new Slink on SP-16 leaves DriftOS's default velocity,
+// 100, plain, so Decay is heard. The MPC's, and every project saved before the parameter, accent it as they always have.
+void testAccentFrom (bool sp16)
+{
+    constexpr double hostDefault = 100.0 / 127.0;
+    const Patch notes { { "Mode", 1.0 }, { "Accent", 1.0 }, { "Cutoff", 0.2 }, { "Env Mod", 0.9 } };
+    auto with = [&] (Patch more) { more.insert (more.begin(), notes.begin(), notes.end()); return more; };
+    auto play = [] (const Patch& patch, double velocity) {
+        return playNotes (patch, { { 0, true, 48, velocity }, { 12000, false, 48, 0 } }, 19200);
+    };
+    const auto plain = play (notes, 0.01), accented = play (notes, 1.0);
+    CHECK (plain != accented);
+    {
+        Instance fresh;
+        CHECK (fresh.value ("Accent From") == (sp16 ? 101 : 100));
+    }
+    CHECK (play (notes, hostDefault) == (sp16 ? plain : accented));
+    CHECK (play (notes, 99.0 / 127.0) == plain && play (notes, 101.0 / 127.0) == accented);
+    CHECK ((play (with ({ { "Decay", 0.1 } }), hostDefault) != play (with ({ { "Decay", 0.9 } }), hostDefault)) == sp16);
+    for (int from : { 1, 64, 100, 127 })
+    {
+        const Patch patch = with ({ { "Accent From", double (from) } });
+        CHECK (play (patch, from / 127.0) == accented);
+        CHECK (from == 1 || play (patch, (from - 1) / 127.0) == plain);
+    }
+
+    // The step pads are Mode: Sequence's, and are accented from 100 whatever this says.
+    auto pad = [&] (double from) { return playNotes ({ { "Accent", 1.0 }, { "Accent From", from } }, { { 0, true, 60, hostDefault } }, 9600); };
+    CHECK (pad (1) == pad (127));
+
+    // A project from before the parameter: its state has no record of it. Its notes at 100 stay accented.
+    Instance saved, old;
+    saved.setup (notes);
+    auto state = writeState (saved);
+    uint32_t records = 0;
+    std::memcpy (&records, state.data() + 8, sizeof (records));
+    size_t found = 0;
+    for (size_t at = 12; at < state.size() && ! found; at += 8)
+    {
+        uint32_t id = 0;
+        std::memcpy (&id, state.data() + at, sizeof (id));
+        if (id == slink::ParamId::accentFrom)
+            found = at;
+    }
+    CHECK (found != 0);
+    state.erase (state.begin() + (std::ptrdiff_t) found, state.begin() + (std::ptrdiff_t) found + 8);
+    --records;
+    std::memcpy (state.data() + 8, &records, sizeof (records));
+    CHECK (readState (old, state) && old.value ("Accent From") == 100);
+    std::vector<float> l, r;
+    old.render (19200, 128, l, r, [] (uint64_t) { return Transport { false, 120.0, 0.0 }; }, [] (uint64_t at, uint32_t n, Events& e) {
+        if (at == 0) e.note (0, CLAP_EVENT_NOTE_ON, 48, hostDefault);
+        if (at <= 12000 && 12000 < at + n) e.note ((uint32_t) (12000 - at), CLAP_EVENT_NOTE_OFF, 48, 0);
+    });
+    CHECK (l == accented);
 }
 
 // 0.4.4: a key played again while it is still held. Melodee retriggers a key whose note off is still to come by
@@ -3242,7 +3315,6 @@ void testAccentDecayAcrossSlides()
 // default octave and key) each play their step once, as the sequencer plays it, the host playing or not, without
 // moving the play head; their note offs do nothing. Mode: Notes plays every note chromatically, as before. 0.9 (the
 // bank rule): every key is a step pad, its slot's step an octave a bank (-2 .. +3), and no key transposes.
-using Patch = std::vector<std::pair<std::string, double>>;
 // A note, a choke, or a MIDI message (type CLAP_EVENT_MIDI, key = status << 16 | data1 << 8 | data2), at a frame.
 struct Hit
 {
@@ -5018,7 +5090,7 @@ void testSp16Panel(const std::string& folder)
         {"Slide","Slide Time","Gate","Octave","Transpose",nullptr},
         {"Pitch LFO Amount","Pitch LFO Speed","Cutoff LFO Amt","Cutoff LFO Speed","Pitch LFO Shape","Cutoff LFO Shape"},
         {"Seed Mode","Seed","Mutate","Density","Scale","Root"},
-        {"Clock Div","Swing","Reset","Steps","Mode",nullptr}
+        {"Clock Div","Swing","Reset","Steps","Mode","Accent From"}
     };
     auto openBank = [&](int bank) {
         CHECK(ui->touch(touch.plugin, SIXTEEN_TOUCH_DOWN, 339+bank*79, 264));
@@ -7509,6 +7581,7 @@ int main (int argc, char** argv)
         testNoteAddresses();
         testRepeatedNotes();
         testNotes();
+        testAccentFrom (true);
         testGateAndMutate();
         testSeedBack();
         testCleanAttackAndShortNotes();
@@ -7546,6 +7619,7 @@ int main (int argc, char** argv)
     testSwing();
     testSeedBack();
     testNotes();
+    testAccentFrom (false);
     testGateAndMutate();
     testDriveSlideAccentDecay();
     testDrivenBass();

@@ -114,7 +114,7 @@ Voice and Tone draw the filter response in lime on a plain charcoal field. The 1
 |---|---|
 | PATTERN | K1 Cutoff, K2 Resonance, K3 Env Mod. Wheel changes Seed by one per detent, or sixteen with Shift. Turning locks a Random seed. Push presses Regen. Seed Back is a row of the TB-3PO list. Minus / Plus changes group. |
 | VOICE | Cutoff, Resonance, Env Mod, Decay, Accent, Accent Decay, Waveform, Tuning, Volume, Cutoff LFO Amount, Cutoff LFO Speed, Cutoff LFO Shape |
-| TONE | Slide (TB-3PO or 303), 303 Time, Filter, Peak Spread, Drive, Pitch LFO Amount, Pitch LFO Speed, Pitch LFO Shape |
+| TONE | Slide (TB-3PO or 303), 303 Time, Filter, Peak Spread, Drive, Pitch LFO Amount, Pitch LFO Speed, Pitch LFO Shape, Accent From |
 | TB-3PO | Mode, Seed Mode, Seed, Regen, Seed Back, Mutate, Density, Scale, Root, Octave, Steps, Gate, Transpose |
 | CLOCK | Clock Div, Swing, Reset, Theme |
 | STEP EDIT | Wheel selects the step. K1 sets pitch, K2 accent and K3 slide. Push toggles the gate. Shift + wheel tunes by one semitone. In Sequence mode the pads play steps 1–16; while stopped, each of steps 17–32 plays as the wheel reaches it. |
