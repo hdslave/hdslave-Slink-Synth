@@ -312,8 +312,9 @@ constexpr int noteAtZeroVolts = 36;
 //   is the step it plays (steps 1 - 16), and its bank, floor ((key - 36) / 16) held to -2 .. +3, an octave up or down
 //   a bank (padOf): A - D are 0, +1, +2, +3 octaves. No key transposes: the Transpose knob does. Steps 17 - 32 are the
 //   sequencer's alone. Mode: Notes is not touched by this: every key plays its own pitch (52 plays 52).
-//   SP-16 (freesp16 SCALE, chromatic, its centre window from 60): notes 60 .. 60 + max (16, Steps) - 1 play steps 1 ..
-//   (its panel auditions any of the 32 steps so), the other notes transpose, and Mode: Notes is chromatic.
+//   SP-16 (a track's pitch 0 is 60): notes 60 .. 60 + max (16, Steps) - 1 play steps 1 .. (its panel auditions any of
+//   the 32 steps so), any other key transposes the pattern by its distance from 60 while it is held, and Mode: Notes is
+//   chromatic.
 #ifdef TBMPC_SP16
 constexpr int firstStepPad = 60;
 constexpr bool padBanks = false;

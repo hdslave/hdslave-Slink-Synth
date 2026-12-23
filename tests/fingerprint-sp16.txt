@@ -72,10 +72,10 @@ random04-6 58995312f2a58c75
 random04-7 ba7026b571d46245
 loop-wrap-128 4f0e8914c727a9e9
 loop-wrap-32 4f0e8914c727a9e9
-step-pads-stopped 6d6dfa33479035e9
-step-pads-playing 5bd8474f1c282ea9
-step-pads-playing-block-37 5bd8474f1c282ea9
-step-pads-banks 1aaddb95ec1c0f35
+step-pads-stopped d516d6ba7d25d7e1
+step-pads-playing 91feff13840158ed
+step-pads-playing-block-37 91feff13840158ed
+step-pads-banks 9e5e1a167ed94c19
 notes-banks ad6884f64d4e681d
 sine-1-0 6d84e1470d812f15
 sine-1-1 6d84e1470d812f15

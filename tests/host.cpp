@@ -5541,8 +5541,8 @@ void testSp16ClosedStepControls()
     CHECK(readings()==edited);
     ui->on_close(a.plugin);
 
-    // A musical transpose is live engine state. Closing the audio device or flushing a knob
-    // while inactive must keep the same note until the host changes the pattern.
+    // A held key's transposition is live engine state: flushing a knob while inactive leaves it alone. Starting the
+    // audio again is a new start, with no key held.
     a.render(64,64,left,right,stoppedTransport,[](uint64_t,uint32_t,Events& e){
         e.note(0,CLAP_EVENT_NOTE_ON,36,.8);
     });
@@ -5558,7 +5558,7 @@ void testSp16ClosedStepControls()
     CHECK(a.plugin->activate(a.plugin,44100,1,4096));
     CHECK(a.plugin->start_processing(a.plugin));
     block();
-    CHECK(readings()==transposed);
+    CHECK(readings()==edited);
 
     // Change seed and pitch between two running clocks. The edit must reach the incoming pattern.
     a.render(128,128,left,right,[](uint64_t at) { return playingFrom(0,120,44100,at); });
@@ -5855,6 +5855,258 @@ void testStepBankPublication()
     checkAudio(6,7,5);
 }
 
+// SP-16's keys and notes. A bright, plain voice, so a note's pitch can be read from its zero crossings.
+Patch plainVoice (std::initializer_list<std::pair<std::string, double>> more)
+{
+    Patch patch { { "Cutoff", 1.0 }, { "Resonance", 0.0 }, { "Env Mod", 0.0 }, { "Accent", 0.0 }, { "Volume", 1.0 }, { "Decay", 1.0 } };
+    patch.insert (patch.end(), more);
+    return patch;
+}
+constexpr uint16_t lineSeed = 0x303;
+constexpr int lineOctave = 2;
+Patch linePatch (std::initializer_list<std::pair<std::string, double>> more = {})
+{
+    auto patch = plainVoice ({ { "Seed Mode", 1.0 }, { "Seed", lineSeed }, { "Scale", 0 }, { "Root", 0 }, { "Density", 7 }, { "Octave", lineOctave },
+                               { "Steps", 16 } });
+    patch.insert (patch.end(), more);
+    return patch;
+}
+Transport from120 (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); }
+double keyHz (int key) { return hzOf ((key - 36) * 128); }
+bool pitched (const std::vector<float>& x, size_t from, size_t to, double hz, const char* what, int which)
+{
+    const double found = frequency (x, from, to);
+    const bool right = std::fabs (found / hz - 1.0) < 0.012;
+    if (! right)
+        std::printf ("  %s %d: %.2f Hz, expected %.2f\n", what, which, found, hz);
+    return right;
+}
+float loudest (const std::vector<float>& x, size_t from, size_t to)
+{
+    float m = 0.0f;
+    for (size_t i = from; i < to && i < x.size(); ++i)
+        m = std::max (m, std::fabs (x[i]));
+    return m;
+}
+Hit onId (uint64_t frame, int key, int32_t id, double velocity = 0.6, int16_t channel = 0) { return { frame, CLAP_EVENT_NOTE_ON, key, velocity, id, channel }; }
+Hit offId (uint64_t frame, int key, int32_t id, int16_t channel = 0) { return { frame, CLAP_EVENT_NOTE_OFF, key, 0.0, id, channel }; }
+
+// The key map (SPEC 4.3). Mode: Sequence: keys 60 .. 75 play steps 1 .. 16, on to 91 with 32 Steps, and every other key
+// plays nothing by itself. Mode: Notes: every key plays its own pitch.
+void testSp16Keys()
+{
+    constexpr uint32_t each = 9000;
+    const auto slow = [] (uint64_t) { return Transport { false, 60.0, 0.0 }; };
+    for (const int steps : { 16, 32 })
+    {
+        const auto patch = linePatch ({ { "Steps", steps }, { "Gate", 0.95 } });
+        const auto score = sequencerOf (lineSeed, 7, 0, 0, lineOctave, steps);
+        std::vector<Hit> hits;
+        for (int s = 0; s < steps; ++s)
+            hits.push_back (noteOnAt (uint64_t (s) * each, 60 + s)), hits.push_back (noteOffAt (uint64_t (s) * each + 4000, 60 + s));
+        const auto played = playHits (patch, hits, uint32_t (steps) * each, slow);
+        for (int s = 0; s < steps; ++s)
+            CHECK (pitched (played, size_t (s) * each + 400, size_t (s) * each + 8000, hzOf (score.pitchOfStep (s)), "step key", 60 + s));
+        std::vector<Hit> others;
+        uint64_t at = 0;
+        for (int key = 0; key < 128; ++key)
+            if (key < 60 || key >= 60 + steps)
+                others.push_back (noteOnAt (at, key)), others.push_back (noteOffAt (at + 256, key)), at += 512;
+        CHECK (loudest (playHits (patch, others, uint32_t (at), slow), 0, at) == 0.0f);
+    }
+    std::vector<Hit> hits;
+    constexpr int low = 24, high = 108;
+    for (int key = low; key < high; ++key)
+        hits.push_back (noteOnAt (uint64_t (key - low) * each, key)), hits.push_back (noteOffAt (uint64_t (key - low) * each + 8000, key));
+    const auto played = playHits (linePatch ({ { "Mode", 1 } }), hits, (high - low) * each, slow);
+    for (int key = low; key < high; ++key)
+        CHECK (pitched (played, size_t (key - low) * each + 400, size_t (key - low) * each + 7800, keyHz (key), "Notes mode key", key));
+}
+
+// Mode: Sequence: a key outside the step pads transposes the pattern while it is held, and leaves nothing behind.
+// Before 0.9.33 the last one stayed, so one stray note moved the pattern until another came or the plug-in was loaded again.
+void testSp16TransposeKey()
+{
+    constexpr uint32_t step = 6000, frames = 34 * step;
+    for (const auto& patch : { linePatch(), linePatch ({ { "Scale", 6 }, { "Transpose", 5 }, { "Root", 2 } }) })
+    {
+        const auto plain = playHits (patch, {}, frames, from120);
+        CHECK (loudest (plain, 0, frames) > 0.05f);
+        const Hit on { 100, CLAP_EVENT_NOTE_ON, 79, 0.6, 5, 1 };
+        // A key let go before the next step starts was never heard, however it is let go.
+        const Hit ends[] {
+            { 3000, CLAP_EVENT_NOTE_OFF, 79, 0.0, 5, 1 },
+            { 3000, CLAP_EVENT_NOTE_OFF, 79, 0.0, -1, 1 },
+            { 3000, CLAP_EVENT_NOTE_OFF, -1, 0.0, 5, -1, -1 },
+            { 3000, CLAP_EVENT_NOTE_OFF, -1, 0.0, -1, -1, -1 },
+            { 3000, CLAP_EVENT_NOTE_CHOKE, 79, 0.0, 5, 1 },
+            { 3000, CLAP_EVENT_NOTE_CHOKE, -1, 0.0, -1, 1 },
+            midiAt (3000, 0x81, 79, 0),
+            midiAt (3000, 0x91, 79, 0),
+            midiAt (3000, 0xb1, 123, 0),
+            { step, CLAP_EVENT_NOTE_OFF, 79, 0.0, 5, 1 }, // on the step's own frame: events come first
+        };
+        for (const auto& end : ends)
+            CHECK (playHits (patch, { on, end }, frames, from120) == plain);
+        // What stops everything stops the transposition too.
+        for (const Hit& stop : { chokeAt (3000, -1), midiAt (3000, 0xb0, 120, 0) })
+            CHECK (playHits (patch, { on, stop }, frames, from120) == playHits (patch, { stop }, frames, from120));
+        // The off of another note is not its own.
+        const auto held = playHits (patch, { on }, frames, from120);
+        CHECK (held != plain);
+        for (const Hit& other : { offId (3000, 79, 6, 1), offId (3000, 79, 5, 2), offId (3000, 78, 5, 1), midiAt (3000, 0xb2, 123, 0) })
+            CHECK (playHits (patch, { on, other }, frames, from120) == held);
+        // The newest key held counts; let go, the one before it counts again.
+        const Hit second { 200, CLAP_EVENT_NOTE_ON, 53, 0.6, 7, 1 };
+        CHECK (playHits (patch, { on, second, offId (300, 53, 7, 1) }, frames, from120) == held);
+        CHECK (playHits (patch, { on, second, offId (300, 79, 5, 1) }, frames, from120) == playHits (patch, { second }, frames, from120));
+        // The same key twice under two ids: held until both are let go.
+        CHECK (playHits (patch, { on, onId (200, 79, 8, 0.6, 1), offId (300, 79, 5, 1) }, frames, from120) == held);
+        CHECK (playHits (patch, { on, onId (200, 79, 8, 0.6, 1), offId (300, 79, 5, 1), offId (400, 79, 8, 1) }, frames, from120) == plain);
+        // A Mode switch and a reset leave no key behind.
+        auto switched = [&] (bool key) {
+            Instance a;
+            a.setup (patch);
+            std::vector<float> l, r;
+            a.render (frames, 100, l, r, from120, [&] (uint64_t at, uint32_t, Events& e) {
+                if (key && at == 100) e.note (0, CLAP_EVENT_NOTE_ON, 79, 0.6);
+                if (at == 1000) a.set (e, "Mode", 1);
+                if (at == 2000) a.set (e, "Mode", 0);
+            });
+            return l;
+        };
+        CHECK (switched (true) == switched (false));
+        auto restarted = [&] (bool key) {
+            Instance a;
+            a.setup (patch);
+            std::vector<float> l, r;
+            a.render (4000, 100, l, r, from120, [&] (uint64_t at, uint32_t, Events& e) {
+                if (key && at == 100) e.note (0, CLAP_EVENT_NOTE_ON, 79, 0.6);
+            });
+            a.plugin->reset (a.plugin);
+            a.render (frames, 100, l, r, from120);
+            return l;
+        };
+        CHECK (restarted (true) == restarted (false));
+    }
+    // Held from before the first step, 48 is the pattern an octave down, slides and all.
+    CHECK (playHits (linePatch(), { noteOnAt (0, 48) }, frames, from120) == playHits (linePatch ({ { "Octave", lineOctave - 1 } }), {}, frames, from120));
+    // Held over steps 5 .. 12 of each pass, it moves just those by its distance from 60. In Semitone that is exact.
+    for (const int key : { 55, 48, 79 })
+    {
+        const auto played = playHits (linePatch(), { noteOnAt (4 * step, key), noteOffAt (12 * step, key) }, 24 * step, from120);
+        auto score = sequencerOf (lineSeed, 7, 0, 0, lineOctave, 16);
+        int moved = 0, still = 0;
+        for (int clock = 0; clock < 24; ++clock)
+        {
+            const int before = score.currentStep();
+            score.clock();
+            const bool own = score.opened && ! score.slid (before);
+            if (score.opened) score.halfStepPassed();
+            if (! own) continue;
+            const bool up = clock >= 4 && clock < 12;
+            CHECK (pitched (played, size_t (clock) * step + 200, size_t (clock) * step + 2900,
+                            hzOf (score.slideEnd + (up ? (key - 60) * 128 : 0)), "clock", clock));
+            ++(up ? moved : still);
+        }
+        CHECK (moved >= 3 && still >= 6);
+    }
+    // With a scale that rounds, the Transpose knob's own rounding is as if no key had been played.
+    for (int scale = 0; scale < tbmpc::scaleCount; scale += 7)
+        for (int knob = -24; knob <= 24; knob += 5)
+            for (const int key : { 43, 59, 61, 76 })
+            {
+                auto never = sequencerOf (lineSeed, 7, scale, 0, 0, 16, knob), once = never;
+                once.holdTranspose ((key - 60) * 128);
+                once.holdTranspose (0);
+                bool same = true;
+                for (const int next : { knob, knob + 1, knob - 1 })
+                {
+                    never.setTransposeInput (next * 128);
+                    once.setTransposeInput (next * 128);
+                    for (int s = 0; s < 16; ++s)
+                        same &= never.pitchOfStep (s) == once.pitchOfStep (s);
+                }
+                CHECK (same);
+            }
+}
+
+// What a host's own pattern generator sends lands on step pads and transposing keys alike. The pattern is itself again
+// after the last off, and a pattern that Mutate changes at every bar goes on doing so with keys played over it.
+void testSp16GeneratedNotes()
+{
+    constexpr uint32_t step = 6000;
+    uint32_t random = 12345;
+    std::vector<Hit> hits;
+    for (int i = 0; i < 32; ++i)
+    {
+        random = random * 1664525u + 1013904223u;
+        const int key = 40 + int ((random >> 16) % 48);
+        const uint32_t length = 1500 + (random >> 24) * 40;
+        hits.push_back (onId (uint64_t (i) * step + (i % 3) * 700, key, i));
+        hits.push_back (offId (uint64_t (i) * step + (i % 3) * 700 + length, key, i));
+    }
+    std::stable_sort (hits.begin(), hits.end(), [] (const Hit& a, const Hit& b) { return a.frame < b.frame; });
+    const auto played = playHits (linePatch(), hits, 68 * step, from120);
+    auto score = sequencerOf (lineSeed, 7, 0, 0, lineOctave, 16);
+    int compared = 0;
+    for (int clock = 0; clock < 68; ++clock)
+    {
+        const int before = score.currentStep();
+        score.clock();
+        const bool own = score.opened && ! score.slid (before);
+        if (score.opened) score.halfStepPassed();
+        if (clock < 36 || ! own) continue;
+        CHECK (pitched (played, size_t (clock) * step + 200, size_t (clock) * step + 2900, hzOf (score.slideEnd), "clock after the notes", clock));
+        ++compared;
+    }
+    CHECK (compared >= 12);
+
+    // Mutate changes part of the line at every bar, and each bar is what the seed it reports makes of the bar before.
+    // (A new seed comes partly from where the engine lies in memory, so two instances have no line in common.)
+    auto entropyOf = [] (uint16_t seed) {
+        uint32_t entropy = 1;
+        for (tbmpc::TeensyRandom random; random.randomSeed (entropy), random.between (0, 65535) != seed;)
+            ++entropy;
+        return entropy;
+    };
+    std::vector<Hit> letGo; // over the last step of each bar
+    for (int bar = 0; bar < 4; ++bar)
+        letGo.push_back (onId (uint64_t (bar) * 16 * step + 15 * step + 100, 79, bar)), letGo.push_back (offId (uint64_t (bar + 1) * 16 * step, 79, bar));
+    const struct { std::vector<Hit> keys; int moved; } lines[] { { {}, 0 }, { letGo, 0 }, { { onId (0, 48, 1) }, -12 } };
+    for (const auto& line : lines)
+    {
+        std::vector<float> changing;
+        std::vector<uint16_t> seeds;
+        for (int go = 0; go < 4 && seeds.size() != 4; ++go) // once in 16,000 or so a bar draws the seed it has, and reports none
+        {
+            OutEvents out;
+            changing = playHits (linePatch ({ { "Seed Mode", 0 }, { "Reset", 1 }, { "Mutate", 0.4 } }), line.keys, 64 * step, from120, 128, &out);
+            seeds.clear();
+            for (const auto& [id, value] : out.values)
+                if (id == tbmpc::ParamId::seed)
+                    seeds.push_back ((uint16_t) value);
+        }
+        CHECK (seeds.size() == 4);
+        if (seeds.size() != 4) continue;
+        auto bars = sequencerOf (lineSeed, 7, 0, 0, lineOctave, 16);
+        bars.setLocked (false);
+        int heard = 0;
+        for (int clock = 0; clock < 64; ++clock)
+        {
+            if (clock % 16 == 0) bars.reset (entropyOf (seeds[size_t (clock / 16)]), 0.4f);
+            const int before = bars.currentStep();
+            bars.clock();
+            const bool own = bars.opened && ! bars.slid (before);
+            if (bars.opened) bars.halfStepPassed();
+            if (clock % 16 == 0 || clock % 16 == 15 || ! own) continue; // the key's own step, and one the bar before may slide into
+            CHECK (pitched (changing, size_t (clock) * step + 200, size_t (clock) * step + 2900, hzOf (bars.slideEnd + line.moved * 128), "mutated clock", clock));
+            ++heard;
+        }
+        CHECK (heard >= 12);
+    }
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -5903,6 +6155,14 @@ int main (int argc, char** argv)
         testSp16StepEditRecall();
         testSp16StepEventOrder();
         testNoteAddresses();
+        testRepeatedNotes();
+        testNotes();
+        testGateAndMutate();
+        testSeedBack();
+        testCleanAttackAndShortNotes();
+        testSp16Keys();
+        testSp16TransposeKey();
+        testSp16GeneratedNotes();
         entry->deinit();
         std::printf("SP-16: %d checks, %d failed\n", checks, failures);
         return failures == 0 ? 0 : 1;

@@ -225,6 +225,7 @@ class Tb3po
 public:
     static constexpr int32_t gateAccent = 7680, gateNormal = 4608; // HEMISPHERE_MAX_CV (5 V), HEMISPHERE_3V_CV
     static constexpr int halfSteps = 16, maxSteps = 32;
+    static constexpr int32_t lowestTranspose = -36 * 128, highestTranspose = 72 * 128; // CV 1's range, -3 to +6 V
 
     // Start(): the applet's first settings (the plug-in sets its own from the parameters right after).
     void start (uint32_t entropy)
@@ -252,8 +253,8 @@ public:
         // cell it chose in the old scale until CV 1 moves out of it (it is resampled every tick, into that cell);
         // here CV 1 is a knob and a held note, so nothing would ever move it.
         quantizer.forceRequantize();
-        transposeCv = (transposeInput > 64 || transposeInput < -64) ? quantizer.process (transposeInput, 0, 0) : 0;
-        ++rev;
+        inputCv = (transposeInput > 64 || transposeInput < -64) ? quantizer.process (transposeInput, 0, 0) : 0;
+        placeTransposition();
     }
     // Root: the applet constrains it to the scale (a short scale has fewer roots). Differs: the plug-in keeps the
     // knob where it is and uses the constrained value; the applet moves its setting (so going back to a longer scale
@@ -268,8 +269,15 @@ public:
     void setTransposeInput (int32_t cv)
     {
         transposeInput = cv; // kept, so a scale change can quantize it again (setScale)
-        transposeCv = (cv > 64 || cv < -64) ? quantizer.process (cv, 0, 0) : 0;
-        ++rev;
+        inputCv = (cv > 64 || cv < -64) ? quantizer.process (cv, 0, 0) : 0;
+        placeTransposition();
+    }
+    // Not the applet's: a key held on top of CV 1, in 1/128 semitone (0: none). A copy of the quantizer works the sum
+    // out, so once the key is let go every note is what CV 1 alone makes it, as if the key had never been played.
+    void holdTranspose (int32_t cv)
+    {
+        heldTranspose = cv;
+        placeTransposition();
     }
 
     // --- Inputs ---
@@ -430,6 +438,20 @@ private:
 
     int nextStep (int s) const { return ++s >= numSteps ? 0 : s; }
 
+    // What pitchFor() adds: CV 1 as quantized, or with a key held the sum of the two, within the module's CV range.
+    void placeTransposition()
+    {
+        transposeCv = inputCv;
+        if (heldTranspose != 0)
+        {
+            const int32_t cv = std::clamp (transposeInput + heldTranspose, lowestTranspose, highestTranspose);
+            Quantizer apart = quantizer;
+            apart.forceRequantize();
+            transposeCv = (cv > 64 || cv < -64) ? apart.process (cv, 0, 0) : 0;
+        }
+        ++rev;
+    }
+
     void restoreStep (const Pattern& p, int s)
     {
         const uint32_t bit = 1u << s;
@@ -571,6 +593,7 @@ private:
     uint32_t gates = 0, slides = 0, accents = 0, octUps = 0, octDowns = 0;
     uint8_t notes[maxSteps] {};
     int32_t transposeCv = 0, transposeInput = 0;
+    int32_t inputCv = 0, heldTranspose = 0; // CV 1 quantized; a held key's transposition
     int scale = 0;
     int rootSetting = 0;
     int8_t octaveOffset = 0;

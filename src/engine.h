@@ -5,8 +5,8 @@
 //   Reset (the applet's Regen input): when Play starts (Reset: Play), or on every 1, 2, 4 or 8 bars from the song's
 //     top (a Play or a jump between them places the pattern as if it had run from the last one), or never (Off).
 //     Each one makes the pattern again, from a new seed unless the seed is locked. The Regen button is one too.
-//   CV 1 (transpose): the Transpose knob; on SP-16 plus the last MIDI note played outside the step pads (C4 is no
-//     transposition), held as a CV keyboard holds its last note.
+//   CV 1 (transpose): the Transpose knob; on SP-16 plus the newest MIDI key held outside the step pads (C4 would be no
+//     transposition), for as long as it is held.
 //   CV 2 (density): the Density knob (a host's automation of it does what CV 2 did).
 //   The gate's half-step timer: half a clock at the host's tempo, held to 1 - 1000 BPM. (The applet measures it from
 //     the last two clocks: the same while the tempo holds; on the module the first note after the clock starts is
@@ -34,8 +34,10 @@
 //     The play head, the seed, Seed Back's memory and the transposition stay as they are: the pad's step has the
 //     voice until the sequencer's next clock, which takes it back as it would have been (a pad on a clock's own
 //     frame gives way to the clock's step). Two pads on one frame: the louder plays, on a tie the later. On SP-16
-//     other notes transpose; on hdslaveOS no key does (the Transpose knob does). Mode: Notes is chromatic on both:
-//     every key plays its own pitch, as before 0.9 (52 plays 52).
+//     any other key transposes the pattern while it is held (the newest one held wins; let go, chokes, All Notes Off,
+//     a reset and a Mode switch end it, and the pattern plays as if the key had never been sent); on hdslaveOS no key
+//     does (the Transpose knob does). Mode: Notes is chromatic on both: every key plays its own pitch, as before 0.9
+//     (52 plays 52).
 #pragma once
 
 #include "params.h"
@@ -86,6 +88,13 @@ struct NoteAddress
     }
 };
 
+struct HeldNote
+{
+    NoteAddress address;
+    bool accent = false;
+    int64_t frame = 0;
+};
+
 class Engine
 {
 public:
@@ -111,6 +120,7 @@ public:
         clockedAt = -(int64_t (1) << 40); // no clock played yet
         clockedReset = false;
         held = 0;
+        followHeldKey();
         padWanted = padHasVoice = padOffPending = false;
         shortOffPending = false;
     }
@@ -142,7 +152,7 @@ public:
             case ParamId::root: seq.setRoot ((int) v); break;
             case ParamId::octave: seq.setOctave ((int) v); break;
             case ParamId::steps: seq.setSteps ((int) v); break;
-            case ParamId::transpose: transposeKnob = (int) v; updateTranspose(); break;
+            case ParamId::transpose: seq.setTransposeInput ((int) v * 128); break;
             case ParamId::clockDiv: cachedStepBeats = clockDivBeats[(int) v]; regridWanted = true; break;
             case ParamId::mode:
                 if ((v >= 0.5f) != notesMode)
@@ -150,6 +160,7 @@ public:
                     // Either way the note sounding stops: a held key or a sequencer's gate belongs to the other mode.
                     notesMode = v >= 0.5f;
                     held = 0;
+                    followHeldKey();
                     seq.stop();
                     gateOffPending = false;
                     padWanted = padHasVoice = padOffPending = false;
@@ -194,9 +205,16 @@ public:
         wantedVelocity = .72f;
     }
 
+    // Mode: Sequence: the step an SP-16 key plays (0 ..), or -1 for a key that transposes.
+    int stepOfKey (int key) const
+    {
+        const int s = key - firstStepPad;
+        return s >= 0 && s < std::max (stepPads, seq.stepCount()) ? s : -1;
+    }
+
     // A MIDI note. TB-3PO: a step pad plays its step (at the next sound, after this frame's other events, so a knob
-    // turned on the same frame applies to it); on SP-16 any other note transposes the pattern from the next step, and
-    // holds (as a CV keyboard's last note does). Notes: it plays, at its own pitch.
+    // turned on the same frame applies to it); on SP-16 any other key transposes the pattern from the next step for as
+    // long as it is held. Notes: it plays, at its own pitch.
     void note (int key, float velocity, int channel = 0, int32_t noteId = -1)
     {
         const NoteAddress address { key, channel, noteId };
@@ -204,16 +222,17 @@ public:
         {
             // hdslaveOS: every key is a pad, its slot's step in its bank's octave. SP-16: the window of step pads.
             const PadKey pad = padOf (key);
-            const int s = padBanks ? pad.slot : key - firstStepPad;
-            if (padBanks || (s >= 0 && s < std::max (stepPads, seq.stepCount())))
+            const int s = padBanks ? pad.slot : stepOfKey (key);
+            if (padBanks || s >= 0)
             {
                 // Two pads on one frame: the louder plays, once; on a tie the later.
                 if (! padWanted || velocity >= wantedVelocity)
                     padWanted = true, wantedStep = s, wantedShift = padBanks ? pad.shift : 0, wantedAddress = address, wantedVelocity = velocity;
                 return;
             }
-            midiTranspose = key - 60;
-            updateTranspose();
+            release (address, true);
+            hold ({ address, false, 0 });
+            followHeldKey();
             return;
         }
         // An unaddressed retrigger replaces the prior unaddressed event. Distinct IDs stay in
@@ -221,12 +240,7 @@ public:
         release (address, true);
         shortOffPending = false;
         const bool legato = held > 0;
-        if (held == maxHeld)
-        {
-            std::copy (heldNotes + 1, heldNotes + maxHeld, heldNotes);
-            --held;
-        }
-        heldNotes[held++] = { address, velocity >= accentVelocity - 1.0e-6f, (int64_t) frameCount };
+        hold ({ address, velocity >= accentVelocity - 1.0e-6f, (int64_t) frameCount });
         const int32_t cv = (key - noteAtZeroVolts) * 128;
         if (legato)
             voice.glide (cv); // the gate stays open: no new envelope
@@ -240,7 +254,7 @@ public:
 
     // A MIDI message other than a note: pitch bend (+-2 semitones), the mod wheel (CC 1), reset all controllers
     // (CC 121: bend and the wheel centred), All Sound Off (CC 120: panic in sequencer mode, below; in Notes
-    // mode CC 120 and All Notes Off (CC 123) release the notes on their channel).
+    // mode CC 120 and All Notes Off (CC 123) release the notes on their channel, as CC 123 does the transposing keys).
     void midi (int status, int data1, int data2, int channel)
     {
         if (status == 0xe0)
@@ -253,6 +267,8 @@ public:
             choke (-1, channel);
         else if (status == 0xb0 && data1 == 120 && ! notesMode)
             panic(); // All Sound Off only: All Notes Off leaves a pad's one-shot step to its end, as its note off does
+        else if (status == 0xb0 && data1 == 123)
+            noteOff (-1, channel);
     }
 
     // Choke an addressed note or step. All wildcards also stop the sequencer's own gate.
@@ -274,6 +290,7 @@ public:
             panic();
             return;
         }
+        noteOff (key, channel, noteId); // a key that transposes
         if (padWanted && wantedAddress.matches (filter))
             padWanted = false;
         if (padOffPending && padAddress.matches (filter))
@@ -284,10 +301,13 @@ public:
     }
 
     // All Sound Off in sequencer mode: the gate the sequencer holds (a slid step can hold it past
-    // its timer) shuts now, as does a pad's step. The sequence goes on: the next clock plays its step as it would.
+    // its timer) shuts now, as does a pad's step, and no key transposes any more. The sequence goes on: the next clock
+    // plays its step as it would.
     void panic()
     {
         seq.stop();
+        held = 0;
+        followHeldKey();
         gateOffPending = false;
         padWanted = padHasVoice = padOffPending = false;
         voice.gate (false, false);
@@ -298,9 +318,15 @@ public:
 
     void noteOff (int key, int channel = -1, int32_t noteId = -1)
     {
-        if (! notesMode || held == 0)
+        if (held == 0)
             return;
         const NoteAddress filter { key, channel, noteId };
+        if (! notesMode)
+        {
+            release (filter);
+            followHeldKey(); // the key's transposition ends with it, or goes back to one still held
+            return;
+        }
         const HeldNote sounding = heldNotes[held - 1];
         const bool wasTop = sounding.address.matches (filter);
         const int before = held;
@@ -724,10 +750,26 @@ private:
         held = remaining;
     }
 
-    void updateTranspose()
+    // A key goes on the stack of those held. Past maxHeld the oldest is forgotten.
+    void hold (HeldNote note)
     {
-        const int semitones = std::clamp (transposeKnob + midiTranspose, -36, 72); // the module's CV range, -3 to +6 V
-        seq.setTransposeInput (semitones * 128);
+        if (held == maxHeld)
+        {
+            std::copy (heldNotes + 1, heldNotes + maxHeld, heldNotes);
+            --held;
+        }
+        heldNotes[held++] = note;
+    }
+
+    // Mode: Sequence on SP-16: the newest key held transposes the pattern (C4, the first step pad, would be 0), and
+    // none held is no transposition at all.
+    void followHeldKey()
+    {
+        const int semitones = held > 0 && ! notesMode ? heldNotes[held - 1].address.key - 60 : 0;
+        if (semitones == midiTranspose)
+            return;
+        midiTranspose = semitones;
+        seq.holdTranspose (semitones * 128);
     }
 
     // The module seeds random() from micros() for a new seed; here, no clock on the audio thread: the frames
@@ -763,15 +805,10 @@ private:
     uint32_t padOffIn = 0, shortOffIn = 0;
     uint32_t draws = 0;
     float knob[ParamId::count] {};
-    int transposeKnob = 0, midiTranspose = 0;
-    // Mode: Notes: the keys held, oldest first.
+    int midiTranspose = 0;
+    // The keys held, oldest first: in Mode: Notes all of them, in Mode: Sequence SP-16's transposing ones.
     static constexpr int maxHeld = 16;
-    struct HeldNote
-    {
-        NoteAddress address;
-        bool accent = false;
-        int64_t frame = 0;
-    } heldNotes[maxHeld];
+    HeldNote heldNotes[maxHeld];
     int held = 0;
     NoteAddress shortAddress;
     // Step pads (TB-3PO): the one asked for on this frame (the loudest; it plays at the next sound), and the one that
