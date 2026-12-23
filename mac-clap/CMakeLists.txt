@@ -198,4 +198,13 @@ if(APPLE)
         SLINK_FOOTER_BANK_SIZE=${FOOTER_BANK_SIZE}
     )
     target_compile_options(film_cache_test PRIVATE -O2)
+
+    # Random songs against a plain model of the pattern: the instrument itself, edited the way the editor does it.
+    add_executable(pattern_test
+        "${CMAKE_SOURCE_DIR}/tests/pattern_test.cpp"
+        $<TARGET_OBJECTS:${SLUG}_inner>
+        "${BANK_SRC}"
+    )
+    target_include_directories(pattern_test PRIVATE "${CLAP_INCLUDE_DIR}" "${DESKTOP_DIR}")
+    target_compile_options(pattern_test PRIVATE -O2)
 endif()

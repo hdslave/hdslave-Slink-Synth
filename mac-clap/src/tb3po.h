@@ -232,7 +232,7 @@ public:
             step = 0;
             return;
         }
-        if (patternDensity == 255) // a project loaded over a mix: its own pattern is the one to go on from
+        if (patternWaiting()) // the line shown is the one to go on from
             regenerate();
         const Pattern before = pattern();
         reseed (entropy);
@@ -240,7 +240,8 @@ public:
         TeensyRandom pick;
         pick.randomSeed ((uint32_t) seed + 5u); // the applet seeds passes 1 to 4: this one is its own
         const int threshold = (int) std::lround (mutate * 1000.0f);
-        kept = 0;
+        for (int s = 0; s < maxSteps; ++s)
+            mixCells[s] = cellEdit (s); // the new seed's own, until a step is kept
         for (int s = 0; s < maxSteps; ++s)
             if (pick.between (0, 1000) >= threshold)
                 restoreStep (before, s), mix = mixes + 1;
@@ -319,16 +320,20 @@ public:
             manual = {patternSeed};
             editVersion = ~bank.revision();
             // A recall holds no mix, only edits of the seeds' own patterns: the next clock makes the seed's again.
-            if (mix != 0) mix = 0, patternDensity = 255;
+            if (mix != 0) patternDensity = 255;
             ++rev;
         }
         refreshStepEdits();
     }
     void refreshStepEdits()
     {
-        // The first edit of a mutated pattern saved all of it as edits of its seed's own, so that plays from here. (One
-        // that is about to be made again waits for its clock.)
-        if (takeStepEdits() && mix != 0 && editBank->kept (mix) && ! patternWaiting())
+        // A mix ends with its seed's first new edit: that one saved all of it first, or was made in the pattern that waits
+        // over it. The seed's own plays from here (one that waits, from its clock, whatever is turned back before).
+        if (! takeStepEdits() || mix == 0)
+            return;
+        if (patternWaiting())
+            patternDensity = 255;
+        else
             regenerate();
     }
     // The mutated pattern playing, by its number; 0: a seed's own (or one the next clock makes again).
@@ -357,7 +362,7 @@ public:
     }
     uint16_t cellEdit(int s) const
     {
-        if (mix != 0 && ((kept >> s) & 1u)) return carried[s];
+        if (mix != 0) return mixCells[s];
         return manual.seed == patternSeed ? manual.cells[s] : 0;
     }
     bool gated (int s) const { return sp16::StepEdits::flag(cellEdit(s),sp16::StepLane::gate,(gates >> s) & 1u); }
@@ -416,7 +421,7 @@ private:
         gates = keep (gates, p.gates), slides = keep (slides, p.slides), accents = keep (accents, p.accents);
         octUps = keep (octUps, p.octUps), octDowns = keep (octDowns, p.octDowns);
         notes[s] = p.notes[s];
-        carried[s] = p.cells[s], kept |= bit;
+        mixCells[s] = p.cells[s];
     }
 
     void advance()
@@ -561,13 +566,29 @@ private:
     int32_t transposeCv = 0;
     const sp16::SeedEdits* editBank = nullptr;
     uint32_t editVersion = 0;
-    sp16::StepEdits manual;
     uint32_t rev = 0;
+    // --- What a step plays, layer by layer ---
+    // The seed's own pattern: these arrays, as regenerate() makes them from seed, density and the scale's size. Whatever
+    //   they held goes, a mix too.
+    // Its saved edits (`manual`): the cells the bank has for patternSeed, nothing else, ever. They win over the arrays,
+    //   and stay with their seed whatever Density and Scale become.
+    // A mix (mix != 0): what a Random reset with Mutate made of two lines. It is whole: these arrays and `mixCells`, all 32
+    //   steps, so `manual` is not read while it plays. It is saved nowhere, and ends for good
+    //   - when a pattern is made: a clock that finds one waiting, or a reset (with Mutate, after it was gone on from);
+    //   - when its seed's saved edits change: a step edited in it, which first saves all of it there (asEdits), or a step
+    //     edited in a pattern that waited over it;
+    //   - at a recall.
+    // A waiting pattern (patternWaiting: density, scaleSize or seed are not what the arrays were made from; a patternDensity
+    //   of 255 says so whatever they are): the seed's own with its saved edits, not made yet. Stopped, it wins over all of
+    //   the above: the screen, the pads, an edit and the next reset take it, from a copy or by making it. Playing, the old
+    //   line goes on to the next clock, which makes it. Turned back before a clock, an edit or a reset, that line is there
+    //   again.
+    // So after an edit the line is always a seed's own with its saved edits: what a project saved then opens with.
+    sp16::StepEdits manual;
     uint32_t gates = 0, slides = 0, accents = 0, octUps = 0, octDowns = 0;
     uint8_t notes[maxSteps] {};
     uint8_t scaleSize = 0, patternScaleSize = 0;
     uint32_t mix = 0, mixes = 0; // the mutated pattern playing (0: a seed's own), and how many there were
-    uint32_t kept = 0;           // while it plays: the steps it kept from the pattern before it...
-    uint16_t carried[maxSteps] {}; // ...and their edits
+    uint16_t mixCells[maxSteps] {};
 };
 } // namespace tbmpc

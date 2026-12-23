@@ -77,6 +77,7 @@ The script builds `build/vst3-universal/vst3/Slink.vst3` and `build/vst3-univers
 - The VST3 exports only its entry points.
 - `vst3_test` plays the VST3 against the CLAP sample for sample at six buffer sizes. It also checks states, presets, MIDI, zero-sample calls and both editors.
 - `host_test` passes for the CLAP.
+- `pattern_test` plays 200 random songs of Mutate, Density, Scale, step edits, saving and loading, and checks every step against a plain model.
 - These tests run on both architectures when Rosetta is installed.
 - Steinberg's validator runs as well when `VST3_VALIDATOR` names its executable.
 

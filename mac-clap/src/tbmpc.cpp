@@ -360,8 +360,8 @@ bool publishPattern (Plugin& p)
     v.current=live.currentStep();
     if (rebuild)
     {
-        // Preview changes to seed/density/scale while stopped. Don't replace the
-        // previous played pattern: Mutate can still use it at a real reset.
+        // Preview changes to seed/density/scale while stopped, from a copy. The pattern itself is made at the
+        // next clock or reset: turned back before that, the one it was is there again.
         const Tb3po* seq=&live;
         Tb3po next;
         if (pendingDensity>=0)
