@@ -2473,8 +2473,9 @@ void testMutatedEdit (bool sp16)
         };
         CHECK (strike (over) == strike (alone));
         over.setup ({ { "Seed Mode", 0 }, { "Mutate", 0.05 } });
+        const Steps loaded = readings (over); // on SP-16 the key held transposes them
         play (over, 1.0);
-        CHECK (others (its, readings (over), -1) <= 8);
+        CHECK (others (loaded, readings (over), -1) <= 8);
     }
     CHECK (mixed >= 20);
     mpcHost = false, pageKeys = 0;
