@@ -169,7 +169,7 @@ for Diode and 18 dB, the band's lower edge for Twin Peak. So with Resonance at 0
 | Seed Mode | Random / Locked | New instances start **Locked**. **Random**: every reset picks a new seed (a new pattern); the Seed shows it. **Locked**: the seed stays. |
 | Seed | 0000 – ffff | The 16-bit seed, shown in hex as on the module. While stopped, an edit updates the score immediately. During playback it takes effect on the next clock. |
 | Regen | button | A reset pulse. Pressing Regen on the instrument panel explicitly picks a fresh seed, including in Locked mode. |
-| Mutate | 0 – 100 % | — (new): at a reset that brings a new seed (Seed Mode: Random), only this share of the steps take the new seed's pattern; the rest keep the one playing, so the line changes a little each time. Which steps change comes from the new seed. 0 % is the applet. Seed and Seed Back give a seed's own pattern, not the mutated mix. The first step edit saves the mix as you hear it, as edits of its seed (in a scale with notes between the semitones, a kept note goes to the nearest one). |
+| Mutate | 0 – 100 % | — (new): at a reset that brings a new seed (Seed Mode: Random), only this share of the steps take the new seed's pattern; the rest keep the one playing, so the line changes a little each time. Which steps change comes from the new seed. 0 % is the applet. Seed and Seed Back give a seed's own pattern, not the mutated mix. The first step edit saves the mix as you hear it, as edits of its seed (in a scale with notes between the semitones, a kept note goes to the nearest one). Turning Density or Scale while stopped shows the seed's own pattern; turned back, the mix returns, unless you edited a step meanwhile: then the seed's own pattern stays, with the edit. |
 | Seed Back | button | — (new): back to the seed before, and Seed Mode to Locked so the next Play keeps it. It remembers the last 16 seeds whose patterns played (a knob turned through seeds remembers only the ones that played); press again to go further back. |
 | Density | -7 – +7 | Density. Its distance from 0 sets how many steps play (0: 10 %, ±7: all); left of +1, fewer different pitches and more repeated notes (-7: the root alone). |
 | Scale | 128 scales | Harmonic Minor and Melodic Minor Asc follow the pentatonics in 0.9.28. Starts on Gunakri, as the applet does. |
@@ -565,7 +565,10 @@ statically and needs only the MPC's libc and libm.
   note, the accent at velocity 100, a key played again while held, TB-3PO silent, a switch back), Gate (20 and 90 %),
   Mutate (each step from the new seed's pattern or the old one's, as the new seed picks; 0 and 100 % whole; Locked
   unchanged; going on from an edited pattern, and from a project loaded over a mutated one), a step's switch turned after
-  Density while stopped, pitch bend and the mod wheel (the same sound as Tuning and Cutoff turned as far; all notes off),
+  Density while stopped (also over a mutated pattern, with Density turned back), 200 random songs of play, stop, Mutate,
+  Density, Scale, Steps, Seed Mode, step edits by parameter and page, saving and loading (after each move every step is
+  held against the plain model in `tests/pattern_model.h`), pitch bend and the mod wheel (the same sound as Tuning and
+  Cutoff turned as far; all notes off),
   transposing by knob, the accent, Cutoff, both slides, Drive (brighter as it turns, its level within
   -3 .. +6 dB of the dry voice), Slide Time (15 ms there, 600 ms under half way, 100 ms on), Accent Decay (and Decay's
   after a slide out of an accent), the filters (the 500 Hz calibration in each, Twin Peak's band, their levels,

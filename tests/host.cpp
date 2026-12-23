@@ -14,6 +14,8 @@
 #include "sp16_selector_pointer.h"
 #include "params.h"
 #include "tb3po.h"
+#include "step_controls.h"
+#include "pattern_model.h"
 
 #include <clap/clap.h>
 
@@ -2529,6 +2531,7 @@ void testMutatedEdit (bool sp16)
         t.useStepEdits (bank);
         t.setScale (6); // Aeolian: whole semitones, so an edit moves no pitch
         t.setSteps (32);
+        t.regenerate();
         auto same = [] (const tbmpc::Tb3po& x, const tbmpc::Tb3po& y, int s) {
             return x.pitchOfStep (s) == y.pitchOfStep (s) && x.gated (s) == y.gated (s) && x.accented (s) == y.accented (s) && x.slid (s) == y.slid (s);
         };
@@ -2600,6 +2603,32 @@ void testEditWhileWaiting()
     CHECK (made == 0);
     if (ignored || made) std::printf ("  Density turned while stopped, then a step switch: %d of %d ignored, %d edits of nothing\n", ignored, tried / 2, made);
 
+    // Over a mix, that edit ends the mix: Density or Scale turned back, it still shows, and the next edit leaves it alone.
+    int hidden = 0, lost = 0;
+    std::vector<float> l, r;
+    for (int trial = 0; trial < 60; ++trial)
+    {
+        Instance a;
+        auto stop = [&] { a.render (128, 128, l, r, stoppedTransport); a.plugin->on_main_thread (a.plugin); };
+        auto play = [&] { a.render (6000, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); }); stop(); };
+        auto gate = [&] (int s) { double v = 0; CHECK (a.params->get_value (a.plugin, 0x1601 + 4 * (clap_id) s, &v)); return v; };
+        auto turn = [&] (int s) { a.render (128, 128, l, r, stoppedTransport, [&, v = 1 - gate (s)] (uint64_t, uint32_t, Events& e) { e.param (0, 0x1601 + 4 * (clap_id) s, v); }); stop(); };
+        a.setup ({ { "Seed Mode", 0 }, { "Mutate", 0.3 }, { "Steps", 32 }, { "Density", 3 }, { "Scale", 6 } });
+        for (int k = 0; k < 4; ++k) play();
+        const char* turned = trial % 2 ? "Scale" : "Density";
+        a.setup ({ { turned, trial % 2 ? 0 : 6 } }), stop();
+        const int first = trial % 32;
+        const double want = 1 - gate (first);
+        turn (first);
+        a.setup ({ { turned, trial % 2 ? 6 : 3 } }), stop();
+        hidden += gate (first) != want;
+        turn ((first + 7) % 32), play();
+        lost += gate (first) != want;
+    }
+    CHECK (hidden == 0);
+    CHECK (lost == 0);
+    if (hidden || lost) std::printf ("  a step edited between two turns of Density or Scale over a mix: %d of 60 hidden, %d lost\n", hidden, lost);
+
     // A project just loaded waits so too: the values its steps have, sent back before a block has run, are no edits.
     Instance from;
     from.setup ({ { "Seed Mode", 0 }, { "Seed", 777 }, { "Steps", 32 } });
@@ -2628,6 +2657,139 @@ void testEditWhileWaiting()
         locks += a.value ("Seed Mode") != 0.0;
     }
     CHECK (locks == 0);
+}
+
+// Long random songs of all a player does to the pattern, each step held after every move against a plain model of it
+// (pattern_model.h). A step is edited by its parameter, in a flush and in a block, and on the page: STEP EDIT on the MPC,
+// the Pattern panel on SP-16.
+struct SongPlayer final : pattern_model::Player
+{
+    static constexpr clap_id base = 0x1600;
+    static constexpr double bpm = 480.0;
+    static constexpr uint32_t step = 1500; // frames
+    const bool sp16;
+    std::unique_ptr<Instance> a;
+    const melodee_screen_t* screen = nullptr;
+    const sixteen_plugin_screen_t* panel = nullptr;
+    std::vector<uint32_t> pixels = std::vector<uint32_t> (size_t (SIXTEEN_SCREEN_DEFAULT_WIDTH) * SIXTEEN_SCREEN_DEFAULT_HEIGHT);
+    std::vector<float> l, r;
+    bool playing = false;
+    uint64_t place = 0;
+
+    explicit SongPlayer (bool sp16Edition) : sp16 (sp16Edition) {}
+    void open() override
+    {
+        a = std::make_unique<Instance>();
+        playing = false;
+        screen = static_cast<const melodee_screen_t*> (a->plugin->get_extension (a->plugin, MELODEE_SCREEN_CLAP));
+        panel = static_cast<const sixteen_plugin_screen_t*> (a->plugin->get_extension (a->plugin, SIXTEEN_EXT_SCREEN));
+        CHECK (sp16 ? panel != nullptr : screen != nullptr);
+        if (sp16) panel->on_open (a->plugin, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT);
+        else key (SAMPLE_SCREEN_STEP, -1);
+    }
+    void render (uint32_t frames, const std::function<void (uint64_t, uint32_t, Events&)>& events = {})
+    {
+        a->render (frames, 128, l, r, [this] (uint64_t at) { return playing ? playingFrom (0.0, bpm, rate48, place + at) : stoppedTransport (at); }, events);
+        place += frames;
+        a->plugin->on_main_thread (a->plugin);
+    }
+    void run (bool on, int steps) override
+    {
+        if (on && ! playing) place = 0;
+        playing = on;
+        render (steps > 0 ? (uint32_t) steps * step : 128);
+    }
+    void send (clap_id id, double value, bool inBlock)
+    {
+        if (inBlock) return render (128, [&] (uint64_t, uint32_t, Events& e) { e.param (37, id, value); });
+        Events e;
+        OutEvents out;
+        e.param (0, id, value);
+        a->params->flush (a->plugin, &e.in, &out.out);
+        a->plugin->on_main_thread (a->plugin);
+    }
+    void set (const char* name, double value) override { send (a->id (name), value, false); }
+    double value (const char* name) override { return a->value (name); }
+
+    void key (uint32_t kind, int amount, bool shift = false)
+    {
+        const melodee_screen_input_t e { kind, amount, shift };
+        screen->input (a->plugin, &e);
+    }
+    void edit (pattern_model::Model& model, int s, pattern_model::Lane lane, int value, unsigned way) override
+    {
+        const int was = model.read (s).value[lane];
+        const bool page = way >= 2 && s < model.steps && value != was;
+        if (page && ! sp16)
+        {
+            key (SAMPLE_SCREEN_WHEEL, -32), key (SAMPLE_SCREEN_WHEEL, s);
+            if (lane == pattern_model::pitch) key (SAMPLE_SCREEN_WHEEL, value - was, true);
+            else if (lane == pattern_model::gate) key (SAMPLE_SCREEN_PUSH, 0);
+            else // accent and slide have knobs, which are the parameters; ERASE takes both off, the gate and the pitch too
+            {
+                key (SAMPLE_SCREEN_ERASE, 0);
+                for (auto each : { pattern_model::pitch, pattern_model::gate, pattern_model::accent, pattern_model::slide }) model.edit (s, each, 0);
+                return;
+            }
+        }
+        else if (page && model.steps == 32 && s < 16 && lane <= pattern_model::gate)
+        {
+            sixteen_screen_surface_t surface {};
+            surface.struct_size = sizeof (surface), surface.version = SIXTEEN_SCREEN_VERSION;
+            surface.width = surface.stride = SIXTEEN_SCREEN_DEFAULT_WIDTH, surface.height = SIXTEEN_SCREEN_DEFAULT_HEIGHT;
+            surface.pixels = pixels.data();
+            sixteen_screen_rect_t rects[4] {};
+            panel->render (a->plugin, &surface, true, rects, 4);
+            const int x = 86 + s * 693 / 16 + s / 4 * 5, y = lane == pattern_model::gate ? 188 : 150;
+            const int to = lane == pattern_model::gate ? y : y - 7 * (value - was);
+            panel->touch (a->plugin, SIXTEEN_TOUCH_DOWN, x, y);
+            if (to != y) panel->touch (a->plugin, SIXTEEN_TOUCH_MOVE, x, to);
+            panel->touch (a->plugin, SIXTEEN_TOUCH_UP, x, to);
+        }
+        else
+            send (base + 4 * (clap_id) s + (clap_id) lane, value, way == 1);
+        model.edit (s, lane, value);
+    }
+    std::vector<uint8_t> save() override { return writeState (*a); }
+    void load (const std::vector<uint8_t>& data) override
+    {
+        struct Reader { const std::vector<uint8_t>& bytes; size_t pos; } reader { data, 0 };
+        clap_istream in { &reader, [] (const clap_istream* s, void* to, uint64_t n) -> int64_t {
+            auto& from = *static_cast<Reader*> (s->ctx);
+            const size_t k = std::min<size_t> (n, from.bytes.size() - from.pos);
+            std::memcpy (to, from.bytes.data() + from.pos, k);
+            from.pos += k;
+            return (int64_t) k;
+        } };
+        CHECK (a->state->load (a->plugin, &in));
+        a->plugin->on_main_thread (a->plugin);
+    }
+    bool reads (int s, const pattern_model::Reading& wanted, bool settled) override
+    {
+        const clap_id id = base + 4 * (clap_id) s;
+        bool same = true;
+        double v = 0;
+        for (clap_id lane = 0; lane < 4; ++lane)
+            same &= a->params->get_value (a->plugin, id + lane, &v) && (int) v == wanted.value[lane];
+        char note[32] {}, name[32] {};
+        a->params->value_to_text (a->plugin, id, wanted.value[pattern_model::pitch], note, sizeof (note));
+        tbmpc::sp16::formatStepNote (wanted.savedPitch, name, sizeof (name));
+        return same && (! settled || std::strcmp (note, name) == 0);
+    }
+};
+
+void testPatternSongs (bool sp16)
+{
+    mpcHost = ! sp16;
+    SongPlayer player (sp16);
+    const auto songs = pattern_model::playSongs (player, 200, 100);
+    player.a.reset();
+    mpcHost = false, pageKeys = 0;
+    CHECK (songs.wrong == 0);
+    if (songs.wrong) std::printf ("  %d of %d songs came to a wrong pattern\n", songs.wrong, songs.songs);
+    // What the songs are for did happen: a mix edited, one under an edit made while Density or Scale waited, one back with
+    // them turned back, one a waiting pattern was mutated over, projects opened.
+    CHECK (songs.mixes >= 400 && songs.mixesEdited >= 100 && songs.editsOverMix >= 40 && songs.mixesBack >= 15 && songs.waitingMutated >= 20 && songs.loads >= 500);
 }
 
 void testMpcStepPage(const std::string& folder)
@@ -6497,6 +6659,7 @@ int main (int argc, char** argv)
         testSp16StepEditRecall();
         testMutatedEdit (true);
         testEditWhileWaiting();
+        testPatternSongs (true);
         testSp16StepEventOrder();
         testNoteAddresses();
         entry->deinit();
@@ -6530,6 +6693,7 @@ int main (int argc, char** argv)
     testPageKeys();
     testMutatedEdit (false);
     testEditWhileWaiting();
+    testPatternSongs (false);
     testSp16StepEditRecall();
     testReviewFixes();
     testRepeatedNotes();
