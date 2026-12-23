@@ -41,7 +41,8 @@ Middle C is 60. With the pads in **Scale** mode, a chromatic scale, the centre w
 - Notes that only meet do not slide: each one strikes.
 - A chord strikes once, at the last of its notes the host sends.
 - The same key sent again strikes again, even while the first one is held.
-- **Velocity 100 or more accents a note**, as the pattern's accents do. **Accent** sets how much. For a line without accents keep velocities at 99 or below. A step pad hit at 100 or more is accented too.
+- **A note at Accent From or louder is accented**, as the pattern's accents are. **Accent** sets how much. An accented note takes **Accent Decay**, the others **Decay**. Accent From is encoder 6 of the Clock page and starts at 101, just above the 100 that DriftOS gives a step without a velocity of its own. Projects from before it have it at 100, so they sound as they did. If Decay does nothing in one of them, turn it up to 101.
+- In Sequence, a step pad hit at 100 or more is accented, wherever Accent From is.
 
 **Pitch bend** moves the voice in both modes.
 
@@ -56,7 +57,7 @@ Middle C is 60. With the pads in **Scale** mode, a chromatic scale, the centre w
 | Slide | Slide, Slide Time, Gate, Octave, Transpose |
 | LFO | Pitch Amount, Pitch Speed, Cutoff Amount, Cutoff Speed, Pitch Shape, Cutoff Shape |
 | Pattern | Pitch, Gate, Accent and Slide of the selected step |
-| Clock | Clock Div, Swing, Reset, Steps, Mode |
+| Clock | Clock Div, Swing, Reset, Steps, Mode, Accent From |
 | Edit (on any page) | Seed Mode, Seed, Mutate, Density, Scale, Root |
 
 ## The pages
@@ -66,7 +67,7 @@ Middle C is 60. With the pads in **Scale** mode, a chromatic scale, the centre w
 - **Voice** plots the filter. Drag across for cutoff and up for resonance.
 - **Slide**: choose **TB-3PO** or **303** slides, and drag Gate, Octave or Transpose.
 - **LFO** has a pad for pitch and one for cutoff: across is rate, up is depth. Tap a waveform to choose it. X and Y lock an axis.
-- **Clock**: Division, Swing, Reset, Steps and Mode.
+- **Clock**: Division, Swing, Reset, Steps, Mode and Accent From.
 - **Play** previews the pattern at the host's tempo. When the host plays, the key reads **Sync**. In Notes it reads **Note**.
 - **Regen** makes a fresh pattern. Tap the seed's number to go back to the one before. Drag its barcode to dial one.
 - **Edit** puts the pattern generator on the encoders. Tap it again to get the page's own encoders back.
