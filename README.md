@@ -564,7 +564,8 @@ statically and needs only the MPC's libc and libm.
   back to), Swing (notes and gate lengths), Mode: Notes (a note's pitch, a glide without a new note, back to a held
   note, the accent at velocity 100, a key played again while held, TB-3PO silent, a switch back), Gate (20 and 90 %),
   Mutate (each step from the new seed's pattern or the old one's, as the new seed picks; 0 and 100 % whole; Locked
-  unchanged; going on from an edited pattern, and from a project loaded over a mutated one), pitch bend and the mod wheel (the same sound as Tuning and Cutoff turned as far; all notes off),
+  unchanged; going on from an edited pattern, and from a project loaded over a mutated one), a step's switch turned after
+  Density while stopped, pitch bend and the mod wheel (the same sound as Tuning and Cutoff turned as far; all notes off),
   transposing by knob, the accent, Cutoff, both slides, Drive (brighter as it turns, its level within
   -3 .. +6 dB of the dry voice), Slide Time (15 ms there, 600 ms under half way, 100 ms on), Accent Decay (and Decay's
   after a slide out of an accent), the filters (the 500 Hz calibration in each, Twin Peak's band, their levels,

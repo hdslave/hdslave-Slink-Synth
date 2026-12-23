@@ -2566,6 +2566,40 @@ void testMutatedEdit (bool sp16)
     CHECK (saves);
 }
 
+// A step edit from the host after Density was turned while stopped counts from the pattern that waits to play (the page and
+// the pads have it already): each switch turned is taken, and the value it has is no edit.
+void testEditWhileWaiting()
+{
+    int ignored = 0, made = 0, tried = 0;
+    for (int seed = 0; seed < 6; ++seed)
+        for (clap_id k = 1; k < 128; k += 5)
+        {
+            if (k % 4 == 0) continue; // pitch
+            Instance a;
+            std::vector<float> l, r;
+            const clap_id id = 0x1600 + k;
+            auto value = [&] { double v = 0; CHECK (a.params->get_value (a.plugin, id, &v)); return v; };
+            auto stop = [&] (double v = -1) {
+                a.render (128, 128, l, r, stoppedTransport, [&] (uint64_t, uint32_t, Events& e) { if (v >= 0) e.param (0, id, v); });
+                a.plugin->on_main_thread (a.plugin);
+            };
+            a.setup ({ { "Seed Mode", 1 }, { "Seed", 1000 + seed * 37 }, { "Steps", 32 }, { "Density", 2 } });
+            a.render (24000, 128, l, r, [] (uint64_t at) { return playingFrom (0.0, 120.0, rate48, at); });
+            stop();
+            a.setup ({ { "Density", 6 }, { "Seed Mode", 0 } });
+            stop();
+            const double was = value();
+            const bool turned = tried++ % 2 == 0;
+            stop (turned ? 1 - was : was);
+            stop();
+            if (turned) ignored += value() == was;
+            else made += a.value ("Seed Mode") != 0.0; // an edit locks the seed
+        }
+    CHECK (ignored == 0);
+    CHECK (made == 0);
+    if (ignored || made) std::printf ("  Density turned while stopped, then a step switch: %d of %d ignored, %d edits of nothing\n", ignored, tried / 2, made);
+}
+
 void testMpcStepPage(const std::string& folder)
 {
     constexpr uint32_t base = 0x1600;
@@ -6432,6 +6466,7 @@ int main (int argc, char** argv)
         testSp16ClosedStepControls();
         testSp16StepEditRecall();
         testMutatedEdit (true);
+        testEditWhileWaiting();
         testSp16StepEventOrder();
         testNoteAddresses();
         entry->deinit();
@@ -6464,6 +6499,7 @@ int main (int argc, char** argv)
     testMpcStepPage(argv[2]);
     testPageKeys();
     testMutatedEdit (false);
+    testEditWhileWaiting();
     testSp16StepEditRecall();
     testReviewFixes();
     testRepeatedNotes();

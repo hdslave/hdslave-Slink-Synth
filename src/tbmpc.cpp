@@ -572,6 +572,16 @@ int stepParamValue (Plugin& p, int index)
     return (stepBits(editTargetPattern(p),lane) >> step) & 1u;
 }
 
+// The pattern the next clock plays: one that waits to be made again (Density turned while stopped) from a copy, as a step
+// pad plays it (Engine::playPad).
+[[gnu::noinline]] Tb3po::Pattern patternToPlay (const Tb3po& seq)
+{
+    if (!seq.patternWaiting()) return seq.pattern();
+    Tb3po next=seq;
+    next.regenerate();
+    return next.pattern();
+}
+
 void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudio)
 {
     if (!std::isfinite(value)) return;
@@ -605,7 +615,7 @@ void setStepParam(Plugin& p,int index,double value,uint32_t recall,bool fromAudi
         uint32_t flags;
         if (fromAudio)
         {
-            const auto generated=seq.pattern();
+            const auto generated=patternToPlay(seq);
             flags=lane==sp16::StepLane::gate ? generated.gates :
                   lane==sp16::StepLane::accent ? generated.accents : generated.slides;
         }
