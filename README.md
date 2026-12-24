@@ -1,10 +1,12 @@
 # hdslave Slink Synthesizer
 
-**Downloads** · [SP-16 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.31/Slink-0.9.31-SP-16.zip) · [MPC Sample 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.31/hdslave-Slink-MPC-Sample-v0.9.31.zip)
+**Downloads** · [SP-16 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.31/Slink-0.9.31-SP-16.zip) · [MPC Sample 0.9.33](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.33/hdslave-Slink-MPC-Sample-v0.9.33.zip)
 
 **SP-16 and MPC Sample 0.9.31** reduce aliasing on driven bass notes at low cutoff. The SP-16 build also reduces audio processing work between oscillator transitions.
 
-**0.9.33**, in this source and not released yet, is about playing Slink from an SP-16's notes. One tap switches between Slink's own pattern and your notes, on every page. A key that transposes the pattern does so only while it is held, chords and repeated notes strike as they should, and the plug-in file is now `Plugins/Slink.clap`. [What changed on SP-16](#sp-16-0933)
+**MPC Sample 0.9.33** adds **MUTE** and **ERASE** to STEP EDIT and keeps your edits to mutated patterns.
+
+**SP-16 0.9.33**, in this source and not released yet, is about playing Slink from an SP-16's notes. One tap switches between Slink's own pattern and your notes, on every page. A key that transposes the pattern does so only while it is held, chords and repeated notes strike as they should, and the plug-in file is now `Plugins/Slink.clap`. [What changed on SP-16](#sp-16-0933)
 
 > **Work in progress.**
 
@@ -37,12 +39,12 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 
 | Platform | Packaged build |
 | --- | --- |
-| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.31 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.31/hdslave-Slink-MPC-Sample-v0.9.31.zip) |
+| MPC Sample with hdslaveOS or Melodee | [Slink 0.9.33 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.33/hdslave-Slink-MPC-Sample-v0.9.33.zip) |
 | SP-16 with DriftOS | [Slink 0.9.31 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.31/Slink-0.9.31-SP-16.zip) |
 | macOS, Apple Silicon and Intel | [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-macOS-universal-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-macOS-universal-VST3.zip) |
 | Windows x64 | [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-Windows-x64-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-Windows-x64-VST3.zip) |
 
-Release notes are available for [MPC Sample 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.31), [SP-16 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.31) and [desktop 0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.28). Desktop SHA-256 checksums are in [0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS.txt) · [individual downloads](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS-individual.txt)
+Release notes are available for [MPC Sample 0.9.33](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.33), [SP-16 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.31) and [desktop 0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.28). Desktop SHA-256 checksums are in [0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS.txt) · [individual downloads](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS-individual.txt)
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
