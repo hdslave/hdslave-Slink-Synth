@@ -47,7 +47,7 @@ Read `../AGENTS.md`, then `../Workflow/plugins.md` and `../Workflow/host-facts.m
 - **The page.** It is designed on branch `screen`, which owns `src/screen.h`, `src/ui/`, `assets/`, `tools/ui_preview/` and `docs/screen.md`. The glue in `src/slink.cpp`, the DSP, `tests/` and `Makefile` belong to `main`'s engine work.
 - `src/ui/page.h` began as a copy of Anvil's and has since diverged (114 changed lines when last diffed): they are not in sync, and neither is a copy of the other now.
 
-- **The SP-16 build carries nothing of the MPC's.** `SLINK_SP16` leaves out `melodee_screen.h`, `Screen` and everything only that page draws with. Its ZIP comes from `tools/package-sp16.sh`: `Plugins/Slink.clap`, `docs/control-guides/sp16/` and the notices of what that build contains. Keep the guide's key map and version current.
+- **The SP-16 build carries nothing of the MPC's.** `SLINK_SP16` leaves out `melodee_screen.h`, `Screen` and everything only that page draws with. Its ZIP comes from `tools/package-sp16.sh`: `Slink.clap`, and in `Slink/docs/` the guide of `docs/control-guides/sp16/` and the notices of what that build contains. Keep the guide's key map and version current.
 
 ## Release packaging
 

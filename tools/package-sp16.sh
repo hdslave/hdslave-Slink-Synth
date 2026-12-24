@@ -1,5 +1,6 @@
 #!/bin/sh
-# Makes the SP-16 release ZIP: Plugins/Slink.clap, and the SP-16 guide with the notices of what that build contains.
+# Makes the SP-16 release ZIP, whose contents are dragged into the stick's Plugins folder: Slink.clap, and the SP-16
+# guide with the notices of what that build contains in Slink/docs/.
 # Nothing in it is about another device.
 set -eu
 
@@ -36,15 +37,25 @@ cp "$repo/third_party/clap/LICENSE" "$stage/docs/licenses/MIT-CLAP.txt"
 cat > "$stage/docs/INSTALL.txt" <<EOF
 hdslave Slink $version for DriftOS on SP-16
 
-1. Unzip the archive at the root of the USB stick you use with DriftOS.
-2. Coming from a version before 0.9.33: delete Plugins/TB-MPC-3-P-0.clap.
-   Plugins/Slink.clap replaces it. The plug-in inside kept its id, so your
-   projects find the new file with their settings and patterns.
-3. Open Track Type > Plugin > Select Plugin > hdslave Slink > Open UI.
+1. Unzip this file on your computer.
+2. On the USB stick you start DriftOS from, open the Plugins folder. If the
+   stick has none, make it at the root of the stick.
+3. Drag these two into the Plugins folder:
+     Slink.clap
+     Slink   (a folder: this file, the guide and the licenses are in it)
+   If the computer asks, replace the older copies of these two.
+4. Coming from a version before 0.9.33: delete TB-MPC-3-P-0.clap there.
+   Slink.clap replaces it. The plug-in inside kept its id, so your projects
+   find the new file with their settings and patterns.
+5. Eject the stick before you pull it out.
+6. In DriftOS, open Track Type > Plugin > Select Plugin > hdslave Slink > Open UI.
 
 New instances play Slink's own pattern. To play it with your own notes, tap
 Notes in the footer of its page. README.md has the key map, the pages and the
 encoders. LICENSE.txt and THIRD_PARTY.md sit beside this file.
+
+Older releases kept the guide in a folder of PluginDocs on the
+stick. You can delete that folder.
 EOF
 
-sh "$1/template/package.sh" --name "hdslave Slink" "$stage/Slink.clap" "$stage/docs" "$3"
+sh "$1/template/package.sh" "$stage/Slink.clap" "$stage/docs" "$3"

@@ -397,9 +397,9 @@ nothing until it is hit (then a step's pitch, or a pattern made again once when 
 
 ## DriftOS
 
-**[The SP-16 guide](docs/control-guides/sp16/README.md)** has the install steps, the key map, the pages and the encoders. The release ZIP carries it in `PluginDocs/hdslave Slink-docs/`.
+**[The SP-16 guide](docs/control-guides/sp16/README.md)** has the install steps, the key map, the pages and the encoders. The release ZIP carries it in `Slink/docs/`.
 
-Extract the release ZIP at the root of the USB stick, then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. From 0.9.33 the plug-in is `Plugins/Slink.clap`. It replaces `Plugins/TB-MPC-3-P-0.clap`, the name until then: **delete that file** when you update. The id inside is the same, so projects find the new file. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
+From 0.9.33, unzip the release on your computer and drag `Slink.clap` and the `Slink` folder into the `Plugins` folder at the root of the USB stick. From an earlier ZIP, copy only the `.clap` file into that folder: its own `Plugins` folder would replace yours on a Mac and delete your other plug-ins. Then open **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**. From 0.9.33 the plug-in is `Plugins/Slink.clap`. It replaces `Plugins/TB-MPC-3-P-0.clap`, the name until then: **delete that file** when you update. The id inside is the same, so projects find the new file. Older projects retain their saved settings and single-seed edits. Projects that predate the LFO shape controls open with sine waves.
 
 **Pattern** opens first. Turn SELECT or tap a numbered header to select a step. The first four bottom encoders edit its pitch, gate, accent and slide. Pitch reads as a note and octave. Press SELECT while stopped in Sequence mode to audition it. Drag a pitch mark or note key vertically to change pitch, or paint across a Gate, Accent or Slide row. The first manual edit locks a random pattern to its displayed seed. Pattern and Perform share each seed’s step edits. A fresh seed starts at its generated pitches. Returning to an edited seed restores its notes, including after a project reload. For a long pattern, tap the large step counter to switch halves.
 
