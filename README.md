@@ -440,7 +440,12 @@ While stopped, turning **Density** updates the displayed steps immediately. Pres
 | Key (MIDI note) | Mode: Sequence | Mode: Notes |
 | --- | --- | --- |
 | 60 – 75, or up to 91 with **Steps** above 16 | Plays its step once, the play head staying where it is | Its own pitch |
-| Any other key | Transposes the pattern by its distance from 60 from the next step on, while it is held. The newest key held counts. | Its own pitch |
+| Any other key | Shifts the running pattern from the next step while held. The newest held key sets the shift. | Its own pitch |
+
+**Sequence transpose limits.** Slink adds the held key’s offset from MIDI note 60 to the
+**Transpose** knob setting. It limits the sum to **−36 through +72 semitones** before
+quantizing to the selected scale. With **Transpose** at 0, MIDI notes 0 and 24 reach the
+same lower limit. Release all transpose keys to return to the knob setting.
 
 While Sequence is on, the lit key says for a moment what a note from the host did: **Step 5**, or **Key -12** for a transposition. In Notes the controls that only shape the pattern look asleep and still turn, and the Pattern page says that the pattern is off. A step pad hit at velocity 100 or more is accented, and a note in Notes from **Accent From**, 101 in a new Slink.
 

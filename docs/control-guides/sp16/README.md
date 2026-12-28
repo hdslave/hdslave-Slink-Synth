@@ -30,7 +30,12 @@ In Notes the controls that shape the pattern look asleep, because you cannot hea
 | Key (MIDI note) | Sequence | Notes |
 | --- | --- | --- |
 | 60 – 75 | Play steps 1 – 16 once, without moving the play head. With **Steps** above 16 this goes on, up to 91 for step 32. | Their own pitch |
-| Any other key | Transposes the pattern by its distance from 60, from the next step on, **while you hold it**: 48 is -12, 79 is +19. The newest key held counts. Let go, and the pattern is itself again. | Their own pitch |
+| Any other key | Shifts the running pattern from the next step while held. The newest held key sets the shift. | Their own pitch |
+
+**Sequence transpose limits.** Slink adds the held key’s offset from MIDI note 60 to the
+**Transpose** knob setting. It limits the sum to **−36 through +72 semitones** before
+quantizing to the selected scale. With **Transpose** at 0, MIDI notes 0 and 24 reach the
+same lower limit. Release all transpose keys to return to the knob setting.
 
 In Sequence the pattern's own steps come first: a step key sounds until the pattern's next step, and one that lands right on a step of the running pattern is not heard. That is why a line of notes on the 1/16 grid does nothing there. Play it in Notes.
 
