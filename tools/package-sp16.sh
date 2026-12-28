@@ -45,8 +45,9 @@ hdslave Slink $version for DriftOS on SP-16
      Slink   (a folder: this file, the guide and the licenses are in it)
    If the computer asks, replace the older copies of these two.
 4. Coming from a version before 0.9.33: delete TB-MPC-3-P-0.clap there.
-   Slink.clap uses com.hdslave.slink. Use DriftOS with project ID migration
-   to open older projects. Back up standalone user presets before upgrading.
+   Slink.clap uses com.hdslave.slink. Back up projects and presets.
+   Open a copy in DriftOS with project and preset migration.
+   Saving edits to an older user preset keeps the original.
 5. Eject the stick before you pull it out.
 6. In DriftOS, open Track Type > Plugin > Select Plugin > hdslave Slink > Open UI.
 

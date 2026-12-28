@@ -6,9 +6,9 @@
 
 **MPC Sample 0.9.33** adds **MUTE** and **ERASE** to STEP EDIT and keeps your edits to mutated patterns.
 
-The SP-16 source builds `Slink.clap` with ID `com.hdslave.slink`. Use DriftOS with project ID migration to open older projects.
+**SP-16 0.9.34** uses `com.hdslave.slink`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
 
-**SP-16 0.9.33**, in this source and not released yet, is about playing Slink from an SP-16's notes. One tap switches between Slink's own pattern and your notes, on every page. A key that transposes the pattern does so only while it is held, chords and repeated notes strike as they should, and the plug-in file is now `Plugins/Slink.clap`. [What changed on SP-16](#sp-16-0933)
+**SP-16 0.9.33** introduced a choice when playing Slink from an SP-16's notes. One tap switches between Slink's own pattern and your notes, on every page. A key that transposes the pattern does so only while it is held, chords and repeated notes strike as they should, and the plug-in file is now `Plugins/Slink.clap`. [What changed on SP-16](#sp-16-0933)
 
 > **Work in progress.**
 
