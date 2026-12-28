@@ -37,8 +37,14 @@ namespace
 {
 const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
 
+#ifdef SLINK_SP16
+#define SLINK_CLAP_ID "com.hdslave.slink"
+#else
+#define SLINK_CLAP_ID "com.hdslave.tb-mpc-3-p-0"
+#endif
+
 const clap_plugin_descriptor descriptor {
-    CLAP_VERSION, "com.hdslave.tb-mpc-3-p-0", "hdslave Slink", "hdslave", "https://github.com/hdslave/hdslave-Slink-Synth",
+    CLAP_VERSION, SLINK_CLAP_ID, "hdslave Slink", "hdslave", "https://github.com/hdslave/hdslave-Slink-Synth",
     "", "", SLINK_VERSION,
     "An acid-style bass voice (saw or square, diode ladder, accent and slide) played by a generative random acid "
     "sequencer, in time with the host",
@@ -2700,7 +2706,7 @@ const clap_plugin_factory factory { factoryCount, factoryDescriptor, factoryCrea
 
 // Preset discovery: one provider, one location inside the plug-in, the presets of presets.h. Nothing to allocate:
 // the provider is a constant.
-const clap_preset_discovery_provider_descriptor presetProviderDescriptor { CLAP_VERSION, "com.hdslave.tb-mpc-3-p-0.presets",
+const clap_preset_discovery_provider_descriptor presetProviderDescriptor { CLAP_VERSION, SLINK_CLAP_ID ".presets",
                                                                            "hdslave Slink presets", "hdslave" };
 
 bool providerInit (const clap_preset_discovery_provider* provider)

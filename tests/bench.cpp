@@ -19,7 +19,7 @@ int main (int argc, char** argv)
                                   [] (const clap_host*) {}, [] (const clap_host*) {}, [] (const clap_host*) {} };
     clap_entry.init ("");
     const auto* factory = static_cast<const clap_plugin_factory*> (clap_entry.get_factory (CLAP_PLUGIN_FACTORY_ID));
-    const clap_plugin* plugin = factory->create_plugin (factory, &host, "com.hdslave.tb-mpc-3-p-0");
+    const clap_plugin* plugin = factory->create_plugin (factory, &host, slink::descriptor.id);
     plugin->init (plugin);
     plugin->activate (plugin, rate, 1, block);
     plugin->start_processing (plugin);

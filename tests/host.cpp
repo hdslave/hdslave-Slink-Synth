@@ -53,6 +53,7 @@ clap_id nextTimerId = 100;
 std::vector<std::pair<clap_id, uint32_t>> registeredTimers;
 std::vector<clap_id> unregisteredTimers;
 // A host with the MPC's printed keys to hand over (sample_screen.h), while testPageKeys plays one.
+const char* expectedPluginId = "com.hdslave.tb-mpc-3-p-0";
 bool mpcHost = false;
 uint32_t pageKeys = 0;
 const void* hostExtension (const clap_host*, const char* id)
@@ -372,7 +373,7 @@ std::vector<Listed> listPresets (int& locations)
         return true;
     };
     receive.r.add_plugin_id = [] (const clap_preset_discovery_metadata_receiver* r, const clap_universal_plugin_id* id) {
-        R::of (r).back().ours = std::string (id->abi) == "clap" && std::string (id->id) == "com.hdslave.tb-mpc-3-p-0";
+        R::of (r).back().ours = std::string (id->abi) == "clap" && std::string (id->id) == expectedPluginId;
     };
     receive.r.set_soundpack_id = [] (const clap_preset_discovery_metadata_receiver*, const char*) {};
     receive.r.set_flags = [] (const clap_preset_discovery_metadata_receiver* r, uint32_t flags) { R::of (r).back().flags = flags; };
@@ -429,7 +430,7 @@ void testDescription()
 {
     CHECK (factory->get_plugin_count (factory) == 1);
     const auto* d = factory->get_plugin_descriptor (factory, 0);
-    CHECK (d != nullptr && std::string (d->name) == "hdslave Slink" && std::string (d->id) == "com.hdslave.tb-mpc-3-p-0");
+    CHECK (d != nullptr && std::string (d->name) == "hdslave Slink" && std::string (d->id) == expectedPluginId);
     bool instrument = false;
     for (const char* const* f = d->features; f && *f; ++f)
         instrument |= std::strcmp (*f, CLAP_PLUGIN_FEATURE_INSTRUMENT) == 0;
@@ -7550,6 +7551,7 @@ int main (int argc, char** argv)
     testStepBankPublication();
     if (argc == 4 && std::strcmp(argv[3], "--sp16") == 0)
     {
+        expectedPluginId = "com.hdslave.slink";
         freescreenHost = true;
         testDescription();
         testParameters();

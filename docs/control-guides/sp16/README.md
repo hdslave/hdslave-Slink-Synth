@@ -6,7 +6,7 @@ A 303-style bass voice with its own acid sequencer, for DriftOS. Version **0.9.3
 
 Unzip the download on your computer. On the USB stick you start DriftOS from, open the `Plugins` folder (make it at the root of the stick if there is none) and drag `Slink.clap` and the `Slink` folder into it. If the computer asks, replace the older copies of these two. This guide and the licences are in `Slink/docs/`.
 
-**Coming from a version before 0.9.33? Delete `Plugins/TB-MPC-3-P-0.clap`.** That was this plug-in's file name until now. The plug-in inside kept its id, so projects find `Slink.clap` with their settings, patterns and step edits.
+**Coming from a version before 0.9.33? Delete `Plugins/TB-MPC-3-P-0.clap`.** This build of `Slink.clap` uses `com.hdslave.slink`. Use DriftOS with project ID migration to open older projects. Back up standalone user presets before upgrading.
 
 Open it with **Track Type → Plugin → Select Plugin → hdslave Slink → Open UI**.
 
