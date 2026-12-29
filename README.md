@@ -1,6 +1,8 @@
 # hdslave Slink Synthesizer
 
-**Downloads** · [SP-16 0.9.34](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.34/Slink-0.9.34-SP-16.zip) · [MPC Sample 0.9.33](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.33/hdslave-Slink-MPC-Sample-v0.9.33.zip)
+**Downloads** · [MPC Sample 0.9.33](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.33/hdslave-Slink-MPC-Sample-v0.9.33.zip) · [SP-16 0.9.34](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.34/Slink-0.9.34-SP-16.zip)
+
+**Desktop 0.9.31** · Mac [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-macOS-universal-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-macOS-universal-VST3.zip) · Windows [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-Windows-x64-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-Windows-x64-VST3.zip)
 
 **SP-16 and MPC Sample 0.9.31** reduce aliasing on driven bass notes at low cutoff. The SP-16 build also reduces audio processing work between oscillator transitions.
 
@@ -43,10 +45,10 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 | --- | --- |
 | MPC Sample with hdslaveOS or Melodee | [Slink 0.9.33 for MPC Sample](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.33/hdslave-Slink-MPC-Sample-v0.9.33.zip) |
 | SP-16 with DriftOS | [Slink 0.9.34 for DriftOS](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/sp16-v0.9.34/Slink-0.9.34-SP-16.zip) |
-| macOS, Apple Silicon and Intel | [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-macOS-universal-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-macOS-universal-VST3.zip) |
-| Windows x64 | [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-Windows-x64-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/Slink-0.9.28-Windows-x64-VST3.zip) |
+| macOS, Apple Silicon and Intel | 0.9.31 · [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-macOS-universal-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-macOS-universal-VST3.zip) |
+| Windows x64 | 0.9.31 · [CLAP](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-Windows-x64-CLAP.zip) · [VST3](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/desktop-v0.9.31/Slink-0.9.31-Windows-x64-VST3.zip) |
 
-Release notes are available for [MPC Sample 0.9.33](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.33), [SP-16 0.9.34](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.34) and [desktop 0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.28). Desktop SHA-256 checksums are in [0.9.28](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS.txt) · [individual downloads](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.28/SHA256SUMS-individual.txt)
+Release notes are available for [MPC Sample 0.9.33](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.33), [SP-16 0.9.34](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/sp16-v0.9.34) and [desktop 0.9.31](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/desktop-v0.9.31). Each release includes checksums.
 
 Slink 0.9.21 saves edited notes, gates, accents and slides with each seed on every edition. Dial to a fresh seed or press Regen for its generated pattern. Revisit a seed to hear your edits again, including after reopening the project.
 
